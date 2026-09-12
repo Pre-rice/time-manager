@@ -1,0 +1,183 @@
+/*
+ * 紧凑横向分布线 —— 一天的横轴。
+ *
+ * 三条硬约束（来自用户对界面的直接要求）：
+ *   1. 横条上**只有颜色**，没有任何文字
+ *   2. 自身**不滚动** —— 整页只有一条滚动
+ *   3. 高度固定：`--band-h` 不随重叠行数增长，行数多了只是每条变矮
+ */
+
+.wrap {
+  display: flex;
+  flex-direction: column;
+  /* 轴带 + 刻度标签 */
+  gap: 0;
+}
+
+/*
+ * 轴带。高度**固定**，不随重叠行数增长 —— 这是「不要大滑条、页面压缩」的关键：
+ * 无论一天里有多少重叠，它占的高度都一样。
+ */
+.band {
+  --rows: 1;
+  /*
+   * 12px：够看清「哪一段有安排」，又不至于把页面撑开。
+   * 试过 9px，实机看偏细 —— 一眼扫过去分不清是几条。
+   */
+  --bar-h: 12px;
+  --bar-gap: 3px;
+  /*
+   * 轴线的纵向位置 = 所有行叠起来的高度。条从轴上方向上排，
+   * 所以「行数」只改布局、不改轴带总高 —— 这正是「页面压缩」的关键。
+   */
+  --axis-y: calc(var(--rows) * (var(--bar-h) + var(--bar-gap)));
+
+  position: relative;
+  height: calc(var(--axis-y) + 1px);
+  margin-top: 4px;
+}
+
+/* 横轴本身 —— 一条贯穿全天的发丝线 */
+.axis {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: var(--axis-y);
+  height: 1px;
+  background: var(--c-hairline-strong, var(--c-hairline));
+}
+
+/* 小时刻度的发丝线。比轴更淡，只做视觉参考，不抢视线 */
+.grid {
+  position: absolute;
+  inset: 0;
+}
+
+.gridLine {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: var(--c-hairline);
+  opacity: 0.5;
+}
+
+/*
+ * 一条日程。**只有颜色**，没有子元素 —— 用户明确要求。
+ * 高度固定 9px：够看见、不占地方。
+ */
+.bar {
+  position: absolute;
+  height: var(--bar-h);
+  min-width: 3px;
+  padding: 0;
+  border: 0;
+  border-radius: 2px;
+  cursor: pointer;
+}
+
+.bar:hover,
+.bar:focus-visible {
+  outline: 2px solid var(--c-accent);
+  outline-offset: 1px;
+}
+
+/* 待办：截止时刻上一根竖线。比轴高一点，以便与日程条区分 */
+.deadline {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  padding: 0;
+  border: 0;
+  /* 与四种日程类型都不撞色：用次要文字色 */
+  background: var(--c-text-secondary);
+  cursor: pointer;
+}
+
+.deadline::after {
+  /* 顶端一个小方块，让它在轴上是个明确的「刻度」而不是一根线 */
+  content: '';
+  position: absolute;
+  left: -2px;
+  top: -2px;
+  width: 6px;
+  height: 6px;
+  border-radius: 1px;
+  background: inherit;
+}
+
+.deadline:hover,
+.deadline:focus-visible {
+  outline: 2px solid var(--c-accent);
+  outline-offset: 1px;
+}
+
+/* 现在时刻：贯穿轴带的竖线 + 底端一个点（与旧时间轴一致的语汇） */
+.now {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: var(--c-accent);
+  pointer-events: none;
+}
+
+.now::after {
+  content: '';
+  position: absolute;
+  left: -3px;
+  top: -3px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--c-accent);
+}
+
+/* 轴下方的时刻标签 */
+.ticks {
+  position: relative;
+  height: 16px;
+  margin-top: 2px;
+}
+
+.tickLabel {
+  position: absolute;
+  font-size: 11px;
+  color: var(--c-text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+
+/*
+ * 首尾两个标签改成**贴边而不居中** —— 居中的话会被容器裁掉一半
+ * （实测：左端「0」只剩半边）。
+ * 用 `data-edge` 标记，避免靠 `:first-child`/`:last-child` 去猜。
+ */
+.tickLabel[data-edge='start'] {
+  transform: none;
+}
+
+.tickLabel[data-edge='end'] {
+  transform: translateX(-100%);
+}
+
+.tickLabel:not([data-edge]) {
+  transform: translateX(-50%);
+}
+
+.empty,
+.note {
+  font-size: var(--font-size-label);
+  color: var(--c-text-tertiary);
+  margin-top: 6px;
+}
+
+/* 只给屏幕阅读器看 */
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}

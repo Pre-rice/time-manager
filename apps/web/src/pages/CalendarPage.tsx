@@ -6,7 +6,8 @@ import { EventDetail } from '../components/EventDetail.js'
 import { EventForm } from '../components/EventForm.js'
 import { AllDayChip } from '../components/EventBlock.js'
 import { PreparationForm } from '../components/PreparationForm.js'
-import { Timeline } from '../components/Timeline.js'
+import { CompactDayLine } from '../components/CompactDayLine.js'
+import { DayItemList } from '../components/DayItemList.js'
 import {
   addDays,
   monthKey,
@@ -15,11 +16,12 @@ import {
   type Clock,
 } from '../domain/time.js'
 import { allDayOnDay, preparationsOf, timedOnDay } from '../domain/events.js'
+import { isOpen, segmentOf } from '../domain/tasks.js'
 import { TYPE_COLOR_VAR } from '../styles/tokens.js'
 import styles from './CalendarPage.module.css'
 
 /**
- * 日历页 —— 桌面端是**月视图 + 日时间轴并排**（A4 已按推荐定案）。
+ * 日历页 —— 桌面端是**月视图 + 当天详情并排**（A4 已按推荐定案）。
  *
  * 为什么不是周视图：13 寸屏上周视图每格约 90 像素，课程名放不下。
  *
@@ -27,7 +29,19 @@ import styles from './CalendarPage.module.css'
  *
  * 手机端那条决定（A3：不显示日程名、只用颜色标示当天有哪些类型、有重要日程加星标）
  * 在这里也照做 —— 桌面格子同样小，而且**颜色点 + 星标**已经能回答
- * 「这天忙不忙、有没有考试」。日程名放在右侧的时间轴里。
+ * 「这天忙不忙、有没有考试」。日程名放在右侧的详情里。
+ *
+ * ## 右侧的当天详情：与「今天」页同一套（用户看过界面后要求）
+ *
+ * 原先是整屏垂直时间轴（自带内嵌滚动，就是那个「右边大滑条」）。现在换成
+ * **紧凑横轴 + 事项列表**，与「今天」页共用同一对组件 ——
+ * 用户明确要求两处统一，不要两套形态。
+ *
+ * ## 「不要页面级滚动条」（用户明确要求）
+ *
+ * 日历页的信息量是固定的（6 周网格 + 一天的详情），**页面装得下**，所以
+ * 页面本身不滚（见 `CalendarPage.module.css` 的 `height`/`overflow`），
+ * 装不下时由右侧详情那块**自己内嵌滚动**。
  */
 
 export function CalendarPage() {
@@ -62,6 +76,19 @@ export function CalendarPage() {
     () => allDayOnDay(events, clock, selectedDate),
     [events, clock, selectedDate],
   )
+
+  /**
+   * 选中那天**到期**的待办。
+   *
+   * 与「今天」页同一口径：只取 DDL 落在这一天的、且未结束的。
+   * 逾期与否用**选中日**判断（看历史日期时不显示「已逾期」红标 —— 那天它还没逾期）。
+   */
+  const selectedDayTasks = useMemo(() => {
+    const allTasks = snapshot.tasks.kind === 'ready' ? snapshot.tasks.data : []
+    return allTasks
+      .filter((t) => isOpen(t))
+      .filter((t) => segmentOf(t, clock, selectedDate) === 'today')
+  }, [snapshot.tasks, clock, selectedDate])
 
   const parentTitleOf = (parentEventId: string): string | null =>
     events.find((e) => e.sourceEventId === parentEventId)?.title ?? null
@@ -188,27 +215,41 @@ export function CalendarPage() {
                 {selectedDate.slice(5).replace('-', ' 月 ')} 日 {weekdayShort(selectedDate)}
               </h2>
 
-              {selectedAllDay.length > 0 && (
-                <div className={styles.allDayRow}>
-                  {selectedAllDay.map((occ) => (
-                    <AllDayChip
-                      key={occ.id}
-                      occurrence={occ}
-                      onClick={() => setSelected(occ)}
-                    />
-                  ))}
-                </div>
-              )}
+              <div className={styles.dayScroll}>
+                {selectedAllDay.length > 0 && (
+                  <div className={styles.allDayRow}>
+                    {selectedAllDay.map((occ) => (
+                      <AllDayChip key={occ.id} occurrence={occ} onClick={() => setSelected(occ)} />
+                    ))}
+                  </div>
+                )}
 
-              <Timeline
-                occurrences={selectedTimed}
-                clock={clock}
-                isoDate={selectedDate}
-                showNowLine={selectedDate === today}
-                selectedId={selected?.id ?? null}
-                onSelect={setSelected}
-                parentTitleOf={parentTitleOf}
-              />
+                {/* 与「今天」页同一套：紧凑横轴 + 下方事项列表。
+                    日历页**不要页面级滚动条**（用户明确要求），所以横轴与列表都放在
+                    一个内嵌滚动区里 —— 页面本身不滚，装不下时由这一块自己滚。 */}
+                <CompactDayLine
+                  occurrences={selectedTimed}
+                  tasks={selectedDayTasks}
+                  clock={clock}
+                  isoDate={selectedDate}
+                  now={new Date()}
+                  onSelectEvent={setSelected}
+                  parentTitleOf={parentTitleOf}
+                />
+
+                <DayItemList
+                  allDay={[]}
+                  timed={selectedTimed}
+                  tasks={selectedDayTasks}
+                  clock={clock}
+                  today={selectedDate}
+                  selectedId={selected?.id ?? null}
+                  parentTitleOf={parentTitleOf}
+                  onSelectEvent={setSelected}
+                  onToggleTask={(taskId) => void client.setTaskStatus(taskId, 'done')}
+                  busyIds={snapshot.pendingIds}
+                />
+              </div>
             </div>
           </div>
         )}

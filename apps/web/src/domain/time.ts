@@ -91,11 +91,6 @@ export function createClock(tzid: string): Clock {
     ).padStart(2, '0')}`
   }
 
-  function wallClockMinutes(at: Date): number {
-    const p = zone.toBusinessDateTime(at)
-    return p.hour * 60 + p.minute
-  }
-
   return {
     tzid,
     zone,
@@ -106,22 +101,44 @@ export function createClock(tzid: string): Clock {
       if (y === undefined || m === undefined || d === undefined) {
         throw new Error(`非法业务日期：${isoDate}`)
       }
-      // 先按「同一钟面时间的 UTC 时刻」猜一个，再用真实墙钟与目标的差修正。
-      // 这一步是必要的：业务时区不一定是整小时偏移，且可能有 DST。
-      // 两轮足够收敛（偏移在一次修正内稳定），但这里做三轮以防 DST 边界回摆。
+      if (minuteOfDay < 0 || minuteOfDay > 1440) {
+        throw new Error(`钟面分钟数超出 [0, 1440]：${String(minuteOfDay)}`)
+      }
+
+      // 该业务日的真实边界（半开区间）。用它来**夹住**结果 —— 见下面那段说明。
+      const { start: dayStart, end: dayEnd } = zone.businessDayRange({ year: y, month: m, day: d })
+
+      // ⚠️ **不能只用「墙钟分钟」做修正**。这是实测踩到的 bug：
+      //
+      // 初始估算 `Date.UTC(y, m-1, d) + minuteOfDay` 会把钟面时间先当成 UTC，
+      // 于是对 23:59 这类接近日界的时刻，估算结果落在**次日**。而
+      // 「次日 23:59 的墙钟分钟」也等于 1439 —— 修正循环于是**在错误的那一天收敛**，
+      // 返回一个「钟面时间对、日期错一天」的时刻。
+      //
+      // 实测（Asia/Shanghai，2026-09-12）：
+      //   m=720  → 2026-09-12T04:00Z  ✅（12:00 北京）
+      //   m=1439 → 2026-09-13T15:59Z  ❌ 应为 2026-09-12T15:59Z，**晚了一整天**
+      //
+      // 所以同时校验**日期**：候选必须落在本业务日内。用「目标分钟 − 业务日内的分钟」
+      // 做修正量，这个量不会把候选推出本日之外。
       let candidate = new Date(Date.UTC(y, m - 1, d, 0, 0, 0) + minuteOfDay * 60_000)
       for (let i = 0; i < 3; i++) {
-        const delta = minuteOfDay - wallClockMinutes(candidate)
+        const offsetMinutes = Math.round((candidate.getTime() - dayStart.getTime()) / 60_000)
+        const delta = minuteOfDay - offsetMinutes
         if (delta === 0) return candidate
         candidate = new Date(candidate.getTime() + delta * 60_000)
       }
-      const finalDelta = minuteOfDay - wallClockMinutes(candidate)
-      if (finalDelta !== 0) {
+
+      const finalOffset = Math.round((candidate.getTime() - dayStart.getTime()) / 60_000)
+      if (finalOffset !== minuteOfDay) {
         // 不猜：钟面时间在该日不存在（DST 跳变）时如实抛错，由调用方决定
         throw new Error(
           `业务时区 ${tzid} 的 ${isoDate} 不存在钟面时刻 ${String(Math.floor(minuteOfDay / 60)).padStart(2, '0')}:${String(minuteOfDay % 60).padStart(2, '0')}`,
         )
       }
+
+      // `minuteOfDay === 1440` 表示「当日 24:00」，按半开区间即次日的 00:00。
+      if (candidate.getTime() >= dayEnd.getTime()) return dayEnd
       return candidate
     },
 

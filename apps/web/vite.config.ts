@@ -20,6 +20,26 @@ export default defineConfig({
   plugins: [react()],
   server: {
     port: 5173,
+    watch: {
+      /**
+       * ⚠️ 忽略「原子替换」产生的临时目录。
+       *
+       * AI 的文件编辑工具在目标文件**旁边**建一个临时目录再做原子替换，形如：
+       *   `src/styles/.tokens.ts.<pid>.<uuid>.tmpdir/tokens.ts.tmp`
+       *   `src/domain/.time.ts.<pid>.<uuid>.tmpdir/time.ts.tmp`
+       *
+       * 文件监视器会去 watch 这些临时文件，而它们随即被删除/仍被占用 →
+       * `Error: EBUSY: resource busy or locked, watch` →
+       * **整个 Vite 进程以退出码 1 结束**（不是局部报错，是 dev server 直接挂掉）。
+       *
+       * 实测踩到两次，且**每次编辑都可能重现**。不忽略的后果很隐蔽：
+       * 症状看起来像「dev server 自己关了」，排查成本远高于这一行配置。
+       *
+       * 三种写法都要有：`*.tmpdir/` 覆盖目录本身，`.*.tmpdir/` 覆盖隐藏目录
+       * （编辑工具建的是点开头的），`*.tmp` 覆盖散落的临时文件。
+       */
+      ignored: ['**/*.tmpdir/**', '**/.*.tmpdir/**', '**/*.tmp'],
+    },
     proxy: {
       '/api': {
         target: 'http://localhost:3000',

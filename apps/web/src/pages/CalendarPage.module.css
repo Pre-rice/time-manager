@@ -1,7 +1,24 @@
+/*
+ * 页面**不滚动** —— 用户明确要求「日历页面要尽量把页面压缩起来，
+ * 不要有右边的一个大滑条……页面足够把信息放下了，可以有内嵌的」。
+ *
+ * 做法：整页高度**钉死在视口内**（减去外壳顶部的横幅与内边距）。
+ * 装不下的部分交给右侧详情那个**内嵌**滚动区（`.dayScroll`），
+ * 于是页面本身永不出现滚动条。
+ *
+ * ⚠️ 为什么不写成 `height: 100%`：那依赖父级链（`.content`）有确定高度，
+ * 而 `.content` 是 `flex: 1` 且父级用 `min-height: 100vh` —— 内容一高就把
+ * 外壳撑开、页面照样滚。用视口单位是**直接可验证**的写法：
+ * `document.documentElement.scrollHeight <= window.innerHeight` 能实测。
+ */
 .page {
   display: flex;
   flex-direction: column;
   gap: 16px;
+  /* 160px ≈ 外壳顶部横幅 + 内边距 + 本页的标题与月份导航 */
+  height: calc(100vh - 160px);
+  min-height: 420px;
+  overflow: hidden;
 }
 
 .header {
@@ -10,6 +27,7 @@
   justify-content: space-between;
   gap: 16px;
   flex-wrap: wrap;
+  flex: 0 0 auto;
 }
 
 .monthNav {
@@ -25,17 +43,21 @@
   text-align: center;
 }
 
-/* 月视图 + 日时间轴**并排**（A4：13 寸屏上放得下） */
+/* 月视图 + 当天详情**并排**（A4：13 寸屏上放得下） */
 .layout {
   display: grid;
   grid-template-columns: minmax(320px, 1fr) minmax(380px, 1.2fr);
   gap: 24px;
   align-items: start;
+  /* 关键：让右侧能被压缩，否则内嵌滚动区不会生效（grid 子项默认 min-height:auto） */
+  min-height: 0;
+  flex: 1 1 auto;
 }
 
 @media (max-width: 1100px) {
   .layout {
     grid-template-columns: 1fr;
+    overflow-y: auto;
   }
 }
 
@@ -146,17 +168,35 @@
   border-radius: 50%;
 }
 
-/* ── 日面板 ───────────────────────────────────────────────────────────────── */
+/* ── 当天详情 ─────────────────────────────────────────────────────────────── */
 
 .dayPanel {
   display: flex;
   flex-direction: column;
   gap: 8px;
+  min-height: 0;
+  /* 撑满网格行高，内嵌滚动区才有可用的高度 */
+  height: 100%;
+  overflow: hidden;
 }
 
 .dayTitle {
   font-size: var(--font-size-title);
   font-weight: 600;
+  flex: 0 0 auto;
+}
+
+/*
+ * **内嵌滚动区**（用户允许日历页有这么一块）。页面本身不滚，装不下时这里滚。
+ * 横轴与当天的列表一起放进来，于是它们始终对齐、一起滚动。
+ */
+.dayScroll {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow-y: auto;
+  /* 右侧留一点位置给滚动条，避免它压住列表右端的时间 */
+  padding-right: 4px;
 }
 
 .allDayRow {

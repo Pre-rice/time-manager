@@ -9,9 +9,9 @@ import { EventForm, type EventFormValues } from '../components/EventForm.js'
 import { PreparationForm } from '../components/PreparationForm.js'
 import { SyncStatusLine } from '../components/SyncStatusLine.js'
 import { AllDayChip } from '../components/EventBlock.js'
-import { Timeline } from '../components/Timeline.js'
+import { CompactDayLine } from '../components/CompactDayLine.js'
+import { DayItemList } from '../components/DayItemList.js'
 import { allDayOnDay, preparationsOf, timedOnDay, upcomingExams } from '../domain/events.js'
-import { hasOverlap } from '../domain/layout.js'
 import { compareTasks, isOpen, segmentOf } from '../domain/tasks.js'
 import styles from './TodayPage.module.css'
 
@@ -55,7 +55,6 @@ export function TodayPage({ onNavigate }: TodayPageProps) {
   const allDay = useMemo(() => allDayOnDay(events, clock, today), [events, clock, today])
   const timed = useMemo(() => timedOnDay(events, clock, today), [events, clock, today])
   const exams = useMemo(() => upcomingExams(events, clock, today, 7), [events, clock, today])
-  const overlap = useMemo(() => hasOverlap(timed), [timed])
 
   const todayTasks = useMemo(
     () =>
@@ -138,8 +137,7 @@ export function TodayPage({ onNavigate }: TodayPageProps) {
               now={now}
             />
 
-            {overlap && <p className={styles.overlap}>有日程时间重叠，已并排显示。</p>}
-
+            {/* 全天日程**排在最前**（用户明确要求）。它们没有时刻，不进横轴。 */}
             {allDay.length > 0 && (
               <div className={styles.allDayRow}>
                 {allDay.map((occ) => (
@@ -148,14 +146,29 @@ export function TodayPage({ onNavigate }: TodayPageProps) {
               </div>
             )}
 
-            <Timeline
+            {/* 一天的事务分布 —— 一条紧凑横轴，取代了原来的整屏垂直时间轴 */}
+            <CompactDayLine
               occurrences={timed}
+              tasks={todayTasks}
               clock={clock}
               isoDate={today}
-              showNowLine
-              selectedId={selected?.id ?? null}
-              onSelect={setSelected}
+              now={now}
+              onSelectEvent={setSelected}
               parentTitleOf={parentTitleOf}
+            />
+
+            {/* 横轴下方依次列出今天的事项 —— 具体信息全在这里 */}
+            <DayItemList
+              allDay={allDay}
+              timed={timed}
+              tasks={todayTasks}
+              clock={clock}
+              today={today}
+              selectedId={selected?.id ?? null}
+              parentTitleOf={parentTitleOf}
+              onSelectEvent={setSelected}
+              onToggleTask={(taskId) => void client.setTaskStatus(taskId, 'done')}
+              busyIds={snapshot.pendingIds}
             />
           </>
         )}
@@ -188,57 +201,21 @@ export function TodayPage({ onNavigate }: TodayPageProps) {
         )}
       </section>
 
-      {/* ── 今天的待办 ───────────────────────────────────────────────────── */}
-      <section className={styles.section}>
-        <header className={styles.sectionHead}>
-          <h2 className="section-title">今天的待办</h2>
-          <button type="button" className="btn-plain" onClick={() => onNavigate('tasks')}>
-            全部待办
-          </button>
-        </header>
-
-        <DataState
-          state={snapshot.tasks}
-          label="待办"
-          onRetry={() => void client.refreshAll()}
-          emptyText="今天没有到期的待办。"
-        >
-          {() =>
-            todayTasks.length === 0 ? (
-              <p className="muted">今天没有到期的待办。</p>
-            ) : (
-              <ul className={styles.taskList}>
-                {todayTasks.map((task) => {
-                  const overdue = segmentOf(task, clock, today) === 'overdue'
-                  return (
-                    <li key={task.id} className={styles.taskItem}>
-                      <input
-                        type="checkbox"
-                        checked={false}
-                        onChange={() => void client.setTaskStatus(task.id, 'done')}
-                        aria-label={`完成「${task.title}」`}
-                      />
-                      <span className={styles.taskTitle}>{task.title}</span>
-                      {task.isImportant && <span className={styles.taskStar}>★</span>}
-                      {overdue && <span className={styles.overdueTag}>已逾期</span>}
-                      {task.deadline !== null && (
-                        <time className={`num ${styles.taskTime}`}>
-                          {clock.formatTime(new Date(task.deadline))}
-                        </time>
-                      )}
-                    </li>
-                  )
-                })}
-              </ul>
-            )
-          }
-        </DataState>
-
-        {/* D5：无 DDL 的待办**显示但折在底部**，不与日程争注意力 */}
-        {somedayTasks.length > 0 && (
+      {/* ── 随时可做（无 DDL 的待办）────────────────────────────────────────
+          用户明确要求：**无 DDL 的待办不进横轴与上方的时间序列**（它们没有时间点，
+          混进去会让人以为「今天必须做完」）。但它们仍要能在这里被看到与勾掉，
+          所以单独折在底部，不与日程争注意力（原设计 D5）。 */}
+      {somedayTasks.length > 0 && (
+        <section className={styles.section}>
+          <header className={styles.sectionHead}>
+            <h2 className="section-title">随时可做</h2>
+            <button type="button" className="btn-plain" onClick={() => onNavigate('tasks')}>
+              全部待办
+            </button>
+          </header>
           <div className={styles.someday}>
             <button type="button" className="btn-plain" onClick={() => setSomedayOpen((v) => !v)}>
-              {somedayOpen ? '收起' : `随时可做（${String(somedayTasks.length)}）`}
+              {somedayOpen ? '收起' : `展开（${String(somedayTasks.length)}）`}
             </button>
             {somedayOpen && (
               <ul className={styles.taskList}>
@@ -257,8 +234,8 @@ export function TodayPage({ onNavigate }: TodayPageProps) {
               </ul>
             )}
           </div>
-        )}
-      </section>
+        </section>
+      )}
 
       {/* ── 早安卡片 ─────────────────────────────────────────────────────── */}
       <section className={styles.section}>

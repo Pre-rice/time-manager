@@ -422,6 +422,19 @@ export function buildFixture(clock: Clock, today: string): FixtureBundle {
   )
 
   // ── 待办：四段分组各要有内容 ───────────────────────────────────────────
+  /**
+   * ⚠️ **待办的日期相对「今天」算，不相对 `anchor`**（实机踩到的坑）。
+   *
+   * 初版这里写的是 `day(deadlineDay)` —— 而 `day()` 是相对 `anchor`
+   * （**本周一减 7 天**）的。于是标着「今天」「3 天内」「5 天内」的三条待办
+   * 实际 DDL 分别落在 9/1、9/2、9/5，**全部是已逾期**，
+   * 与标题里写的完全不符：演示数据在撒谎，四段分组里只有「已逾期」有内容。
+   *
+   * 日程用 `anchor` 是对的（要铺满「上一周 ~ 未来三周」以便翻月），
+   * 但待办的分段语义是关于**今天**的，必须用 `today`。
+   */
+  const taskDay = (offsetDays: number): string => addDays(today, offsetDays)
+
   const task = (
     id: number,
     title: string,
@@ -433,7 +446,7 @@ export function buildFixture(clock: Clock, today: string): FixtureBundle {
     id: fakeUuid(id),
     title,
     description: null,
-    deadline: deadlineMinute === null ? null : at(day(deadlineDay), deadlineMinute),
+    deadline: deadlineMinute === null ? null : at(taskDay(deadlineDay), deadlineMinute),
     isImportant: important,
     status,
     source: 'manual',

@@ -1,0 +1,132 @@
+/*
+ * 横轴下方的事项列表 —— 具体信息全在这里。
+ *
+ * 形态：`[时刻] [色点] [标题……] [标记]`
+ * 时刻列用等宽数字固定宽度，否则 9:00 / 10:00 / 11:00 会让整列左右跳。
+ */
+
+.wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: var(--radius-control);
+  text-align: left;
+  background: none;
+  border: 0;
+  font: inherit;
+  color: inherit;
+  cursor: default;
+}
+
+/* 可点的行（日程）才给指针与悬停 */
+button.row {
+  cursor: pointer;
+}
+
+button.row:hover,
+.rowSelected {
+  background: var(--c-card-sunken);
+}
+
+.rowSelected {
+  box-shadow: inset 2px 0 0 var(--c-accent);
+}
+
+/* 时刻列：等宽数字 + 固定宽度，整列不会跳 */
+.time {
+  flex: 0 0 46px;
+  font-size: var(--font-size-label);
+  color: var(--c-text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 类型色点 —— 列表里的类型标示（横轴上用整条颜色，列表里用点） */
+.dot {
+  flex: 0 0 8px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+
+.check {
+  flex: 0 0 auto;
+  margin: 0;
+}
+
+.title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--font-size-body);
+}
+
+.parent {
+  color: var(--c-text-tertiary);
+  font-size: var(--font-size-label);
+}
+
+.tags {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--c-text-tertiary);
+  white-space: nowrap;
+}
+
+.star {
+  color: var(--c-type-exam);
+}
+
+.typeTag,
+.sourceTag {
+  color: var(--c-text-tertiary);
+}
+
+.sourceTag {
+  border: 1px solid var(--c-hairline-strong);
+  border-radius: var(--radius-pill);
+  padding: 0 5px;
+}
+
+.missing {
+  color: var(--c-warning);
+}
+
+.overdue {
+  color: var(--c-danger);
+  border: 1px solid var(--c-danger);
+  border-radius: var(--radius-pill);
+  padding: 0 6px;
+}
+
+.endTime {
+  font-variant-numeric: tabular-nums;
+}
+
+.empty {
+  font-size: var(--font-size-label);
+  color: var(--c-text-tertiary);
+  margin-top: 8px;
+}

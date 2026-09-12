@@ -81,3 +81,47 @@ export const STALE_AFTER_MS = 6 * 60 * 60 * 1000
 export const IMPORTANT_STAR_MIN_HEIGHT_PX = 32
 /** 矮块的重要提示：左侧加粗色条宽度 */
 export const IMPORTANT_BAR_WIDTH_PX = 4
+
+/* ── 紧凑横向分布线（用户看过实际界面后要求的形态）────────────────────────
+ *
+ * 用户的原话：
+ *   「每日视图不要采用现在这种模式。应该用上方一条线，简洁地标明一天内的事务
+ *     分布、当前时间，用颜色区分事务类型。如果是日程就是一条，待办就是一竖标明
+ *     截止时间。然后这条线下方再依次列出今天的事项，这样空间利用更高效。」
+ *
+ * 于是一条 24 小时的横轴取代了整屏垂直时间轴：
+ *   - 横轴上**只有颜色**（用户补充：不写标题、不写时间、不写图标、不写「教务」）
+ *   - 具体信息一律在**下方的列表**里，星标也在列表里
+ *   - 整页只有一条滚动（页面级），不再有内嵌滚动条
+ */
+
+/** 横轴本身（那条发丝线）距容器顶部的偏移 —— 日程条以它为基准上下展开 */
+export const COMPACT_LINE_AXIS_TOP_PX = 16
+
+/** 单条日程条的高度 */
+export const COMPACT_LINE_BAR_HEIGHT_PX = 9
+
+/** 重叠时上下错开的步长（重叠的日程就叠在这个轴带里） */
+export const COMPACT_LINE_BAR_GAP_PX = 2
+
+/**
+ * 轴带的**建议**最大行数 —— 只用于「轴带高度」这个上限的计算。
+ *
+ * ⚠️ **不是硬上限**：超过这个数量的重叠会继续分行，只是渲染层按实际 `rowCount`
+ * 均分高度，于是轴带**不再长高、每条变矮**。这样既不遮住谁，也不会把页面撑开。
+ */
+export const COMPACT_LINE_MAX_ROWS = 3
+
+/** 轴带总高（容纳最大错开数） */
+export const COMPACT_LINE_BAND_HEIGHT_PX =
+  COMPACT_LINE_MAX_ROWS * COMPACT_LINE_BAR_HEIGHT_PX +
+  (COMPACT_LINE_MAX_ROWS - 1) * COMPACT_LINE_BAR_GAP_PX
+
+/** 极短日程的横条最小宽度，否则 5 分钟的会在轴上看不见 */
+export const COMPACT_LINE_MIN_BAR_WIDTH_PCT = 0.35
+
+/** 横向刻度数字的步长（小时）。全部 24 个太密，会与轴抢视线 */
+export const COMPACT_LINE_TICK_STEP_HOURS = 3
+
+/** 「现在」竖线上那个点的大小 */
+export const COMPACT_LINE_NOW_DOT_PX = 7
