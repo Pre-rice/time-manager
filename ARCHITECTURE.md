@@ -32,14 +32,23 @@
 - **客户端自动更新**。
 
 ## 三、技术架构
-- **前端**：Flutter（Riverpod 状态管理），支持 Android/Windows/Web。
-- **后端**：Python FastAPI + SQLAlchemy 异步 + Alembic 迁移。
-- **数据库**：PostgreSQL 存储结构化数据。
-- **缓存/队列**：Redis，用于缓存热点数据、ARQ 任务队列。
-- **AI 网关**：LiteLLM，用户可自配任何兼容模型的 api_key，服务端加密存储。
-- **实时推送**：WebSocket（FastAPI 原生支持）。
-- **后台任务**：ARQ worker + ARQ cron（定时早安消息、报告生成等）。
-- **部署**：Docker Compose 本地开发，部署至 Vercel。
-- **CI/CD**：GitHub Actions 运行测试、构建多端产物、创建 Release。
+
+> ⚠️ **本节正在逐层讨论确定中。** 已定项标注「已定」，其余为草案，讨论定案后逐项改写。
+> 讨论过程与决策记录见 `docs/`。
+
+- **客户端框架**：React（**已定**）。选择理由：各端使用最适合的技术以保证体验，三端均不受损。
+  - **Android**：React Native —— 渲染原生控件，保证手机手感（手机为主要使用设备）
+  - **Windows**：Tauri 2 —— 复用 Web 代码打包，体积小
+  - **Web**：React 网页
+  - 代价：移动端 UI 需单独实现一份（Web/桌面与移动端不共享 UI 代码）
+- **客户端语言**：（待定）React 通常配 TypeScript，待确认。
+- **后端**：（待定）草案为 Python FastAPI + SQLAlchemy 异步 + Alembic 迁移。
+- **数据库**：（待定）草案为 PostgreSQL。
+- **缓存/队列**：（待定）草案为 Redis + ARQ，是否必要待评估。
+- **AI 网关**：（待定）草案为 LiteLLM + 服务端加密存储 api_key。
+- **实时推送**：（待定）草案为 WebSocket，是否必要待评估。
+- **后台任务**：（待定）草案为 ARQ worker + ARQ cron。
+- **部署**：（待定）暂缓，待技术栈确定后再议。
+- **CI/CD**：（待定）草案为 GitHub Actions。
 
 ## 四、开发阶段
