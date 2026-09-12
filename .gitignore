@@ -1,60 +1,30 @@
-# 环境与密钥
+node_modules/
+.pnpm-store/
+
+# 构建产物
+dist/
+build/
+out/
+*.tsbuildinfo
+
+# 环境与密钥（绝不入库）
 .env
 .env.*
 !.env.example
 
-# Python
-__pycache__/
-*.py[cod]
-*$py.class
-*.so
-.Python
-build/
-dist/
-*.egg-info/
-.eggs/
-.venv/
-venv/
-env/
-.pytest_cache/
-.mypy_cache/
-.ruff_cache/
-htmlcov/
-.coverage
-
-# Dart / Flutter
-.dart_tool/
-.packages
-.pub-cache/
-.pub/
-build/
-*.iml
-
-# Node / 前端
-node_modules/
-.pnpm-store/
-.vite/
-.next/
-out/
+# 测试与覆盖率
 coverage/
-*.tsbuildinfo
 
-# IDE
+# git worktree（并行开发用，见 ARCHITECTURE.md「并发开发约定」）
+.worktrees/
+
+# 编辑器与系统
 .idea/
 .vscode/
-*.swp
-*.swo
-
-# 操作系统
 .DS_Store
 Thumbs.db
 desktop.ini
 
-# 本地数据库与日志
-*.db
-*.sqlite3
+# 日志
 *.log
 logs/
-
-# git worktree（并行开发用，见 ARCHITECTURE.md「并发开发约定」）
-.worktrees/

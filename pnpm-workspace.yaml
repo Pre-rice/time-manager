@@ -1,0 +1,15 @@
+packages:
+  - 'apps/*'
+  - 'packages/*'
+
+# pnpm 10+ 默认阻止依赖的构建脚本。
+#
+# 注意两点（都是实测踩出来的）：
+#   1. pnpm 11 的键名是 allowBuilds（映射形式）；v10 的 onlyBuiltDependencies
+#      在 v11 上不生效，且不报「键名错误」，而是报 ERR_PNPM_IGNORED_BUILDS
+#      并直接中断后续命令——连 pnpm -r test 都会失败。
+#   2. 需要放行 esbuild 的多个版本：Vitest 用一个，drizzle-kit 用更旧的两个。
+#
+# 收紧原则：只列真正需要的包，不整体放开。
+allowBuilds:
+  esbuild: true

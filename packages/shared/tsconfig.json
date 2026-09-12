@@ -1,0 +1,11 @@
+{
+  "extends": "../../tsconfig.json",
+  "compilerOptions": {
+    // shared 必须能在浏览器、React Native、Node 三处运行，所以需要 DOM 的
+    // 全局类型（fetch / AbortSignal / TextEncoder 等）。
+    // 硬约束：**不得引用 Node 专有 API**（node:fs / node:crypto 等），
+    // 否则客户端 bundle 会炸。见 docs/P0-契约与骨架设计.md 第一节。
+    "lib": ["ES2023", "DOM"]
+  },
+  "include": ["src/**/*.ts"]
+}

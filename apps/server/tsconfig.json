@@ -1,0 +1,10 @@
+{
+  "extends": "../../tsconfig.json",
+  "compilerOptions": {
+    // 服务端跑在 Node 上，Node 24 自带 fetch / crypto.subtle 等 Web 标准 API，
+    // 这些类型由 @types/node 提供，无需 DOM lib。
+    "lib": ["ES2023"],
+    "types": ["node"]
+  },
+  "include": ["src/**/*.ts", "api/**/*.ts", "drizzle.config.ts", "vitest.config.ts"]
+}
