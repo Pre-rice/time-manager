@@ -55,3 +55,6 @@ desktop.ini
 *.sqlite3
 *.log
 logs/
+
+# git worktree（并行开发用，见 ARCHITECTURE.md「并发开发约定」）
+.worktrees/
