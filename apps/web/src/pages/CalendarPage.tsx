@@ -319,8 +319,13 @@ export function CalendarPage() {
                   clock={clock}
                   today={selectedDate}
                   selectedId={selected?.id ?? null}
+                  selectedTaskId={null}
                   parentTitleOf={parentTitleOf}
                   onSelectEvent={setSelected}
+                  /* 日历页右侧是「看某一天」的地方，不做写操作入口 ——
+                     要改待办去它的详情，那里有编辑/完成/删除（今天页与待办页）。
+                     这里传空实现是**刻意的**：不在这里放一个按下去没反应的按钮。 */
+                  onSelectTask={() => undefined}
                   onToggleTask={(taskId) => void client.setTaskStatus(taskId, 'done')}
                   busyIds={snapshot.pendingIds}
                 />

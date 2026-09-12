@@ -1,11 +1,14 @@
 import { useEffect, useMemo, useState } from 'react'
-import type { EventOccurrence } from '@tm/shared/contracts'
+import type { EventOccurrence, TaskRow } from '@tm/shared/contracts'
 import type { ViewKey } from '../App.js'
 import { useAppSnapshot, useRuntime } from '../app/runtime.js'
 import { AiExtractPanel, type ConfirmedItem } from '../components/AiExtractPanel.js'
 import { DataState, FreshnessNotice } from '../components/DataState.js'
 import { EventDetail } from '../components/EventDetail.js'
 import { EventForm, type EventFormValues } from '../components/EventForm.js'
+import { PendingSection } from '../components/PendingSection.js'
+import { TaskDetail } from '../components/TaskDetail.js'
+import { TaskForm } from '../components/TaskForm.js'
 import { PreparationForm } from '../components/PreparationForm.js'
 import { SyncStatusLine } from '../components/SyncStatusLine.js'
 import { AllDayChip } from '../components/EventBlock.js'
@@ -38,8 +41,16 @@ export function TodayPage({ onNavigate }: TodayPageProps) {
   const { clock, client } = useRuntime()
   const snapshot = useAppSnapshot()
   const [selected, setSelected] = useState<EventOccurrence | null>(null)
+  /**
+   * 选中的**待办** —— 与选中的日程分开放。
+   *
+   * 两种 id 空间不同（`EventOccurrence.id` 是 `<源id>@<时刻>`，待办是行 id），
+   * 混成一个字段迟早会撞。而且两者要显示的详情也不同。
+   */
+  const [selectedTask, setSelectedTask] = useState<TaskRow | null>(null)
   const [creating, setCreating] = useState(false)
   const [editing, setEditing] = useState<EventOccurrence | null>(null)
+  const [editingTask, setEditingTask] = useState<TaskRow | null>(null)
   const [preparingFor, setPreparingFor] = useState<EventOccurrence | null>(null)
   const [aiOpen, setAiOpen] = useState(false)
   const [somedayOpen, setSomedayOpen] = useState(false)
@@ -85,6 +96,13 @@ export function TodayPage({ onNavigate }: TodayPageProps) {
 
   return (
     <div className={styles.page}>
+      {/*
+        「待确认」放在**最前面**（用户明确要求）：
+        它是「今天要处理的事」，属于今天的顺序里；而不是一个独立栏目。
+        **默认折叠**，有内容才出现（见组件内的说明）。
+      */}
+      <PendingSection />
+
       {/* ── 顶部：日期 + 周次 + 休/班 ─────────────────────────────────────── */}
       <header className={styles.header}>
         <div className={styles.headerMain}>
@@ -165,8 +183,17 @@ export function TodayPage({ onNavigate }: TodayPageProps) {
               clock={clock}
               today={today}
               selectedId={selected?.id ?? null}
+              selectedTaskId={selectedTask?.id ?? null}
               parentTitleOf={parentTitleOf}
-              onSelectEvent={setSelected}
+              onSelectEvent={(occ) => {
+                // 打开日程详情时清掉待办详情 —— 两块详情不该同时挂在页面上
+                setSelectedTask(null)
+                setSelected(occ)
+              }}
+              onSelectTask={(task) => {
+                setSelected(null)
+                setSelectedTask(task)
+              }}
               onToggleTask={(taskId) => void client.setTaskStatus(taskId, 'done')}
               busyIds={snapshot.pendingIds}
             />
@@ -284,6 +311,47 @@ export function TodayPage({ onNavigate }: TodayPageProps) {
           onSubmit={async (values: EventFormValues) => {
             const ok = await client.createEvent(toCreateRequest(values))
             if (ok) setCreating(false)
+            return ok
+          }}
+        />
+      )}
+
+      {/* ── 待办详情（可编辑 / 完成 / 删除）─────────────────────────────────
+          做实之前，列表里的待办行是个不可点的 `div` —— 点它没有任何反应。
+          用户报的「点击一个事项后效果很难看」，待办这一半其实是「没反应」。 */}
+      {selectedTask !== null && (
+        <TaskDetail
+          task={selectedTask}
+          clock={clock}
+          today={today}
+          busy={snapshot.pendingIds.includes(selectedTask.id)}
+          onEdit={() => setEditingTask(selectedTask)}
+          onDelete={() => {
+            void client.deleteTask(selectedTask.id).then((ok) => {
+              if (ok) setSelectedTask(null)
+            })
+          }}
+          onToggleDone={() => {
+            const next = selectedTask.status === 'done' ? 'todo' : 'done'
+            void client.setTaskStatus(selectedTask.id, next)
+          }}
+          onClose={() => setSelectedTask(null)}
+        />
+      )}
+
+      {editingTask !== null && (
+        <TaskForm
+          clock={clock}
+          mode="edit"
+          editing={editingTask}
+          onClose={() => setEditingTask(null)}
+          onSubmit={async (values) => {
+            const ok = await client.updateTask(editingTask.id, values)
+            if (ok) {
+              setEditingTask(null)
+              // 详情面板要跟着更新，否则它还显示旧标题/旧 DDL
+              setSelectedTask((prev) => (prev === null ? null : { ...prev, ...values }))
+            }
             return ok
           }}
         />

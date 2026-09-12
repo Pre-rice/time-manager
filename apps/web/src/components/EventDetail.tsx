@@ -3,7 +3,7 @@ import type { Clock } from '../domain/time.js'
 import { endAtOf } from '../domain/events.js'
 import { formatDuration } from '../domain/time.js'
 import { TYPE_COLOR_VAR, TYPE_LABEL } from '../styles/tokens.js'
-import styles from './EventDetail.module.css'
+import styles from './ItemDetail.module.css'
 
 /**
  * 单条日程的详情面板。
@@ -12,9 +12,12 @@ import styles from './EventDetail.module.css'
  *   - **准备时段按它自己的时间排**，不强制贴在父前面（C3）
  *   - 抓取来的课程/考试带「教务」小标记；**用户改过之后不再被覆盖**
  *
- * 操作只有三个：加准备时段、删除、修改。
+ * 操作只有三个：加准备时段、修改、删除。
  * **不提供「改类型」** —— 契约里 `type` 不可通过接口修改（改了会造出
  * 「准备时段没有父」这类孤儿记录，旧项目正是这么坏的）。
+ *
+ * ⚠️ 版式共用 `ItemDetail.module.css`（与待办详情同一份）——
+ * 两者是「一条事情的完整信息 + 对它能做的操作」，各写一套样式必然慢慢分叉。
  */
 
 export interface EventDetailProps {
@@ -48,9 +51,13 @@ export function EventDetail({
   const typeColor = TYPE_COLOR_VAR[occurrence.type] ?? 'var(--c-type-event)'
 
   return (
-    <aside className={styles.panel} aria-label="日程详情">
+    <aside
+      className={styles.panel}
+      style={{ ['--item-color' as string]: typeColor }}
+      aria-label="日程详情"
+    >
       <header className={styles.header}>
-        <span className={styles.typeBar} style={{ background: typeColor }} aria-hidden="true" />
+        <span className={styles.typeBar} aria-hidden="true" />
         <div className={styles.headText}>
           <h2 className={styles.title}>
             {occurrence.isImportant && (
@@ -64,10 +71,13 @@ export function EventDetail({
             <span className="tag">{TYPE_LABEL[occurrence.type] ?? occurrence.type}</span>
             {occurrence.source === 'fudan' && <span className="tag tag-source">教务</span>}
             {occurrence.userModified && <span className="tag">已手动修改</span>}
+            {occurrence.missingFromSource && (
+              <span className={styles.warning}>教务侧已不可见</span>
+            )}
           </div>
         </div>
-        <button type="button" className="btn-plain" onClick={onClose} aria-label="关闭详情">
-          关闭
+        <button type="button" className={styles.close} onClick={onClose} aria-label="关闭详情">
+          ✕
         </button>
       </header>
 
@@ -106,7 +116,7 @@ export function EventDetail({
         {occurrence.missingFromSource && (
           <div className={styles.fact}>
             <dt>注意</dt>
-            <dd className={styles.missing}>
+            <dd className={styles.warning}>
               教务侧已看不到这条了。<strong>没有</strong>删除它，因为教务没显示不等于取消。
             </dd>
           </div>
@@ -124,7 +134,11 @@ export function EventDetail({
                   className={styles.childItem}
                   onClick={() => onSelectChild(child)}
                 >
-                  <span className={styles.childType} style={{ background: TYPE_COLOR_VAR['preparation'] }} aria-hidden="true" />
+                  <span
+                    className={styles.childType}
+                    style={{ background: TYPE_COLOR_VAR['preparation'] }}
+                    aria-hidden="true"
+                  />
                   <span className={styles.childTitle}>{child.title}</span>
                   <span className={`num ${styles.childTime}`}>
                     {clock.formatDateWithWeekday(new Date(child.startAt))}{' '}
@@ -145,9 +159,15 @@ export function EventDetail({
           </button>
         )}
         <button type="button" className="btn-quiet" onClick={onEdit} disabled={busy}>
-          修改
+          编辑
         </button>
-        <button type="button" className="btn-quiet" onClick={onDelete} disabled={busy}>
+        {/* 删除推到最右：它不可逆，不该和「编辑」挨着 */}
+        <button
+          type="button"
+          className={`btn-quiet ${styles.dangerAction}`}
+          onClick={onDelete}
+          disabled={busy}
+        >
           删除
         </button>
       </footer>

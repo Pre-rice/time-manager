@@ -1,0 +1,195 @@
+/*
+ * 「待确认」折叠区 —— 今天页最前面的一块，不是独立栏目。
+ *
+ * 形态：一条**默认折叠**的横条（左边一个 caret + 名字 + 条数），点开在下面展开。
+ * 展开后是一列卡片，每张卡片的顺序是「来源原文 → AI 识别结果 → 操作」——
+ * 用户要先看懂原话，再看 AI 的结论，最后决定。
+ */
+
+.section {
+  border: 1px solid var(--c-hairline);
+  /* 折叠时圆角全包；展开后下半部分的圆角交给 body，视觉上仍是一块 */
+  border-radius: var(--radius-card);
+  background: var(--c-card);
+  overflow: hidden;
+}
+
+.section[data-open='true'] {
+  border-color: var(--c-hairline-strong);
+}
+
+/* ── 折叠头 ───────────────────────────────────────────────────────────────── */
+
+.head {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+  text-align: left;
+  background: none;
+  border: 0;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  transition: background 120ms ease;
+}
+
+.head:hover {
+  background: var(--c-card-sunken);
+}
+
+/*
+ * caret：用字形而不是图标。
+ * 旋转用 transform，这样展开/收起有个小过渡，而不是硬换字符。
+ * 但 `▸` → `▾` 是**换字符**、不是旋转同一个字形 —— 那不会有过渡。
+ * 所以这里用同一个字形 + 旋转，才能真的动起来。
+ */
+.caret {
+  flex: none;
+  display: inline-flex;
+  width: 14px;
+  justify-content: center;
+  color: var(--c-text-tertiary);
+  font-size: 10px;
+  transition: transform 160ms cubic-bezier(0.22, 0.61, 0.36, 1);
+}
+
+.section[data-open='true'] .caret {
+  transform: rotate(90deg);
+}
+
+.headLabel {
+  font-weight: 600;
+  font-size: var(--font-size-body);
+}
+
+.headHint {
+  margin-left: auto;
+  font-size: var(--font-size-label);
+  color: var(--c-text-tertiary);
+}
+
+/* ── 展开体 ───────────────────────────────────────────────────────────────── */
+
+.body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 0 14px 14px;
+  border-top: 1px solid var(--c-hairline);
+  padding-top: 12px;
+}
+
+.notice {
+  font-size: var(--font-size-label);
+  color: var(--c-text-secondary);
+  background: var(--c-warning-wash);
+  border-left: 3px solid var(--c-warning);
+  padding: 6px 10px;
+  border-radius: 0 var(--radius-control) var(--radius-control) 0;
+}
+
+.list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.item {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  border: 1px solid var(--c-hairline);
+  border-radius: var(--radius-control);
+  background: var(--c-card-sunken);
+  padding: 12px;
+}
+
+/* 来源原文在最上面 —— 用户要先看懂「原话是什么」，再看 AI 的结论 */
+.raw {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.rawLabel {
+  font-size: 11px;
+  color: var(--c-text-tertiary);
+}
+
+.raw q {
+  font-size: 14px;
+  line-height: 1.7;
+  color: var(--c-text);
+}
+
+.extract {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  border-top: 1px solid var(--c-hairline);
+  padding-top: 8px;
+}
+
+.extractRow {
+  display: grid;
+  grid-template-columns: 64px 1fr;
+  gap: 12px;
+  font-size: var(--font-size-label);
+}
+
+.extractRow dt {
+  color: var(--c-text-tertiary);
+  text-align: right;
+}
+
+.extractRow dd {
+  margin: 0;
+}
+
+/* 「AI 没识别出时间」的高亮：必须与识别出来的在视觉上明显不同 */
+.missing {
+  color: var(--c-warning);
+  border: 1px dashed var(--c-warning);
+  border-radius: var(--radius-control);
+  padding: 0 6px;
+}
+
+.actions {
+  display: flex;
+  gap: 8px;
+  border-top: 1px solid var(--c-hairline);
+  padding-top: 10px;
+}
+
+/* ── 已处理（折叠，不删）──────────────────────────────────────────────────── */
+
+.handled {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  border-top: 1px solid var(--c-hairline);
+  padding-top: 10px;
+}
+
+.handledList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: var(--font-size-label);
+  color: var(--c-text-secondary);
+}
+
+.handledList li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}

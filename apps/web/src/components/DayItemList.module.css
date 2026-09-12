@@ -66,9 +66,41 @@ button.row:hover,
   border-radius: 50%;
 }
 
+/*
+ * 待办行的外框：勾选框在左，**主区自己是一个 button**。
+ *
+ * 为什么不把 checkbox 塞进主区那个 button 里：`<button>` 内嵌 `<input>`
+ * 是无效 HTML，键盘行为也会变得难以预料（空格键归谁、Tab 顺序）。
+ */
+.rowWithCheck {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding-left: 8px;
+}
+
+.rowWithCheck > .row {
+  flex: 1;
+  min-width: 0;
+}
+
 .check {
   flex: 0 0 auto;
   margin: 0;
+}
+
+/*
+ * 待办在时间序列里的标记：一根**竖线**，与「横轴上待办是一竖」同语汇。
+ * 日程用圆点、待办用竖线 —— 这是形状区分，但它是**语义**上的
+ * （一个是"占一段时间"、一个是"到点"，与时间轴上的表达一致），
+ * 不是拿来区分类型的装饰。用户那条「只用颜色区分类型」的决定仍然成立。
+ */
+.taskMark {
+  flex: 0 0 2px;
+  width: 2px;
+  height: 12px;
+  border-radius: 1px;
+  background: var(--c-text-tertiary);
 }
 
 .title {

@@ -21,10 +21,10 @@
 .band {
   --rows: 1;
   /*
-   * 12px：够看清「哪一段有安排」，又不至于把页面撑开。
-   * 试过 9px，实机看偏细 —— 一眼扫过去分不清是几条。
+   * 8px：细，但清楚。试过 12px —— 实机看是一排厚重的深灰方块，
+   * 与「一张印刷干净的日程纸」完全相反。日程在横轴上是**刻度**，不是按钮。
    */
-  --bar-h: 12px;
+  --bar-h: 8px;
   --bar-gap: 3px;
   /*
    * 轴线的纵向位置 = 所有行叠起来的高度。条从轴上方向上排，
@@ -37,6 +37,19 @@
   margin-top: 4px;
 }
 
+/*
+ * 图层顺序（这一条是实测修出来的）：
+ *
+ * 原来「现在」竖线与它的圆点在 DOM 里排在日程条**之前**，于是被条盖住 ——
+ * 恰好「现在」的时刻上有日程时（最常见的情况），最重要的那根线就看不见了。
+ * 现在显式给 z-index：网格 0 < 日程条 1 < 待办竖线 2 < 现在线 3。
+ */
+.grid {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+}
+
 /* 横轴本身 —— 一条贯穿全天的发丝线 */
 .axis {
   position: absolute;
@@ -44,13 +57,8 @@
   right: 0;
   top: var(--axis-y);
   height: 1px;
-  background: var(--c-hairline-strong, var(--c-hairline));
-}
-
-/* 小时刻度的发丝线。比轴更淡，只做视觉参考，不抢视线 */
-.grid {
-  position: absolute;
-  inset: 0;
+  background: var(--c-hairline-strong);
+  z-index: 1;
 }
 
 .gridLine {
@@ -59,25 +67,39 @@
   bottom: 0;
   width: 1px;
   background: var(--c-hairline);
-  opacity: 0.5;
+  opacity: 0.6;
 }
 
 /*
- * 一条日程。**只有颜色**，没有子元素 —— 用户明确要求。
- * 高度固定 9px：够看见、不占地方。
+ * 一条日程。**只有颜色，没有子元素** —— 用户明确要求。
+ *
+ * 用 `background-image: linear-gradient` 叠一层极淡的自上而下渐变，
+ * 让色块有一点"墨色"的层次，而不是一整块扁平色 —— 这是它从
+ * 「色块」变成「印刷色标」的关键。渐变是纯 CSS，不加任何元素。
  */
 .bar {
   position: absolute;
+  z-index: 1;
   height: var(--bar-h);
   min-width: 3px;
   padding: 0;
   border: 0;
+  /* 2px 圆角：比直角柔和，又不至于变成药丸 */
   border-radius: 2px;
   cursor: pointer;
+  /* 渐变在下面单独用 background-image 叠，见 .bar::before 的说明 */
+  transition:
+    transform 120ms ease,
+    filter 120ms ease;
 }
 
+/*
+ * 悬停时**只提亮一点点**，不做位移动画。
+ * 横轴上元素密集，位移会让相邻的条看起来在抖。
+ */
 .bar:hover,
 .bar:focus-visible {
+  filter: brightness(1.12);
   outline: 2px solid var(--c-accent);
   outline-offset: 1px;
 }
@@ -85,6 +107,7 @@
 /* 待办：截止时刻上一根竖线。比轴高一点，以便与日程条区分 */
 .deadline {
   position: absolute;
+  z-index: 2;
   top: 0;
   bottom: 0;
   width: 2px;
@@ -92,7 +115,7 @@
   border: 0;
   /* 与四种日程类型都不撞色：用次要文字色 */
   background: var(--c-text-secondary);
-  cursor: pointer;
+  cursor: default;
 }
 
 .deadline::after {
@@ -107,16 +130,16 @@
   background: inherit;
 }
 
-.deadline:hover,
-.deadline:focus-visible {
-  outline: 2px solid var(--c-accent);
-  outline-offset: 1px;
-}
-
-/* 现在时刻：贯穿轴带的竖线 + 底端一个点（与旧时间轴一致的语汇） */
+/*
+ * 现在时刻：贯穿轴带的竖线 + 顶端一个点。
+ *
+ * ⚠️ `z-index` 必须高于日程条（见 `.grid` 上方那段说明）——
+ * 否则「现在」那一刻上有日程时，这根线会被条盖住。
+ */
 .now {
   position: absolute;
-  top: 0;
+  z-index: 3;
+  top: -4px;
   bottom: 0;
   width: 1px;
   background: var(--c-accent);
@@ -127,11 +150,13 @@
   content: '';
   position: absolute;
   left: -3px;
-  top: -3px;
+  top: 0;
   width: 7px;
   height: 7px;
   border-radius: 50%;
   background: var(--c-accent);
+  /* 一圈纸色描边：让点从任何颜色的日程条上都跳出来 */
+  box-shadow: 0 0 0 1.5px var(--c-card);
 }
 
 /* 轴下方的时刻标签 */

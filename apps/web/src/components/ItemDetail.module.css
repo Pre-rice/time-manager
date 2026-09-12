@@ -1,0 +1,271 @@
+/*
+ * 事项详情（日程 / 待办）共用的版式。
+ *
+ * ## 为什么两个详情共用一份样式
+ *
+ * 「一条事情的完整信息 + 对它能做的操作」在日程与待办上是**同一件事**，
+ * 只是字段不同。各写一套 CSS 的结果必然是两处慢慢分叉 —— 那种漂移没人会发现，
+ * 直到某天两边的间距、字重、按钮顺序都不一样了。
+ *
+ * ## 版式的三条规则（与「一张印刷干净的日程纸」一致）
+ *
+ * 1. **类型颜色只出现在一条 3px 竖条上**（`--item-color`），不做大色块。
+ * 2. **事实用两列表格**（标签 64px + 内容），标签列右对齐到一条隐形的轴线上 ——
+ *    这是"印刷"感的来源，比散落的 badge 干净得多。
+ * 3. **底部操作区固定在最后**，删除放最右并与其他操作拉开 —— 它不可逆。
+ */
+
+.panel {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  border: 1px solid var(--c-hairline);
+  border-radius: var(--radius-card);
+  background: var(--c-card);
+  padding: 16px;
+  /* 类型色由调用方通过这个变量传进来，默认中性墨灰 */
+  --item-color: var(--c-type-event);
+}
+
+/* ── 头部 ─────────────────────────────────────────────────────────────────── */
+
+.header {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+/* 类型色标识：一条贯穿标题高度的竖条。细、不抢视线，但有信息 */
+.typeBar {
+  width: 3px;
+  align-self: stretch;
+  border-radius: 2px;
+  flex: none;
+  background: var(--item-color);
+}
+
+.typeBar[data-kind='task'] {
+  /* 待办没有日程类型，用次要文字色 —— 不与四种类型色撞车 */
+  background: var(--c-text-tertiary);
+}
+
+.headText {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.title {
+  font-size: var(--font-size-title);
+  font-weight: 600;
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  word-break: break-word;
+  /* 标题与上方内容的距离感靠行高而不是 margin，版式更稳 */
+  line-height: 1.35;
+}
+
+/* 已完成的待办：标题划掉并降一档颜色，一眼能看出状态 */
+.titleDone {
+  text-decoration: line-through;
+  color: var(--c-text-tertiary);
+}
+
+.star {
+  color: var(--c-type-exam);
+  font-size: 13px;
+}
+
+.meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+/* 逾期标：与待办页的「已逾期」保持同一种视觉 */
+.dangerTag {
+  display: inline-flex;
+  align-items: center;
+  font-size: var(--font-size-label);
+  color: var(--c-danger);
+  border: 1px solid var(--c-danger);
+  border-radius: var(--radius-pill);
+  padding: 0 8px;
+  line-height: 18px;
+  white-space: nowrap;
+}
+
+/*
+ * 关闭按钮：一个真正的按钮，不是「关闭」两个字。
+ * 原先是一个 `btn-plain` 文字按钮，在标题右边看着像一句多余的话。
+ */
+.close {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--radius-control);
+  color: var(--c-text-tertiary);
+  font-size: 14px;
+  line-height: 1;
+  transition:
+    background 120ms ease,
+    color 120ms ease;
+}
+
+.close:hover {
+  background: var(--c-card-sunken);
+  color: var(--c-text);
+}
+
+/* ── 事实表 ───────────────────────────────────────────────────────────────── */
+
+.facts {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 0;
+  border-top: 1px solid var(--c-hairline);
+  padding-top: 14px;
+}
+
+/*
+ * 两列：标签列固定 64px 且**右对齐**。右对齐让所有标签的右边缘落在同一条
+ * 竖线上，读起来像一张排过版的表 —— 左对齐的标签列会参差不齐。
+ */
+.fact {
+  display: grid;
+  grid-template-columns: 64px 1fr;
+  gap: 12px;
+  font-size: var(--font-size-label);
+  align-items: baseline;
+}
+
+.fact dt {
+  color: var(--c-text-tertiary);
+  text-align: right;
+}
+
+.fact dd {
+  margin: 0;
+  color: var(--c-text);
+  word-break: break-word;
+  line-height: 1.6;
+}
+
+/* 时间那类需要对齐的数字用等宽数字，否则 9:00 / 10:00 会让整列左右跳 */
+.fact dd.num {
+  font-variant-numeric: tabular-nums;
+}
+
+.description {
+  white-space: pre-wrap;
+}
+
+.rrule {
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
+.missing {
+  color: var(--c-warning);
+}
+
+.warning {
+  color: var(--c-warning);
+}
+
+.muted {
+  color: var(--c-text-tertiary);
+}
+
+/* ── 准备时段列表 ─────────────────────────────────────────────────────────── */
+
+.section {
+  border-top: 1px solid var(--c-hairline);
+  padding-top: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.sectionTitle {
+  font-size: var(--font-size-label);
+  color: var(--c-text-tertiary);
+  font-weight: 600;
+}
+
+.childList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.childItem {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: var(--radius-control);
+  font-size: var(--font-size-label);
+  text-align: left;
+  transition: background 120ms ease;
+}
+
+.childItem:hover {
+  background: var(--c-card-sunken);
+}
+
+.childType {
+  width: 3px;
+  height: 14px;
+  border-radius: 2px;
+  flex: none;
+}
+
+.childTitle {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.childTime {
+  color: var(--c-text-tertiary);
+  flex: none;
+}
+
+/* ── 底部操作 ─────────────────────────────────────────────────────────────── */
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  border-top: 1px solid var(--c-hairline);
+  padding-top: 14px;
+}
+
+/*
+ * 删除：推到最右并与其他操作拉开距离。
+ * 它不可逆，**不该**和「编辑」挨着 —— 挨着就容易点错。
+ */
+.dangerAction {
+  margin-left: auto;
+  color: var(--c-danger);
+  border-color: var(--c-danger);
+}
+
+.dangerAction:hover:not(:disabled) {
+  background: var(--c-danger-wash);
+}

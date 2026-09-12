@@ -27,7 +27,6 @@ import styles from './AppShell.module.css'
 export interface AppShellProps {
   view: ViewKey
   onNavigate: (view: ViewKey) => void
-  pendingCount: number
   sourceKind: 'mock' | 'http'
   limitations: readonly string[]
   degradedNotices: readonly string[]
@@ -39,6 +38,13 @@ export interface AppShellProps {
   children: ReactNode
 }
 
+/**
+ * 侧边栏的导航项 —— **只有五个主视图**。
+ *
+ * ⚠️ 「待确认」原来也在这里（带一个条数角标）。用户明确要求它
+ * **不要成为一个栏目**，改成今天页最前面一个默认折叠的块，
+ * 所以这里不再有它，那个页面也已删除。
+ */
 const NAV: { key: ViewKey; label: string }[] = [
   { key: 'today', label: '今天' },
   { key: 'calendar', label: '日历' },
@@ -47,7 +53,7 @@ const NAV: { key: ViewKey; label: string }[] = [
 ]
 
 export function AppShell(props: AppShellProps) {
-  const { view, onNavigate, pendingCount, sourceKind, children } = props
+  const { view, onNavigate, sourceKind, children } = props
 
   return (
     <div className={styles.shell}>
@@ -66,17 +72,6 @@ export function AppShell(props: AppShellProps) {
               {item.label}
             </button>
           ))}
-
-          <button
-            type="button"
-            className={view === 'pending' ? styles.navItemActive : styles.navItem}
-            aria-current={view === 'pending' ? 'page' : undefined}
-            onClick={() => onNavigate('pending')}
-          >
-            待确认
-            {/* 角标只显示真实数量；为 0 时不显示，不做「0」这种噪音 */}
-            {pendingCount > 0 && <span className="badge-count">{pendingCount}</span>}
-          </button>
         </nav>
 
         <div className={styles.sidebarFooter}>

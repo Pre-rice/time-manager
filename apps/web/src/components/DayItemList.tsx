@@ -47,9 +47,14 @@ export interface DayItemListProps {
   clock: Clock
   /** 哪一天（业务日期串）——判断待办是否已逾期 */
   today: string
+  /** 当前选中的日程（用于高亮那一行）。传 `null` 表示没有选中日程 */
   selectedId: string | null
+  /** 当前选中的待办（与 `selectedId` 分开：两种 id 空间不同，不该混成一个字段） */
+  selectedTaskId: string | null
   parentTitleOf: (parentEventId: string) => string | null
   onSelectEvent: (occurrence: EventOccurrence) => void
+  /** 点待办 → 打开待办详情（可编辑/完成/删除） */
+  onSelectTask: (task: TaskRow) => void
   onToggleTask: (taskId: string) => void
   /** 正在提交中的条目 id —— 用于禁用勾选框，避免连点 */
   busyIds: readonly string[]
@@ -66,8 +71,10 @@ export function DayItemList({
   clock,
   today,
   selectedId,
+  selectedTaskId,
   parentTitleOf,
   onSelectEvent,
+  onSelectTask,
   onToggleTask,
   busyIds,
 }: DayItemListProps) {
@@ -99,7 +106,9 @@ export function DayItemList({
                 clock={clock}
                 overdue
                 busy={busyIds.includes(task.id)}
+                selected={selectedTaskId === task.id}
                 onToggle={onToggleTask}
+                onSelect={onSelectTask}
               />
             </li>
           ))}
@@ -164,7 +173,9 @@ export function DayItemList({
                   clock={clock}
                   overdue={false}
                   busy={busyIds.includes(row.task.id)}
+                  selected={selectedTaskId === row.task.id}
                   onToggle={onToggleTask}
+                  onSelect={onSelectTask}
                 />
               </li>
             ),
@@ -230,19 +241,29 @@ function TaskRowItem({
   clock,
   overdue,
   busy,
+  selected,
   onToggle,
+  onSelect,
 }: {
   task: TaskRow
   clock: Clock
   overdue: boolean
   busy: boolean
+  selected: boolean
   onToggle: (taskId: string) => void
+  onSelect: (task: TaskRow) => void
 }) {
   return (
-    <div className={styles.row}>
-      <time className={`num ${styles.time}`}>
-        {task.deadline === null ? '—' : clock.formatTime(new Date(task.deadline))}
-      </time>
+    /*
+     * ⚠️ 结构是「勾选框 + 可点主区」，**不是把主区做成 button 再把 checkbox 塞进去**。
+     *
+     * `<button>` 里嵌 `<input>` 是无效 HTML，且键盘行为会变得难以预料
+     * （Tab 焦点顺序、空格键归谁）。所以外层是普通容器，主区自己是一个 button。
+     *
+     * 改之前这里整个是个 `div`，**点待办没有任何反应** —— 用户报的
+     * 「点击一个事项后效果很难看」里，待办这一半其实是「没反应」。
+     */
+    <div className={styles.rowWithCheck}>
       <input
         type="checkbox"
         className={styles.check}
@@ -251,18 +272,28 @@ function TaskRowItem({
         onChange={() => onToggle(task.id)}
         aria-label={`完成「${task.title}」`}
       />
-      <span className={styles.title}>
-        {task.isImportant && (
-          <span className={styles.star} title="重点">
-            ★{' '}
-          </span>
-        )}
-        {task.title}
-      </span>
-      <span className={styles.tags}>
-        {overdue && <span className={styles.overdue}>已逾期</span>}
-        <span className={styles.typeTag}>待办</span>
-      </span>
+      <button
+        type="button"
+        className={selected ? styles.rowSelected : styles.row}
+        onClick={() => onSelect(task)}
+      >
+        <time className={`num ${styles.time}`}>
+          {task.deadline === null ? '—' : clock.formatTime(new Date(task.deadline))}
+        </time>
+        <span className={styles.taskMark} aria-hidden="true" />
+        <span className={styles.title}>
+          {task.isImportant && (
+            <span className={styles.star} title="重点">
+              ★{' '}
+            </span>
+          )}
+          {task.title}
+        </span>
+        <span className={styles.tags}>
+          {overdue && <span className={styles.overdue}>已逾期</span>}
+          <span className={styles.typeTag}>待办</span>
+        </span>
+      </button>
     </div>
   )
 }
