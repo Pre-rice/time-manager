@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
-import { afterAll, describe, expect, it } from 'vitest'
-import { eq } from 'drizzle-orm'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { eq, like, or } from 'drizzle-orm'
 import { createApp } from '../src/app.js'
 import { users } from '../src/db/schema.js'
 import { hashPassword, verifyPassword } from '../src/lib/password.js'
@@ -60,12 +60,34 @@ async function registerRandom(): Promise<{
   return { username, password, userId: body.user.id, cookie, token }
 }
 
+/** 本文件建的测试用户都用这两个前缀，便于兜底清理 */
+const TEST_PREFIXES = ['__authtest_', '__e2e_'] as const
+
+/**
+ * 开局先清掉**上一次运行残留**的测试用户。
+ *
+ * 为什么需要：本文件的测试会真注册用户，靠 `afterAll` 删。但只要进程中途结束
+ * （断言失败退出、被打断、`SIGINT`），`afterAll` 就可能跑不到，
+ * 而这是**共享的开发库**。实测残留过 3 个 —— 所以不能只依赖收尾。
+ * 前缀是随机 UUID，不会误删真实用户。
+ */
+beforeAll(async () => {
+  if (!hasDatabase) return
+  await testDb
+    .delete(users)
+    .where(or(...TEST_PREFIXES.map((p) => like(users.username, `${p}%`))))
+})
+
 afterAll(async () => {
   if (!hasDatabase) return
   // 外键 on delete cascade 会带走各自的 session 行
   for (const id of createdUserIds) {
     await testDb.delete(users).where(eq(users.id, id))
   }
+  // 再按前缀兜底一次：万一某条用例在 push 之前就抛了
+  await testDb
+    .delete(users)
+    .where(or(...TEST_PREFIXES.map((p) => like(users.username, `${p}%`))))
 })
 
 describe.skipIf(!hasDatabase)('密码哈希', () => {
