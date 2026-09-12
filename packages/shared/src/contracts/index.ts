@@ -148,7 +148,14 @@ export const eventRowSchema = z.object({
   durationMin: z.number().int().positive().nullable(),
   /** IANA 时区标识，展开重复时用于还原本地墙钟时间 */
   tzid: z.string(),
-  /** RFC 5545 重复规则；`null` = 不重复。准备时段必为 `null` */
+  /**
+   * RFC 5545 重复规则；`null` = 不重复。准备时段必为 `null`。
+   *
+   * ⚠️ **只存规则部分，不存 `DTSTART`。** `DTSTART` 与 `startAt` + `tzid`
+   * 是同一件事的两种表示，存两份必然漂移。展开时由
+   * `@tm/shared/recurrence` 现场拼出 `DTSTART`（见该模块顶部说明）。
+   * 例：`FREQ=WEEKLY;BYDAY=MO;COUNT=16` 或再加 `EXDATE:…` / `RDATE:…`。
+   */
   rrule: z.string().nullable(),
   source: recordSourceSchema,
   /** 抓取数据的外部唯一标识；手动数据为 `null` */
@@ -184,7 +191,11 @@ export const createEventRequestSchema = z.object({
   durationMin: z.number().int().positive().nullish(),
   /** 缺省由服务端填业务时区 */
   tzid: z.string().min(1).optional(),
-  /** 重复规则。`type='preparation'` 时不允许有值（数据库约束 + 服务端校验） */
+  /**
+   * 重复规则，**只写规则部分，不写 `DTSTART`**（理由见 `eventRowSchema.rrule`）。
+   * `type='preparation'` 时不允许有值（数据库约束 + 服务端校验）。
+   * 例：`FREQ=WEEKLY;BYDAY=MO;COUNT=16`
+   */
   rrule: z.string().max(4_000).nullish(),
   /**
    * 准备时段的父。`type='preparation'` 时**必须且只能有一个**，

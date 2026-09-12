@@ -39,15 +39,43 @@ import type { EventRow } from '../contracts/index.js'
  *    不会静默退化。所以**不要**给 `tzid` 加兜底。
  *
  * ⚠️ **另一个必须防的坑**：`DTSTART` 结尾若写成 `Z`，库会**按 UTC 解释**
- * （`20260302T090000Z` → 北京 17:00，静默漂移 8 小时）。所以本模块要校验
- * 「字符串里的 DTSTART 所声明的时刻」与「源记录的 `startAt`」一致，
- * 不一致就抛错，**不允许静默按某种解释跑下去**。
+ * （`20260302T090000Z` → 北京 17:00，静默漂移 8 小时）。
+ *
+ * **所以 `events.rrule` 只存规则部分，不存 `DTSTART`**（`DTSTART` 与
+ * `start_at` / `tzid` 是同一件事的两种表示，存两份必然漂移）。展开时由本模块
+ * 从 `start_at` + `fixedOffsetSegmentFor(tzid, …)` 现场拼出 `DTSTART` 再交给库。
+ *
+ * 作为防御，若传进来的 `rrule` 里**确实带了** `DTSTART`，则必须校验它声明的时刻
+ * 与源记录 `startAt` 一致；不一致就抛错，**不允许静默按某种解释跑下去**。
  */
 
 /** 展开窗口。`start` 含、`end` **不含**（半开区间，与数据库查询口径一致） */
 export interface ExpansionWindow {
   start: Date
   end: Date
+}
+
+/**
+ * 从 IANA 时区标识得到**该规则期间恒定**的固定偏移段（形如 `'+08:00'`），
+ * 供 `expandOccurrences` 作为 RRULE 库的 `tzid` 使用。
+ *
+ * 步骤（三步都必须做，缺一步就会出错）：
+ *   1. 取该时区在 `[from, to)` 内的偏移。用 `createBusinessTimeZone(tzid)`，
+ *      **不自己拼字符串**（业务时区换算只允许一处）。
+ *   2. 用 `isFixedOffsetZone(from, to)` 确认期间**没有跳变**。
+ *      有跳变（如 `America/New_York`）→ **抛 `RecurrenceError`**。
+ *      理由：固定偏移段只能表达没有夏令时的时区；拿一个会变的偏移当常量用，
+ *      会让部分发生时刻整体漂移 —— 那是造数据，不是降级。
+ *   3. 返回 `offsetSegment(from)` 的结果。
+ *
+ * @throws {RecurrenceError} 该时区在 `[from, to)` 内存在 UTC 偏移跳变时
+ */
+export function fixedOffsetSegmentFor(tzid: string, from: Date, to: Date): string {
+  throw new RecurrenceError(
+    `fixedOffsetSegmentFor 尚未实现（P1-A 交付）：时区 ${tzid}，` +
+      `区间 ${from.toISOString()} – ${to.toISOString()}`,
+    { rrule: null },
+  )
 }
 
 /**

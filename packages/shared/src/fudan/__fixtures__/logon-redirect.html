@@ -1,0 +1,27 @@
+<!doctype html>
+<!--
+  反例 fixture：SSO logon 跳转页。
+  性质说明（已核实，见 docs/数据一致性与任务可靠性设计.md 开头）：
+  旧项目仓库里那两个 test_*.html 不是抓取响应样本，而正是**这个** ——
+  内容是 `location = "…/student/sso/login?…&ticket=ST-…"` 的 doSubmit() 脚本。
+  它只能用作「必须识别并报认证失败」的反例，不能用作解析 fixture。
+-->
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <title>统一身份认证</title>
+  </head>
+  <body onload="doSubmit()">
+    <form id="loginForm" method="post">
+      <input type="hidden" name="lt" value="LT-PLACEHOLDER-TOKEN" />
+      <input type="hidden" name="execution" value="e1s1" />
+      <input type="hidden" name="_eventId" value="submit" />
+    </form>
+    <script>
+      function doSubmit() {
+        location =
+          'https://uis.fudan.edu.cn/authserver/login?service=https%3A%2F%2Fjwfw.fudan.edu.cn%2Fstudent%2Fsso%2Flogin%3Fticket%3DST-PLACEHOLDER-TICKET'
+      }
+    </script>
+  </body>
+</html>

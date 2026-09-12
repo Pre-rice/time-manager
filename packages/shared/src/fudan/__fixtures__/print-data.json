@@ -1,0 +1,60 @@
+{
+  "_PLACEHOLDER": "⛔ 这不是真实响应样本，是为让解析器／渲染／测试能先写出来而手工构造的**占位**结构。真实样本需由用户从教务系统导出后替换（取法见 docs/数据一致性与任务可靠性设计.md §2.5 末表）。替换时本字段应删除。字段名来源：旧项目 Python 代码里读取的键名，未经样本确认。",
+  "studentTableVms": [
+    {
+      "lessonId": "PLACEHOLDER-LESSON-0001",
+      "courseName": "高等数学 A",
+      "courseCode": "MATH120001",
+      "credits": "5",
+      "courseType": "必修",
+      "teachers": ["张三"],
+      "semesterName": "2025-2026学年第二学期",
+      "activities": [
+        {
+          "lessonId": "PLACEHOLDER-LESSON-0001",
+          "weekday": 1,
+          "startUnit": 1,
+          "endUnit": 2,
+          "weekIndexes": "1-8,10-16",
+          "room": "邯郸校区 第六教学楼 201",
+          "teachers": ["张三"]
+        },
+        {
+          "lessonId": "PLACEHOLDER-LESSON-0001",
+          "weekday": 3,
+          "startUnit": 3,
+          "endUnit": 4,
+          "weekIndexes": "1-16",
+          "room": "邯郸校区 第六教学楼 201",
+          "teachers": ["张三"]
+        }
+      ]
+    },
+    {
+      "lessonId": "PLACEHOLDER-LESSON-0002",
+      "courseName": "线性代数",
+      "courseCode": "MATH120002",
+      "credits": "3",
+      "courseType": "必修",
+      "teachers": ["李四"],
+      "semesterName": "2025-2026学年第二学期",
+      "activities": [
+        {
+          "lessonId": "PLACEHOLDER-LESSON-0002",
+          "weekday": 2,
+          "startUnit": 5,
+          "endUnit": 6,
+          "weekIndexes": "1-16",
+          "room": "邯郸校区 第二教学楼 305",
+          "teachers": ["李四"]
+        }
+      ]
+    }
+  ],
+  "semester": {
+    "id": "PLACEHOLDER-SEMESTER",
+    "name": "2025-2026学年第二学期",
+    "startDate": "2026-03-02",
+    "endDate": "2026-06-21"
+  }
+}
