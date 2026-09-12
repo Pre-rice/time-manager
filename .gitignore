@@ -28,3 +28,6 @@ desktop.ini
 # 日志
 *.log
 logs/
+
+# 开发期截图（界面复核用，不属交付物）
+.shots/

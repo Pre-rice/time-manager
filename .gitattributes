@@ -1,0 +1,21 @@
+# 行尾统一为 LF
+#
+# 为什么必须显式声明：本仓库的 `core.autocrlf` 在本机为 true，
+# 于是「提交里存 CRLF、检出转 LF」，而 AI 的文件工具写的是 LF ——
+# 两边表示不同但内容相同，`git status` 会**永远**把这批文件显示成「已修改」，
+# 而 `git diff` 是空的。每次编辑都重现一次，既干扰复核也容易误判成真改动。
+#
+# `eol=lf` 让工作区与仓库**都用 LF**，表示与内容一致，假修改随之消失。
+# 这与四端的运行时无关：JS/TS/JSON/CSS/Markdown 都能正常处理 LF；
+# Windows 上的编辑器（VS Code 等）也不受影响。
+* text=auto eol=lf
+
+# 二进制文件不做任何行尾转换
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.ico binary
+*.icns binary
+*.jar binary
+*.aar binary
+*.wasm binary
