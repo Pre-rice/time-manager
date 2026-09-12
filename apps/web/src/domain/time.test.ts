@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest'
-import { createClock, addDays, daysBetween, startOfWeek, weekdayShort } from '../domain/time.js'
+import {
+  createClock,
+  addDays,
+  addMonths,
+  daysBetween,
+  daysInMonth,
+  startOfWeek,
+  weekdayShort,
+} from '../domain/time.js'
 import { createMockApiClient } from '../data/mock/mockApiClient.js'
 import type { Clock } from '../domain/time.js'
 
@@ -11,6 +19,121 @@ import type { Clock } from '../domain/time.js'
  */
 
 const clock: Clock = createClock('Asia/Shanghai')
+
+/**
+ * 纯日期算术 —— `addMonths` 与「月视图网格覆盖范围」。
+ *
+ * 这两处出错以后症状是「某些日期凭空消失」，属于最难查的一类 bug：
+ * 用户实测报过一次「9 月 1 号和 6 号完全看不到」。所以逐月钉住。
+ */
+describe('addMonths —— 按自然月加减', () => {
+  it('普通情况：日号保持不变', () => {
+    expect(addMonths('2026-09-12', 1)).toBe('2026-10-12')
+    expect(addMonths('2026-09-12', -1)).toBe('2026-08-12')
+    expect(addMonths('2026-09-01', 1)).toBe('2026-10-01')
+  })
+
+  it('跨年', () => {
+    expect(addMonths('2026-12-15', 1)).toBe('2027-01-15')
+    expect(addMonths('2026-01-15', -1)).toBe('2025-12-15')
+    expect(addMonths('2026-06-15', 12)).toBe('2027-06-15')
+    expect(addMonths('2026-06-15', -12)).toBe('2025-06-15')
+  })
+
+  it('**月末夹取**：目标月没有那一天时落到该月最后一天', () => {
+    expect(addMonths('2026-01-31', 1)).toBe('2026-02-28')
+    expect(addMonths('2028-01-31', 1)).toBe('2028-02-29')
+    expect(addMonths('2026-03-31', -1)).toBe('2026-02-28')
+    expect(addMonths('2026-05-31', 1)).toBe('2026-06-30')
+  })
+
+  it('不夹取会跳过整月 —— 这条是防回归的', () => {
+    // `Date.UTC(2026, 1, 31)` 会溢出成 3 月 3 日，从而**跳过 2 月**。
+    // 不夹取的实现会在这里返回 '2026-03-03'。
+    expect(addMonths('2026-01-31', 1)).not.toBe('2026-03-03')
+  })
+
+  it('月份数字补零', () => {
+    expect(addMonths('2026-09-05', -8)).toBe('2026-01-05')
+    expect(addMonths('2026-09-05', -9)).toBe('2025-12-05')
+  })
+
+  it('非法日期串抛错，不猜', () => {
+    expect(() => addMonths('2026-09', 1)).toThrow(/非法业务日期/)
+    expect(() => addMonths('', 1)).toThrow(/非法业务日期/)
+  })
+})
+
+describe('startOfWeek —— 周一起算', () => {
+  it('周中的日期回退到本周一', () => {
+    expect(startOfWeek('2026-09-12')).toBe('2026-09-07') // 周六
+    expect(startOfWeek('2026-09-07')).toBe('2026-09-07') // 本身就是周一
+  })
+
+  it('周日回退 6 天（**不是**回到当天）—— 周日属于上一周', () => {
+    expect(startOfWeek('2026-09-13')).toBe('2026-09-07')
+  })
+
+  it('跨月与跨年', () => {
+    expect(startOfWeek('2026-09-01')).toBe('2026-08-31')
+    expect(startOfWeek('2027-01-01')).toBe('2026-12-28')
+  })
+})
+
+describe('daysInMonth —— 闰年', () => {
+  it('平年 2 月 28 天、闰年 29 天', () => {
+    expect(daysInMonth(2026, 2)).toBe(28)
+    expect(daysInMonth(2028, 2)).toBe(29)
+    expect(daysInMonth(2000, 2)).toBe(29)
+    expect(daysInMonth(1900, 2)).toBe(28)
+  })
+})
+
+describe('月视图网格覆盖范围（与 CalendarPage 同口径）', () => {
+  /** 复刻 `CalendarPage.monthGridRange` 的算法 */
+  function gridRange(anchorDate: string): { from: string; to: string } {
+    const monthStart = `${anchorDate.slice(0, 7)}-01`
+    const from = startOfWeek(monthStart)
+    const lastDay = daysInMonth(Number(anchorDate.slice(0, 4)), Number(anchorDate.slice(5, 7)))
+    const monthEnd = `${anchorDate.slice(0, 7)}-${String(lastDay).padStart(2, '0')}`
+    return { from, to: addDays(startOfWeek(monthEnd), 6) }
+  }
+
+  it('**任何一天作为锚点，当月 1 号与最后一天都在网格内**', () => {
+    const anchors = [
+      '2026-01-01', '2026-01-31', '2026-02-28', '2026-03-15', '2026-03-31',
+      '2026-04-30', '2026-05-31', '2026-06-15', '2026-07-31', '2026-08-31',
+      '2026-09-01', '2026-09-06', '2026-09-12', '2026-09-30', '2026-10-31',
+      '2026-11-30', '2026-12-31',
+    ]
+    for (const anchor of anchors) {
+      const { from, to } = gridRange(anchor)
+      const first = `${anchor.slice(0, 7)}-01`
+      const last = `${anchor.slice(0, 7)}-${String(
+        daysInMonth(Number(anchor.slice(0, 4)), Number(anchor.slice(5, 7))),
+      ).padStart(2, '0')}`
+
+      expect(
+        daysBetween(from, first),
+        `${anchor}：当月 1 号不在网格里（from=${from}）`,
+      ).toBeGreaterThanOrEqual(0)
+      expect(
+        daysBetween(last, to),
+        `${anchor}：当月最后一天不在网格里（to=${to}）`,
+      ).toBeGreaterThanOrEqual(0)
+    }
+  })
+
+  it('网格以**周一**开头，天数是 7 的倍数、不超过 42', () => {
+    for (const anchor of ['2026-02-15', '2026-08-31', '2026-09-12', '2027-01-01']) {
+      const { from, to } = gridRange(anchor)
+      expect(new Date(`${from}T00:00:00Z`).getUTCDay(), `${anchor} 的网格不是周一开始`).toBe(1)
+      const days = daysBetween(from, to) + 1
+      expect(days % 7).toBe(0)
+      expect(days).toBeLessThanOrEqual(42)
+    }
+  })
+})
 
 describe('业务日期显示层', () => {
   it('UTC 时刻归属到业务时区的正确日期（跨日：UTC 16:00 = 北京次日 00:00）', () => {

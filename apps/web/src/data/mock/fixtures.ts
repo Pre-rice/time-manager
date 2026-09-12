@@ -95,9 +95,24 @@ export interface FixtureBundle {
  *              本函数**不自己算今天**，那是业务时区换算，只允许只一处做。
  */
 export function buildFixture(clock: Clock, today: string): FixtureBundle {
-  const weekStart = startOfWeek(today)
-  // 覆盖「上一周 ~ 未来三周」，这样翻月也能看到东西
-  const anchor = addDays(weekStart, -7)
+  /**
+   * 演示数据的锚点 =**当月 1 号所在那一周的周一**。
+   *
+   * ⚠️ 这里改过两次，第二次是用户实测报出来的：
+   *
+   * 1. 初版是 `addDays(weekStart, -7)`（上一周），只覆盖 4 周；
+   * 2. 第二版锚在「今天那一周的周一」—— **仍然不对**：`today` 是 9/12（周六），
+   *    那一周的周一是 **9/7**，于是整个数据集里**没有 9 月 1–6 日的任何东西**。
+   *    用户看到的就是「9 月 1 号和 6 号完全看不到」。
+   *
+   * 正确做法是跟着**日历网格**走：网格从「当月 1 号所在周的周一」开始
+   * （见 `CalendarPage` 的 `monthGridRange`），所以锚点也必须是那个日期。
+   *
+   * 再往前铺一个月（`MONTHS_BACK` 个 7 天 = 5 周），这样**往上看上个月**
+   * 也有内容，而不是一片空白。
+   */
+  const monthStart = `${today.slice(0, 7)}-01`
+  const anchor = addDays(startOfWeek(monthStart), -5 * 7)
 
   const day = (offsetDays: number): string => addDays(anchor, offsetDays)
 
@@ -132,10 +147,12 @@ export function buildFixture(clock: Clock, today: string): FixtureBundle {
   // ── 课程（每周固定，带重复规则）─────────────────────────────────────────
   // 注意 rrule **只写规则部分、不写 DTSTART** —— 这是 P1 冻结的契约
   // （DTSTART 与 startAt/tzid 是同一件事的两种表示，存两份必然漂移）
+  // 且格式必须是**带 `RRULE:` 前缀的整行**（展开器按 RFC 行解析，见
+  // `@tm/shared/recurrence`）。少写这个前缀会让**全部课程一条都显示不出来**，
+  // 而错误只会出现在控制台 —— 实测踩过。
   //
-  // ⚠️ `weeks` 覆盖 3 周（上一周/本周/下一周）：首发锚在**上一周**，
-  // 这样任何一天打开都能看到本周的课。写死大 COUNT + 锚在上一周是刻意的，
-  // 因为「今天」可能是周六周日 —— 工作日没有课是事实，不该为此造假课。
+  // 首发锚在**上个月的最后一个周一**，重复 `courseWeeks` 周 → 覆盖当月网格
+  // 并延伸到下个月，这样往两边翻月都有内容。
   const courses = [
     { name: '高等数学 A（示例）', weekdayOffset: 0, start: 8 * 60, dur: 95, room: '六教 201' },
     { name: '线性代数（示例）', weekdayOffset: 1, start: 10 * 60, dur: 95, room: '六教 305' },
@@ -144,7 +161,14 @@ export function buildFixture(clock: Clock, today: string): FixtureBundle {
     { name: '概率论（示例）', weekdayOffset: 4, start: 10 * 60, dur: 95, room: '六教 501' },
   ] as const
 
-  const courseWeeks = 3
+  /**
+   * 课程重复几周。
+   *
+   * 课程首发落在**上个月的最后一个周一**（因为 `anchor` 是「当月 1 号那周的周一
+   * 再往前 5 周」），所以要足够多的 COUNT 才能铺满当月网格并延伸到下个月。
+   * 10 周 ≈ 从 8 月底铺到 11 月初，足够本地翻月看。
+   */
+  const courseWeeks = 10
 
   for (const c of courses) {
     // 重复日程**只有一条源记录**（首发 + RRULE），不是每周各建一条。
@@ -159,7 +183,7 @@ export function buildFixture(clock: Clock, today: string): FixtureBundle {
         isImportant: false,
         startAt: at(date, c.start),
         durationMin: c.dur,
-        rrule: `FREQ=WEEKLY;BYDAY=${WEEKDAY_CODES[c.weekdayOffset]};COUNT=${courseWeeks}`,
+        rrule: `RRULE:FREQ=WEEKLY;BYDAY=${WEEKDAY_CODES[c.weekdayOffset]};COUNT=${courseWeeks}`,
         source: 'manual',
         userModified: false,
         missingFromSource: false,
@@ -182,7 +206,7 @@ export function buildFixture(clock: Clock, today: string): FixtureBundle {
       isImportant: false,
       startAt: at(gapCourseDate, 15 * 60 + 30),
       durationMin: 95,
-      rrule: `FREQ=WEEKLY;BYDAY=WE;COUNT=16\nEXDATE:${toIcsUtc(at(addDays(gapCourseDate, 14), 15 * 60 + 30))}`,
+      rrule: `RRULE:FREQ=WEEKLY;BYDAY=WE;COUNT=16\nEXDATE:${toIcsUtc(at(addDays(gapCourseDate, 14), 15 * 60 + 30))}`,
       source: 'manual',
       userModified: false,
       missingFromSource: false,

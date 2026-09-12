@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import type { WheelEvent as ReactWheelEvent } from 'react'
 import type { CalendarMarker, EventOccurrence } from '@tm/shared/contracts'
 import { useAppSnapshot, useRuntime } from '../app/runtime.js'
 import { DataState } from '../components/DataState.js'
@@ -10,6 +11,9 @@ import { CompactDayLine } from '../components/CompactDayLine.js'
 import { DayItemList } from '../components/DayItemList.js'
 import {
   addDays,
+  addMonths,
+  daysBetween,
+  daysInMonth,
   monthKey,
   startOfWeek,
   weekdayShort,
@@ -93,6 +97,51 @@ export function CalendarPage() {
   const parentTitleOf = (parentEventId: string): string | null =>
     events.find((e) => e.sourceEventId === parentEventId)?.title ?? null
 
+  /**
+   * 滚轮切换月份（用户要求）。
+   *
+   * ## 两个必须处理的坑
+   *
+   * 1. **触控板一次滑动会连发几十个 wheel 事件** —— 不节流的话手指一划就翻过去
+   *    好几个月，完全失控。所以用「距上次翻月不足 `WHEEL_COOLDOWN_MS` 就忽略」。
+   * 2. **方向**：`deltaY > 0` 是向下滚 = 看后面的月份（下个月）；
+   *    `< 0` 是向上滚 = 上个月。与「翻页」的直觉一致。
+   *
+   * 用 28 天而不是「月份 +1」：跨月天数不齐（31/30/2 月），
+   * 加 28 天可能落到同一月里。这里的目标是「翻一屏」而不是「精确到同一个日号」，
+   * 而锚点只决定网格从哪一周开始 —— 按钮上的「上个月/下个月」用的是同一套，
+   * 保持两处一致比追求精确更重要。
+   *
+   * ⚠️ 挂在 `.layout` 上而不是整页：在右侧当天列表里滚动时**不该**翻月。
+   */
+  const wheelLockRef = useRef(0)
+
+  /**
+   * 翻月 —— **按自然月**（`addMonths`），不是加 28 天。
+   *
+   * 加 28 天的问题：跨月天数不齐，同一个「上月/下月」按钮在不同日期会跳过
+   * 或重复某个月。而且网格现在以**当月 1 号**为基准，锚点必须始终落在目标月内。
+   *
+   * 「回到今天」会把锚点重置回今天 —— 那时网格仍按**今天所在月**算，
+   * 因为 `monthGridRange` 只取锚点的年月。
+   */
+  const goMonth = useCallback((delta: number) => {
+    setAnchorDate((d) => addMonths(d, delta))
+  }, [])
+
+  const onWheelMonth = useCallback(
+    (event: ReactWheelEvent) => {
+      // 横向滚动（触控板横向手势）不动月份 —— 那更可能是在水平滑动
+      if (Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return
+      const now = Date.now()
+      if (now - wheelLockRef.current < WHEEL_COOLDOWN_MS) return
+      wheelLockRef.current = now
+      // deltaY > 0 = 向下滚 = 看后面的月份
+      goMonth(event.deltaY > 0 ? 1 : -1)
+    },
+    [goMonth],
+  )
+
   return (
     <div className={styles.page}>
       <header className={styles.header}>
@@ -101,7 +150,7 @@ export function CalendarPage() {
           <button
             type="button"
             className="btn-quiet"
-            onClick={() => setAnchorDate((d) => addDays(d, -28))}
+            onClick={() => goMonth(-1)}
             aria-label="上个月"
           >
             ←
@@ -112,7 +161,7 @@ export function CalendarPage() {
           <button
             type="button"
             className="btn-quiet"
-            onClick={() => setAnchorDate((d) => addDays(d, 28))}
+            onClick={() => goMonth(1)}
             aria-label="下个月"
           >
             →
@@ -137,7 +186,10 @@ export function CalendarPage() {
         emptyText="这个月没有安排。"
       >
         {() => (
-          <div className={styles.layout}>
+          /* 月视图 + 当天详情。滚轮切换月份挂在**这一块**而不是整页 ——
+             否则在右侧当天列表里滚动时也会翻月，那是错的。
+             `onWheel` 只在这里，见下面的 `onWheelMonth`。 */
+          <div className={styles.layout} onWheel={onWheelMonth} data-testid="month-wheel-area">
             {/* ── 月视图 ──────────────────────────────────────────────── */}
             <div className={styles.monthPanel}>
               <div className={styles.weekdayRow}>
@@ -316,15 +368,63 @@ export function CalendarPage() {
 
 // ─────────────────────────────────────────────────────────────────────────────
 
-/** 月视图要显示 6 周：从锚定日期所在周的周一，到之后 41 天 */
+/**
+ * 滚轮翻月的冷却时间（毫秒）。
+ *
+ * 触控板一次滑动会连发几十个 `wheel` 事件，不节流会一次翻过去好几个月。
+ * 320ms 大致是「一次有意的滚动」与「连续滑动中相邻两次」之间的分界。
+ */
+const WHEEL_COOLDOWN_MS = 320
+
+/**
+ * 月视图要覆盖的范围：**从当月 1 号所在那一周的周一开始，到当月最后一天所在那一周的周日为止**。
+ *
+ * ## ⚠️ 这里原来有个真 bug（用户实测报出来的）
+ *
+ * 原实现是 `startOfWeek(anchorDate)` 起算 42 天，而 `anchorDate` 初值是**今天**。
+ * 于是网格从「今天那一周的周一」开始 —— 2026-09-12 是周六，所以网格从 **9/7** 开始，
+ * **9 月 1–6 日根本不在网格里**，用户看到的就是「9 月只从 7 号开始有东西」。
+ *
+ * 正确做法是以**当月 1 号**为基准：
+ *
+ * ```
+ *        8月                         9月                       10月
+ *  一 二 三 四 五 六 日   一 二 三 四 五 六 日   一 二 三 四 五 六 日
+ *                 1  2    3  4  5  6  7  8  9    10 11 …
+ *  └──── 上月的补白 ────┘ └──── 本月完整 ────┘ └─ 下月的补白 ─┘
+ * ```
+ *
+ * 这是所有日历应用的通行做法：**网格以月为单位，不是以今天为单位**。
+ */
 function monthGridRange(anchorDate: string): { from: string; to: string } {
-  const from = startOfWeek(anchorDate)
-  return { from, to: addDays(from, 41) }
+  const monthStart = `${monthKey(anchorDate)}-01`
+  const from = startOfWeek(monthStart)
+  const lastDay = daysInMonth(Number(anchorDate.slice(0, 4)), Number(anchorDate.slice(5, 7)))
+  const monthEnd = `${monthKey(anchorDate)}-${String(lastDay).padStart(2, '0')}`
+  // 到月末所在那一周的周日为止 —— 用 `startOfWeek(end)` 回到周一再加回 6 天
+  const to = addDays(startOfWeek(monthEnd), 6)
+  return { from, to }
 }
 
+/**
+ * 网格里要渲染的日期。
+ *
+ * 从 `from` 逐日走到 `to`。**不是固定 42 天** —— 5 行的月份只需要 35 格，
+ * 多渲染一整行空行会把页面撑高。同时加了一道上限保护：超过 42 天说明算错了，
+ * 直接抛错而不是静默少渲染（少渲染＝日期凭空消失，那是最难查的一类 bug）。
+ */
 function eachGridDay(range: { from: string; to: string }): string[] {
   const days: string[] = []
-  for (let i = 0; i < 42; i++) days.push(addDays(range.from, i))
+  let cursor = range.from
+  let guard = 0
+  while (daysBetween(cursor, range.to) >= 0) {
+    days.push(cursor)
+    cursor = addDays(cursor, 1)
+    guard += 1
+    if (guard > 42) {
+      throw new Error(`月视图网格超过 42 天：${range.from} → ${range.to}`)
+    }
+  }
   return days
 }
 

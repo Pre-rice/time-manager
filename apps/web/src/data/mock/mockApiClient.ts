@@ -39,6 +39,7 @@ import {
   type UpdateTaskRequest,
 } from '@tm/shared/contracts'
 import type { Clock } from '../../domain/time.js'
+import { expandOccurrences } from '@tm/shared/recurrence'
 import type {
   CallOptions,
   ConflictDetail,
@@ -60,21 +61,24 @@ import { buildFixture, fakeUuid, type FixtureEvent } from './fixtures.js'
  *      「用户改过就不覆盖」的标记、唯一性。这样界面上的乐观更新逻辑
  *      在假数据上就已经被真实检验过，而不是等接真接口才发现。
  *   3. **它如实暴露自身的局限**（见下面的 `MOCK_LIMITATIONS`），不假装完整。
- *      假数据**不实现重复展开** —— 展开在 `@tm/shared/recurrence`，P1-A 负责；
- *      这里绝不能自己写一份「大致能用」的展开，那会变成第二份实现。
+ *   4. **重复日程走真实的展开实现**（`@tm/shared/recurrence`，与服务端、移动端
+ *      同一份）。**绝不自己写一份「大致能用」的展开** —— 那就成了第二份实现，
+ *      而两份必然漂移。顺带的好处：这个库在浏览器里的行为因此被真实验证。
  */
 
 /**
  * 假数据源的已知局限。**界面必须把它显示出来**（见 `MockDataBanner`），
  * 不允许让人以为看到的是完整行为。
+ *
+ * ⚠️ 这里原来还写着「重复日程只显示第一条」—— 已经**不成立**了：
+ * `listEvents` 现在用 `@tm/shared/recurrence` 做真实展开。
+ * 文案与行为不一致本身就是一种撒谎，所以要跟着改。
  */
 export const MOCK_LIMITATIONS = [
   '这是演示数据，不是从复旦教务抓来的。',
-  '重复日程只显示第一条（真正的重复展开由 P1-A 的 shared 模块提供，尚未接上）。',
   '数据只存在内存里，刷新页面后恢复初始状态。',
 ] as const
 
-/** 假数据源不实现重复展开 —— 这里有意识地**不**写第二份展开实现 */
 /**
  * 假数据源工厂。
  *
@@ -143,11 +147,18 @@ export class MockApiClient implements DataSource {
   private toEventRow(row: FixtureEvent): EventRow {
     return eventRowSchema.parse(row)
   }
+
+  /**
+   * 源记录是否与窗口**相交**（不是「起点落在窗口内」）。
+   *
+   * 非重复日程走这里；重复日程交给 `expandOccurrences` —— 它内部会
+   * 「向前补窗」以覆盖「起点在窗口前、结束在窗口内」的那一次发生，
+   * 比这里的时间比较更完整（见 `@tm/shared/recurrence` 的说明）。
+   */
   private overlaps(row: FixtureEvent, from: Date, to: Date): boolean {
     if (row.startAt === null || row.durationMin === null) return false
     const start = new Date(row.startAt)
     const end = new Date(start.getTime() + row.durationMin * 60_000)
-    // 与窗口**相交**，不是「起点落在窗口内」（见 docs/客户端主干与鉴权设计.md §8.2）
     return start.getTime() < to.getTime() && end.getTime() > from.getTime()
   }
 
@@ -158,32 +169,65 @@ export class MockApiClient implements DataSource {
     const from = new Date(query.from)
     const to = new Date(query.to)
 
-    const instances = this.events
-      .filter((row) => !this.deleted.has(row.id) && this.overlaps(row, from, to))
-      .map((row) => {
-        const base = this.toEventRow(row)
-        const startIso = new Date(row.startAt as string).toISOString()
-        return {
-          id: occurrenceId(base.id, startIso),
+    const instances: ListEventsResponse['instances'] = []
+
+    for (const row of this.events) {
+      if (this.deleted.has(row.id)) continue
+      const base = this.toEventRow(row)
+      const startAt = base.startAt
+      const durationMin = base.durationMin
+      if (startAt === null || durationMin === null) continue
+
+      /**
+       * ⚠️ **重复日程要走真实的展开引擎**，不是「只显示第一条」。
+       *
+       * 初版这里对 `rrule` 非空的行只发一条（并把 `rrule` 置空，注释写着
+       * 「假数据没有真展开，如实置空」）。后果实测可见：
+       * **日历页里课程每周只出现一次**，而演示数据里有 5 门每周重复的课 ——
+       * 整个月视图看起来几乎全空。
+       *
+       * 现在直接用 `@tm/shared/recurrence`，也就是服务端与移动端用的**同一份**
+       * 展开实现。好处有两个：界面看到的是真实的重复展开结果（跨月、EXDATE 都对），
+       * 而这个库在浏览器里的行为也就顺带被验证了。
+       *
+       * `expandOccurrences` 在规则非法时**抛错**（铁律：不静默降级）。
+       * 演示数据里的规则都是我们自己写的，真抛了就说明数据写错了 ——
+       * 让它炸出来，比悄悄少显示几条好。
+       */
+      const occurrences =
+        base.rrule === null
+          ? this.overlaps(row, from, to)
+            ? [{ startAt: new Date(startAt), durationMin }]
+            : []
+          : expandOccurrences(
+              { id: base.id, startAt, durationMin, rrule: base.rrule, tzid: base.tzid },
+              { start: from, end: to },
+            )
+
+      for (const occ of occurrences) {
+        const occIso = occ.startAt.toISOString()
+        instances.push({
+          id: occurrenceId(base.id, occIso),
           sourceEventId: base.id,
           title: base.title,
           description: base.description,
           type: base.type,
           isAllDay: base.isAllDay,
           isImportant: base.isImportant,
-          startAt: startIso,
-          durationMin: base.durationMin as number,
+          startAt: occIso,
+          durationMin: occ.durationMin,
           tzid: base.tzid,
-          // 假数据没有真展开，如实把 rrule 置空，而不是假装展开过
-          rrule: null,
+          rrule: base.rrule,
           source: base.source,
           userModified: base.userModified,
           missingFromSource: base.missingFromSource,
           parentEventId: base.parentEventId,
           parentTaskId: base.parentTaskId,
-        }
-      })
-      .sort((a, b) => a.startAt.localeCompare(b.startAt))
+        })
+      }
+    }
+
+    instances.sort((a, b) => a.startAt.localeCompare(b.startAt))
 
     return listEventsResponseSchema.parse({
       instances,

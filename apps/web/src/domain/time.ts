@@ -76,6 +76,30 @@ export function daysInMonth(year: number, month: number): number {
   return new Date(Date.UTC(year, month, 0)).getUTCDate()
 }
 
+/**
+ * 按**自然月**加减（不是按天数）。
+ *
+ * 日号超出目标月的天数时**夹到该月最后一天**（1/31 加一个月 → 2/28 或 2/29）。
+ * 为什么不直接 `addDays(30)`：跨月天数不齐（31/30/2 月），加 30 天可能落到
+ * 同一个月的另一天、也可能跳过一个月。日历页的「上个月/下个月」要的是自然月。
+ *
+ * ⚠️ 夹取是**必要的**，不是可选：1 月 31 日加一个月若不夹，
+ * `Date.UTC(y, 1, 31)` 会溢出成 3 月 3 日，直接跳过 2 月。
+ */
+export function addMonths(isoDate: string, months: number): string {
+  const [y, m, d] = isoDate.split('-').map(Number)
+  if (y === undefined || m === undefined || d === undefined) {
+    throw new Error(`非法业务日期：${isoDate}`)
+  }
+  const targetMonthIndex = m - 1 + months
+  const targetYear = y + Math.floor(targetMonthIndex / 12)
+  const normalizedMonthIndex = ((targetMonthIndex % 12) + 12) % 12
+  const lastDay = daysInMonth(targetYear, normalizedMonthIndex + 1)
+  const day = Math.min(d, lastDay)
+  const pad = (n: number, width = 2): string => String(n).padStart(width, '0')
+  return `${pad(targetYear, 4)}-${pad(normalizedMonthIndex + 1)}-${pad(day)}`
+}
+
 /** `YYYY-MM` 月份串 */
 export function monthKey(isoDate: string): string {
   return isoDate.slice(0, 7)
