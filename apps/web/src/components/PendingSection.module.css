@@ -1,57 +1,68 @@
 /*
- * 「待确认」折叠区 —— 今天页最前面的一块，不是独立栏目。
+ * 「待确认」折叠区 —— 今天页最前面的一条窄行。
  *
- * 形态：一条**默认折叠**的横条（左边一个 caret + 名字 + 条数），点开在下面展开。
- * 展开后是一列卡片，每张卡片的顺序是「来源原文 → AI 识别结果 → 操作」——
- * 用户要先看懂原话，再看 AI 的结论，最后决定。
+ * ## ⚠️ 上一版错在哪（用户指出：「你这个待确认的折叠放在哪就很突兀」）
+ *
+ * 上一版我做成了：**一张带边框的卡片 + 一大条黄色提示 + 里面再套卡片**。
+ * 那是通用后台组件的做法，与这个应用的设计体系（`docs/视图与交互设计.md` §三
+ * 「一张印刷干净的日程纸」）毫无关系：
+ *
+ * | 体系里的规矩 | 上一版的做法 |
+ * |---|---|
+ * | 只有一个强调色，其余颜色编码信息 | 一整条 `--c-warning-wash` 黄底 |
+ * | 用**发丝线**分隔，不用边框围盒子 | 卡片边框 + 内层卡片边框 |
+ * | 间距只用 4/8/12/16/24/32 | 随手填的 10px / 14px |
+ *
+ * 根子上的问题是：**我加功能时没有回到设计文档核对新元素**。
+ * 初版之所以还行，正因为它是照着那份文档一条条做的。
+ *
+ * ## 现在的做法
+ *
+ * 用体系里已有的语汇：
+ *   - 一条 `--c-hairline` **发丝线**在上下分隔，不围边框
+ *   - 折叠头就是一个文字行：caret + 「待确认」+ 条数 +右侧小字提示
+ *   - 展开后是**同一个块往下延展**，不是另起一个盒子
+ *   - 提示语压成**一行小字**，用 `--c-text-tertiary`，不用黄底
+ *     （它是说明，不是警告；黄底留给真正的异常）
  */
 
 .section {
-  border: 1px solid var(--c-hairline);
-  /* 折叠时圆角全包；展开后下半部分的圆角交给 body，视觉上仍是一块 */
-  border-radius: var(--radius-card);
-  background: var(--c-card);
-  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid var(--c-hairline);
+  border-bottom: 1px solid var(--c-hairline);
+  /* 与 `.section` 的节奏一致：发丝线 + 16px 呼吸，而不是卡片的内边距 */
+  padding: 8px 0;
 }
 
-.section[data-open='true'] {
-  border-color: var(--c-hairline-strong);
-}
-
-/* ── 折叠头 ───────────────────────────────────────────────────────────────── */
+/* ── 折叠头：一行文字，不是一个按钮盒子 ───────────────────────────────────── */
 
 .head {
-  width: 100%;
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 10px 14px;
+  width: 100%;
+  padding: 4px 0;
   text-align: left;
   background: none;
   border: 0;
   font: inherit;
   color: inherit;
   cursor: pointer;
-  transition: background 120ms ease;
-}
-
-.head:hover {
-  background: var(--c-card-sunken);
 }
 
 /*
- * caret：用字形而不是图标。
- * 旋转用 transform，这样展开/收起有个小过渡，而不是硬换字符。
- * 但 `▸` → `▾` 是**换字符**、不是旋转同一个字形 —— 那不会有过渡。
- * 所以这里用同一个字形 + 旋转，才能真的动起来。
+ * caret 用同一个字形 + 旋转。换字符（`▸`→`▾`）是没有过渡的，
+ * 而这里需要一个短过渡才显得是"展开"而不是"换了个字"。
  */
 .caret {
   flex: none;
   display: inline-flex;
-  width: 14px;
+  width: 12px;
   justify-content: center;
   color: var(--c-text-tertiary);
-  font-size: 10px;
+  font-size: 9px;
+  line-height: 1;
   transition: transform 160ms cubic-bezier(0.22, 0.61, 0.36, 1);
 }
 
@@ -60,8 +71,13 @@
 }
 
 .headLabel {
-  font-weight: 600;
   font-size: var(--font-size-body);
+  font-weight: 500;
+  color: var(--c-text);
+}
+
+.head:hover .headLabel {
+  color: var(--c-accent);
 }
 
 .headHint {
@@ -70,24 +86,22 @@
   color: var(--c-text-tertiary);
 }
 
-/* ── 展开体 ───────────────────────────────────────────────────────────────── */
+/* ── 展开体：往下延展，不新起盒子 ─────────────────────────────────────────── */
 
 .body {
   display: flex;
   flex-direction: column;
   gap: 12px;
-  padding: 0 14px 14px;
-  border-top: 1px solid var(--c-hairline);
   padding-top: 12px;
 }
 
+/*
+ * 来源说明压成一行小字。
+ * 不用黄底：这是**说明**不是警告 —— 黄底留给真正的异常（失败条目那种）。
+ */
 .notice {
   font-size: var(--font-size-label);
-  color: var(--c-text-secondary);
-  background: var(--c-warning-wash);
-  border-left: 3px solid var(--c-warning);
-  padding: 6px 10px;
-  border-radius: 0 var(--radius-control) var(--radius-control) 0;
+  color: var(--c-text-tertiary);
 }
 
 .list {
@@ -96,17 +110,13 @@
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 16px;
 }
 
 .item {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  border: 1px solid var(--c-hairline);
-  border-radius: var(--radius-control);
-  background: var(--c-card-sunken);
-  padding: 12px;
+  gap: 8px;
 }
 
 /* 来源原文在最上面 —— 用户要先看懂「原话是什么」，再看 AI 的结论 */
@@ -122,25 +132,28 @@
 }
 
 .raw q {
-  font-size: 14px;
+  font-size: var(--font-size-body);
   line-height: 1.7;
   color: var(--c-text);
 }
 
+/*
+ * AI 结论：用**两列事实表**，与详情面板同一套语汇（标签右对齐到一条竖线）。
+ * 上一版这里用的是带内边距的灰底卡片 —— 又一次"随手造盒子"。
+ */
 .extract {
   display: flex;
   flex-direction: column;
   gap: 4px;
   margin: 0;
-  border-top: 1px solid var(--c-hairline);
-  padding-top: 8px;
 }
 
 .extractRow {
   display: grid;
-  grid-template-columns: 64px 1fr;
+  grid-template-columns: 52px 1fr;
   gap: 12px;
   font-size: var(--font-size-label);
+  align-items: baseline;
 }
 
 .extractRow dt {
@@ -150,9 +163,10 @@
 
 .extractRow dd {
   margin: 0;
+  color: var(--c-text);
 }
 
-/* 「AI 没识别出时间」的高亮：必须与识别出来的在视觉上明显不同 */
+/* 「AI 没识别出时间」必须与识别出来的在视觉上明显不同 —— 虚线框是体系里唯一的用法 */
 .missing {
   color: var(--c-warning);
   border: 1px dashed var(--c-warning);
@@ -163,8 +177,6 @@
 .actions {
   display: flex;
   gap: 8px;
-  border-top: 1px solid var(--c-hairline);
-  padding-top: 10px;
 }
 
 /* ── 已处理（折叠，不删）──────────────────────────────────────────────────── */
@@ -174,7 +186,7 @@
   flex-direction: column;
   gap: 6px;
   border-top: 1px solid var(--c-hairline);
-  padding-top: 10px;
+  padding-top: 12px;
 }
 
 .handledList {

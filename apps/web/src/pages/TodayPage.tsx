@@ -94,91 +94,114 @@ export function TodayPage({ onNavigate }: TodayPageProps) {
   const parentTitleOf = (parentEventId: string): string | null =>
     events.find((e) => e.sourceEventId === parentEventId)?.title ?? null
 
+  /**
+   * 右侧栏要显示的东西。**详情面板必须与列表并列，不能挂在列表下面。**
+   *
+   * 用户的原话：「今天视图你把它改成左右布局，不然要往下翻太多，
+   * 详情面板出现在页面最底部根本不方便。」
+   *
+   * 实测确认过这个痛点：点一条靠上的事项，详情面板的 `top` 是 980px，
+   * 而视口只有 900px —— 点了还得自己往下滚才看得见。
+   *
+   * 只有「有东西被选中」才有右栏。没选中时右栏整列消失（`data-has-detail`），
+   * 左栏自动变宽 —— 不留一列空白在那儿。
+   */
+  const hasDetail = selected !== null || selectedTask !== null
+
   return (
-    <div className={styles.page}>
-      {/*
-        「待确认」放在**最前面**（用户明确要求）：
-        它是「今天要处理的事」，属于今天的顺序里；而不是一个独立栏目。
-        **默认折叠**，有内容才出现（见组件内的说明）。
-      */}
-      <PendingSection />
+    <div className={styles.page} data-has-detail={hasDetail ? 'true' : 'false'}>
+      {/* ── 左栏：今天有什么 ─────────────────────────────────────────────── */}
+      <div className={styles.mainCol}>
+        {/*
+          「待确认」放在**最前面**（用户要求），但**不占一整屏**：
+          它是一条发丝线分隔的窄行，不是一张卡片。理由见
+          `PendingSection.module.css` 顶部那段 —— 上一版做成了通用边框盒子，
+          与「一张印刷干净的日程纸」这套体系毫无关系。
+        */}
+        <PendingSection />
 
-      {/* ── 顶部：日期 + 周次 + 休/班 ─────────────────────────────────────── */}
-      <header className={styles.header}>
-        <div className={styles.headerMain}>
-          <h1 className={styles.date}>
-            {dateLabel}
-            {marker !== null && (
-              <span
-                className={marker.kind === 'holiday' ? styles.markerHoliday : styles.markerWorkday}
-                title={marker.label}
-              >
-                {marker.kind === 'holiday' ? '休' : marker.kind === 'adjusted_workday' ? '班' : '·'}
-              </span>
-            )}
-          </h1>
-          <p className={styles.subline}>
-            {weekIndex === null ? '未设置学期起始日' : `第 ${String(weekIndex)} 教学周`}
-            {marker !== null && <> · {marker.label}</>}
-          </p>
-        </div>
+        {/* 顶部：日期 + 周次 + 休/班 */}
+        <header className={styles.header}>
+          <div className={styles.headerMain}>
+            <h1 className={styles.date}>
+              {dateLabel}
+              {marker !== null && (
+                <span
+                  className={
+                    marker.kind === 'holiday' ? styles.markerHoliday : styles.markerWorkday
+                  }
+                  title={marker.label}
+                >
+                  {marker.kind === 'holiday'
+                    ? '休'
+                    : marker.kind === 'adjusted_workday'
+                      ? '班'
+                      : '·'}
+                </span>
+              )}
+            </h1>
+            <p className={styles.subline}>
+              {weekIndex === null ? '未设置学期起始日' : `第 ${String(weekIndex)} 教学周`}
+              {marker !== null && <> · {marker.label}</>}
+            </p>
+          </div>
 
-        <div className={styles.headerActions}>
-          <button type="button" className="btn-quiet" onClick={() => setAiOpen(true)}>
-            用一句话添加
-          </button>
-          <button type="button" className="btn-primary" onClick={() => setCreating(true)}>
-            新建日程
-          </button>
-        </div>
-      </header>
+          <div className={styles.headerActions}>
+            <button type="button" className="btn-quiet" onClick={() => setAiOpen(true)}>
+              用一句话添加
+            </button>
+            <button type="button" className="btn-primary" onClick={() => setCreating(true)}>
+              新建日程
+            </button>
+          </div>
+        </header>
 
-      {/* 数据新鲜度 + 同步按钮在**同一行**（用户明确要求 C7） */}
-      <SyncStatusLine
-        state={snapshot.sync}
-        clock={clock}
-        onSync={() => void client.triggerSync()}
-        syncing={snapshot.pendingIds.includes('sync')}
-        onRetryLoad={() => void client.refreshAll()}
-      />
+        {/* 数据新鲜度 + 同步按钮在**同一行**（用户明确要求 C7） */}
+        <SyncStatusLine
+          state={snapshot.sync}
+          clock={clock}
+          onSync={() => void client.triggerSync()}
+          syncing={snapshot.pendingIds.includes('sync')}
+          onRetryLoad={() => void client.refreshAll()}
+        />
 
-      <DataState
-        state={snapshot.events}
-        label="日程"
-        onRetry={() => void client.refreshAll()}
-        emptyText="今天没有安排。"
-      >
-        {() => (
-          <>
-            <FreshnessNotice
-              cachedAt={snapshot.events.kind === 'ready' ? snapshot.events.cachedAt : null}
-              now={now}
-            />
+        <DataState
+          state={snapshot.events}
+          label="日程"
+          onRetry={() => void client.refreshAll()}
+          emptyText="今天没有安排。"
+        >
+          {() => (
+            <>
+              <FreshnessNotice
+                cachedAt={snapshot.events.kind === 'ready' ? snapshot.events.cachedAt : null}
+                now={now}
+              />
 
-            {/* 全天日程**排在最前**（用户明确要求）。它们没有时刻，不进横轴。 */}
-            {allDay.length > 0 && (
-              <div className={styles.allDayRow}>
-                {allDay.map((occ) => (
-                  <AllDayChip key={occ.id} occurrence={occ} onClick={() => setSelected(occ)} />
-                ))}
-              </div>
-            )}
+              {/* 全天日程**排在最前**（用户明确要求）。它们没有时刻，不进横轴。 */}
+              {allDay.length > 0 && (
+                <div className={styles.allDayRow}>
+                  {allDay.map((occ) => (
+                    <AllDayChip key={occ.id} occurrence={occ} onClick={() => setSelected(occ)} />
+                  ))}
+                </div>
+              )}
 
-            {/* 一天的事务分布 —— 一条紧凑横轴，取代了原来的整屏垂直时间轴 */}
-            <CompactDayLine
-              occurrences={timed}
-              tasks={todayTasks}
-              clock={clock}
-              isoDate={today}
-              now={now}
-              onSelectEvent={setSelected}
-              parentTitleOf={parentTitleOf}
-            />
+              {/* 一天的事务分布 —— 一条紧凑横轴 */}
+              <CompactDayLine
+                occurrences={timed}
+                tasks={todayTasks}
+                clock={clock}
+                isoDate={today}
+                now={now}
+                onSelectEvent={setSelected}
+                parentTitleOf={parentTitleOf}
+              />
 
-            {/* 横轴下方依次列出今天的事项 —— 具体信息全在这里 */}
-            <DayItemList
-              allDay={allDay}
-              timed={timed}
+              {/* 横轴下方依次列出今天的事项 */}
+              <DayItemList
+                allDay={allDay}
+                timed={timed}
               tasks={todayTasks}
               clock={clock}
               today={today}
@@ -279,29 +302,59 @@ export function TodayPage({ onNavigate }: TodayPageProps) {
           </p>
         </div>
       </section>
+      </div>
 
-      {/* ── 详情与表单 ───────────────────────────────────────────────────── */}
-      {selected !== null && (
-        <EventDetail
-          occurrence={selected}
-          clock={clock}
-          parentTitle={
-            selected.parentEventId === null ? null : parentTitleOf(selected.parentEventId)
-          }
-          children={selectedChildren}
-          busy={snapshot.pendingIds.includes(selected.id)}
-          onAddPreparation={() => setPreparingFor(selected)}
-          onEdit={() => setEditing(selected)}
-          onDelete={() => {
-            void client.deleteEvent(selected.sourceEventId).then((ok) => {
-              if (ok) setSelected(null)
-            })
-          }}
-          onClose={() => setSelected(null)}
-          onSelectChild={setSelected}
-        />
+      {/* ── 右栏：选中那条的详情（与列表并列，不挂在列表下面）────────────────
+          用户的原话：「详情面板出现在页面最底部根本不方便」。
+          这里它是**独立一列**，`position: sticky` 钉在视口内、自己滚，
+          所以点任意一条都立刻看得见，不用往下翻。
+          没选中时整列消失（见根节点的 `data-has-detail`）。 */}
+      {hasDetail && (
+        <aside className={styles.detailCol} aria-label="详情栏">
+          {selected !== null && (
+            <EventDetail
+              occurrence={selected}
+              clock={clock}
+              parentTitle={
+                selected.parentEventId === null ? null : parentTitleOf(selected.parentEventId)
+              }
+              children={selectedChildren}
+              busy={snapshot.pendingIds.includes(selected.id)}
+              onAddPreparation={() => setPreparingFor(selected)}
+              onEdit={() => setEditing(selected)}
+              onDelete={() => {
+                void client.deleteEvent(selected.sourceEventId).then((ok) => {
+                  if (ok) setSelected(null)
+                })
+              }}
+              onClose={() => setSelected(null)}
+              onSelectChild={setSelected}
+            />
+          )}
+
+          {selectedTask !== null && (
+            <TaskDetail
+              task={selectedTask}
+              clock={clock}
+              today={today}
+              busy={snapshot.pendingIds.includes(selectedTask.id)}
+              onEdit={() => setEditingTask(selectedTask)}
+              onDelete={() => {
+                void client.deleteTask(selectedTask.id).then((ok) => {
+                  if (ok) setSelectedTask(null)
+                })
+              }}
+              onToggleDone={() => {
+                const next = selectedTask.status === 'done' ? 'todo' : 'done'
+                void client.setTaskStatus(selectedTask.id, next)
+              }}
+              onClose={() => setSelectedTask(null)}
+            />
+          )}
+        </aside>
       )}
 
+      {/* ── 弹层表单（不属于任何一栏，是覆盖在页面上的对话框）──────────────── */}
       {creating && (
         <EventForm
           clock={clock}
@@ -313,29 +366,6 @@ export function TodayPage({ onNavigate }: TodayPageProps) {
             if (ok) setCreating(false)
             return ok
           }}
-        />
-      )}
-
-      {/* ── 待办详情（可编辑 / 完成 / 删除）─────────────────────────────────
-          做实之前，列表里的待办行是个不可点的 `div` —— 点它没有任何反应。
-          用户报的「点击一个事项后效果很难看」，待办这一半其实是「没反应」。 */}
-      {selectedTask !== null && (
-        <TaskDetail
-          task={selectedTask}
-          clock={clock}
-          today={today}
-          busy={snapshot.pendingIds.includes(selectedTask.id)}
-          onEdit={() => setEditingTask(selectedTask)}
-          onDelete={() => {
-            void client.deleteTask(selectedTask.id).then((ok) => {
-              if (ok) setSelectedTask(null)
-            })
-          }}
-          onToggleDone={() => {
-            const next = selectedTask.status === 'done' ? 'todo' : 'done'
-            void client.setTaskStatus(selectedTask.id, next)
-          }}
-          onClose={() => setSelectedTask(null)}
         />
       )}
 

@@ -104,7 +104,6 @@ export function PendingSection() {
           <p className={styles.notice}>
             演示数据。飞书机器人与 AI 提取在 P3 接入（`pending_items` 表已在 P0 建好）。
           </p>
-
           {pending.length === 0 ? (
             <p className="muted">没有待确认的条目。</p>
           ) : (

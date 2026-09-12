@@ -1,8 +1,60 @@
+/*
+ * 两栏：左＝今天有什么，右＝选中那条的详情。
+ *
+ * ## 为什么改成左右（用户明确要求）
+ *
+ * 原话：「今天视图你把它改成左右布局，不然要往下翻太多，
+ * 详情面板出现在页面最底部根本不方便。」
+ *
+ * 实测确认：点一条靠上的事项，详情面板 `top` 是 980px，视口只有 900px ——
+ * 点了还得自己往下滚。详情**必须与列表并列**，而不是挂在列表后面。
+ *
+ * ## 右栏只在有选中时存在
+ *
+ * 由根节点的 `data-has-detail` 控制：没选中时右列整列消失、左栏自动变宽，
+ * 不留一列空白。
+ */
 .page {
+  display: grid;
+  /* 右栏固定 340px：够放事实表的两列，又不会把左栏挤窄 */
+  grid-template-columns: minmax(0, 1fr) 340px;
+  gap: 32px;
+  align-items: start;
+  /* 左栏文字过长会显著降低可读性，所以整页仍有上限（与原来一致） */
+  max-width: 1180px;
+}
+
+.page[data-has-detail='false'] {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+/* 窄屏放不下两栏 → 右栏落到下面。宁可往下翻，也不要挤成一团 */
+@media (max-width: 1080px) {
+  .page,
+  .page[data-has-detail='false'] {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.mainCol {
   display: flex;
   flex-direction: column;
   gap: 24px;
-  max-width: 900px;
+  min-width: 0;
+}
+
+/*
+ * 右栏：**钉在视口里、自己滚**。
+ *
+ * 这样点任意一条都立刻看得见，不用往下翻 —— 这正是用户要的效果。
+ * `top: 24px` 与内容区的上内边距对齐；`max-height` 保证它不会超出视口底部。
+ */
+.detailCol {
+  position: sticky;
+  top: 24px;
+  max-height: calc(100vh - 48px);
+  overflow-y: auto;
+  min-width: 0;
 }
 
 /* ── 顶部 ─────────────────────────────────────────────────────────────────── */
