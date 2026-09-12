@@ -26,3 +26,4 @@ minimumReleaseAgeExclude:
   - expo-modules-autolinking@57.0.13
   - expo-modules-core@57.0.18
   - expo@57.0.22
+  - rrule-temporal@2.2.5

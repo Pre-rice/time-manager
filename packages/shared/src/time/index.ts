@@ -73,6 +73,38 @@ export interface BusinessTimeZone {
   toBusinessDateTime(at?: Date): BusinessDateTime
 
   /**
+   * 某一 UTC 时刻在业务时区的**固定偏移段**，形如 `+08:00`。
+   *
+   * 用途只有一个：展开重复规则时把它作为 `tzid` 传给 RRULE 库。
+   * 详见 `packages/shared/src/recurrence/index.ts` 顶部那段实测修订 ——
+   * 固定偏移段是纯算术量，**不触碰 `Intl` 的时区解析**，
+   * 因此绕开了 Hermes（React Native）的风险。
+   *
+   * ⚠️ 这是「**那一刻**」的偏移。有夏令时的时区一年会变两次，
+   * 而重复展开需要的是**整个规则期间恒定**的偏移。所以调用方应当
+   * 先用 `isFixedOffsetZone()` 确认该时区在规则期间没有跳变，
+   * 再拿起点算出的偏移当常量用。有跳变时必须显式处理。
+   *
+   * @param at 默认取当前时刻
+   */
+  offsetSegment(at?: Date): string
+
+  /**
+   * 该业务时区在给定区间内是否为**固定偏移**（无 UTC 偏移跳变）。
+   *
+   * 中国不实行夏令时，`Asia/Shanghai` 恒为 `true`。
+   * 返回 `false` 表示「把一个恒定偏移段当作该时区的代表」会出错 ——
+   * 调用方必须显式处理（抛错或改用命名时区），**不允许静默当常量用**。
+   *
+   * 实现是**采样**而非推断：按天采样区间内的偏移，出现两种取值即为有跳变。
+   * 采样足够判定「是否恒定」这件事，且不依赖任何时区数据库。
+   *
+   * @param from 区间起点
+   * @param to 区间终点
+   */
+  isFixedOffsetZone(from: Date, to: Date): boolean
+
+  /**
    * 业务日期的起点（该日 00:00:00.000 在业务时区）对应的 UTC 时刻。
    * 返回 `[startInclusive, endExclusive)`，即该业务日的完整时间区间，
    * 可直接用于「按业务日查日程」的区间查询。
@@ -217,6 +249,41 @@ export function createBusinessTimeZone(tzid: string): BusinessTimeZone {
       const datePart = formatBusinessDate(p)
       if (style === 'date') return datePart
       return `${datePart} ${pad(p.hour)}:${pad(p.minute)}:${pad(p.second)}`
+    },
+
+    offsetSegment(at = new Date()) {
+      // 偏移 = 「该时刻按本时区格式化出的墙钟」与「该时刻本身」之差。
+      // 两者都精确到秒，所以用 UTC 时间戳相减即可，避开自己解析字符串。
+      const p = partsOf(at)
+      const wallClockMs = Date.UTC(
+        p.year,
+        p.month - 1,
+        p.day,
+        p.hour,
+        p.minute,
+        p.second,
+        // 毫秒不参与 —— Intl 不给出毫秒，且偏移是整分钟量级
+        0,
+      )
+      // 抹掉毫秒再比，否则会多出 at 的毫秒数
+      const instantMs = Math.floor(at.getTime() / 1000) * 1000
+      const offsetMinutes = Math.round((wallClockMs - instantMs) / 60_000)
+
+      const sign = offsetMinutes < 0 ? '-' : '+'
+      const abs = Math.abs(offsetMinutes)
+      return `${sign}${pad(Math.floor(abs / 60))}:${pad(abs % 60)}`
+    },
+
+    isFixedOffsetZone(from, to) {
+      // 以起点为基准，其余采样点与它比。按天采样：
+      // 偏移只会在跳变点改变，而跳变点一天最多一次，按天采样不会跳过任何一整天。
+      const reference = this.offsetSegment(from)
+      const STEP_MS = MS_PER_DAY
+      for (let t = from.getTime() + STEP_MS; t < to.getTime(); t += STEP_MS) {
+        if (this.offsetSegment(new Date(t)) !== reference) return false
+      }
+      // 终点单独比一次：跳变可能只发生在区间末尾那一天之内
+      return this.offsetSegment(to) === reference
     },
   }
 }

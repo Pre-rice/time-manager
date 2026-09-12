@@ -6,7 +6,8 @@
   "exports": {
     ".": "./src/index.ts",
     "./time": "./src/time/index.ts",
-    "./contracts": "./src/contracts/index.ts"
+    "./contracts": "./src/contracts/index.ts",
+    "./recurrence": "./src/recurrence/index.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
@@ -15,6 +16,7 @@
     "lint": "eslint src"
   },
   "dependencies": {
+    "rrule-temporal": "2.2.5",
     "zod": "^4.6.2"
   }
 }
