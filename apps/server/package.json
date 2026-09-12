@@ -3,6 +3,10 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
+  "exports": {
+    ".": "./src/routes/index.ts",
+    "./routes": "./src/routes/index.ts"
+  },
   "scripts": {
     "dev": "tsx watch src/serve.ts",
     "build": "tsc --noEmit",

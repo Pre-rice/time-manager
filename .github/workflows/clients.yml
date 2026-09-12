@@ -1,0 +1,68 @@
+name: 客户端构建
+
+# 职责边界（见 ARCHITECTURE.md 部署与交付、docs/P0-契约与骨架设计.md §9.2）：
+#   - **测试与 typecheck 不在这里** —— 它们前置在 Vercel 的构建命令里，
+#     因为 Vercel 才是部署入口，测试不过就不该部署。
+#   - 这里只负责**客户端**（Windows / Android）的构建，
+#     因为 Vercel 构建不了 Tauri 与 React Native。
+#
+# ⚠️ 当前状态：P0 骨架。apps/desktop 与 apps/mobile 尚未创建，
+#    所以下面用 `if: false` 明确禁用，而不是让它「看起来在跑」。
+#    P1-D（移动端）与 P4（自动更新）会逐条启用并补齐发布步骤。
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  # ── 契约一致性（跨端类型有没有对齐）────────────────────────────────────────
+  # 这一条**在这里**跑是有理由的：它验证的是「客户端从服务端推导的类型是否一致」，
+  # 而这正是客户端构建的前提。放这里能最早发现契约漂移。
+  contracts:
+    name: 契约一致性
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v5
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: typecheck（含客户端与服务端的契约连通）
+        run: pnpm -r typecheck
+
+  windows:
+    name: Windows（Tauri）
+    runs-on: windows-latest
+    # P0：apps/desktop 尚未创建。建好后把 false 改为 true 并补齐构建与发布步骤。
+    if: false
+    steps:
+      - uses: actions/checkout@v5
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v5
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+      - run: pnpm install --frozen-lockfile
+      - name: 构建 Tauri（含自动更新产物）
+        run: pnpm --filter desktop tauri build
+
+  android:
+    name: Android（Expo / EAS）
+    runs-on: ubuntu-latest
+    # P0：apps/mobile 尚未创建。P1-D 建好后启用。
+    if: false
+    steps:
+      - uses: actions/checkout@v5
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v5
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: 构建 Android
+        run: pnpm --filter mobile run build:android

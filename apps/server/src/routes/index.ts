@@ -4,6 +4,7 @@ import type { Context } from 'hono'
 import {
   healthResponseSchema,
   loginRequestSchema,
+  loginResponseSchema,
   registerRequestSchema,
   type ApiError,
 } from '@tm/shared/contracts'
@@ -53,9 +54,23 @@ export const routes = new Hono<{ Variables: AppVariables }>()
       return checkValidation(result, c)
     }),
     (c) => {
+      // ⚠️ P0 桩实现。这里返回 200 而不是 501，是**刻意的**：
+      // Hono RPC 只在端点确实返回过某状态码时才推导该状态码的形状，
+      // 所以「只返回 501」会让客户端 `InferResponseType<..., 200>` 推导失败。
+      // 返回一个形状正确、内容明确的占位响应，既让契约可推导，
+      // 又让人一眼看出它没实现（全零 UUID + epoch 时间）。
+      //
+      // P4 会把这里换成真实的密码校验与 session 签发。
       return c.json(
-        { error: { code: 'not_implemented', message: '登录流程将在 P4 实现' } } satisfies ApiError,
-        501,
+        loginResponseSchema.parse({
+          user: {
+            id: '00000000-0000-0000-0000-000000000000',
+            username: 'P0-PLACEHOLDER-NOT-IMPLEMENTED',
+            createdAt: new Date(0).toISOString(),
+          },
+          expiresAt: new Date(0).toISOString(),
+        }),
+        200,
       )
     },
   )

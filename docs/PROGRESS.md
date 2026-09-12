@@ -49,10 +49,23 @@ Node `v24.19.0` ✓ ｜ pnpm `11.22.0` ✓ ｜ git `2.51.2.windows.1` ✓ ｜ �
 
 ## 进行中
 
-- [ ] **P0：契约与骨架（串行，禁止并行）** —— 设计已全部获批（`docs/P0-契约与骨架设计.md`，D1–D10 定案），**正在实现**
-  - **P0 在主 worktree 直接做、不建 worktree**：本阶段是串行的一条链，没有并行收益，建 worktree 只增加合并与核验成本。**worktree 从 P1 开始用**（`ARCHITECTURE.md`「并发开发约定」）
-  - 6 项工作：monorepo 初始化 → Drizzle schema → 派生链 → 鉴权契约 → 本地开发形态 → 测试与 CI 骨架
-  - 完成后需你确认：**表结构、API 形状、共享类型**，确认即冻结为基线
+- [ ] **P0：契约与骨架（串行，禁止并行）** —— 设计已全部获批（`docs/P0-契约与骨架设计.md`，D1–D10 定案）
+  - **P0 在主 worktree 直接做、不建 worktree**：本阶段是串行的一条链，没有并行收益，建 worktree 只增加合并与核验成本。**worktree 从 P1 开始用**
+  - **已完成（提交 `40f3328`）**：
+    - ✅ monorepo 骨架（pnpm workspace、根 tsconfig 严格模式、prettier、`.env.example`、`.nvmrc`）
+    - ✅ `packages/shared/time` —— 业务时区换算，**20 个测试**覆盖跨日/跨月/跨年/闰日/美东 DST 跳变
+    - ✅ `packages/shared/contracts` —— API 契约（登录/注册/当前用户/健康检查/统一错误）
+    - ✅ `apps/server` 数据契约 —— **10 张表**，含双 CHECK、部分唯一索引、结束时刻表达式
+    - ✅ `apps/server` 骨架 —— env 校验、neon-http 客户端、鉴权中间件、链式路由、双入口
+    - ✅ 迁移两条（建表 + `updated_at` 触发器），`db:generate` 报告 **No schema changes**（快照稳定）
+    - ✅ **32 个测试全绿**，`typecheck` 退出码 0
+  - **未完成**：
+    - [ ] `apps/web` 脚手架（并验证 Hono RPC 类型推导真的能从服务端流到客户端）
+    - [ ] `apps/desktop`（Tauri 2）、`apps/mobile`（Expo）脚手架
+    - [ ] `vercel.json`（`sin1` 区域、路由划分、构建命令前置测试）
+    - [ ] GitHub Actions（客户端构建与发布）
+    - [ ] 连 Neon dev 分支跑通迁移（**需要你的 Neon 连接串**）
+  - **P0 结束后需你确认**：**表结构、API 形状、共享类型** —— 确认即冻结为基线
 
 ---
 

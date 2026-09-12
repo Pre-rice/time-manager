@@ -154,7 +154,7 @@ describe('请求校验 —— 不合契约即 400，且逐条列出问题', () =
     expect(res.status).toBe(400)
   })
 
-  it('校验通过的登录请求走到 501（P0 只定契约，未实现流程）', async () => {
+  it('校验通过的登录请求返回 200 占位响应（P0 桩，P4 换真实实现）', async () => {
     const app = makeApp()
     const res = await app.request('/api/v1/auth/login', {
       method: 'POST',
@@ -162,8 +162,19 @@ describe('请求校验 —— 不合契约即 400，且逐条列出问题', () =
       body: JSON.stringify({ username: 'someone', password: 'a-valid-password' }),
     })
 
-    expect(res.status).toBe(501)
-    const body = (await res.json()) as { error: { code: string } }
-    expect(body.error.code).toBe('not_implemented')
+    expect(res.status).toBe(200)
+    const body = (await res.json()) as {
+      user: { id: string; username: string; createdAt: string }
+      expiresAt: string
+    }
+
+    // 形状符合契约 —— 这是客户端 InferResponseType<..., 200> 能推导的前提
+    expect(typeof body.user.id).toBe('string')
+    expect(typeof body.user.createdAt).toBe('string')
+    expect(typeof body.expiresAt).toBe('string')
+
+    // 内容必须一眼看出是占位，不能让人误以为登录成功了
+    expect(body.user.username).toBe('P0-PLACEHOLDER-NOT-IMPLEMENTED')
+    expect(body.user.id).toBe('00000000-0000-0000-0000-000000000000')
   })
 })
