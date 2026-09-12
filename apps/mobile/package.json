@@ -1,0 +1,26 @@
+{
+  "name": "mobile",
+  "version": "0.1.0",
+  "private": true,
+  "main": "index.ts",
+  "scripts": {
+    "start": "expo start",
+    "dev": "expo start",
+    "android": "expo start --android",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "lint": "echo \"mobile 暂无 lint 配置（P1-D 补）\""
+  },
+  "dependencies": {
+    "@tm/shared": "workspace:*",
+    "expo": "~57.0.22",
+    "expo-status-bar": "~57.0.1",
+    "hono": "^4.13.7",
+    "react": "19.2.3",
+    "react-native": "0.86.3"
+  },
+  "devDependencies": {
+    "@types/react": "~19.2.2",
+    "server": "workspace:*"
+  }
+}

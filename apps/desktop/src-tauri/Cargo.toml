@@ -1,0 +1,39 @@
+[package]
+name = "time-manager-desktop"
+version = "0.1.0"
+description = "Time Manager 桌面端"
+authors = ["Time Manager"]
+edition = "2021"
+# 与脚手架生成的值一致（Tauri 2 要求的最低 Rust 版本）
+rust-version = "1.77.2"
+
+[lib]
+# `_lib` 后缀看似冗余，但在 Windows 上是必要的：
+# 让 lib 名与 bin 名不同，避免同名冲突。
+# https://github.com/rust-lang/cargo/issues/8519
+name = "time_manager_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+
+# 说明：P0 阶段刻意**不引入**任何 Tauri 插件 —— 脚手架默认带的
+# tauri-plugin-opener / serde / serde_json 本项目暂时都用不上，故已移除。
+# 按需再加，避免无用依赖进入发布产物。
+#
+# P1/P4 会需要：
+#   tauri-plugin-store        —— 本地缓存（见 ARCHITECTURE.md 客户端节「缓存载体」）
+#   tauri-plugin-updater      —— Windows 自动更新（见部署与交付节）
+#   tauri-plugin-notification —— 桌面通知（见功能清单「本地提醒」）
+
+# 体积优化，来自 Tauri 官方建议：
+# https://tauri.app/concept/size/#cargo-configuration
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = 3
+panic = "abort"
+strip = true

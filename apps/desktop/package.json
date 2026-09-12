@@ -1,0 +1,18 @@
+{
+  "name": "desktop",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "tauri dev",
+    "build": "tauri build",
+    "tauri": "tauri",
+    "typecheck": "echo \"desktop 无 TypeScript 源码：前端复用 apps/web，此处只有 Rust 外壳\"",
+    "test": "echo \"desktop 无测试：外壳不含业务逻辑\"",
+    "lint": "echo \"desktop 无 lint：外壳不含业务逻辑\""
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.11.4",
+    "web": "workspace:*"
+  }
+}

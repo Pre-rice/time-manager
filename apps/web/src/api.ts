@@ -12,15 +12,46 @@ import type { AppRoutes } from 'server/routes'
  * 代价：web 的 typecheck 依赖 apps/server 的类型可见。这是 Hono RPC 模式的
  * 固有耦合，已作为已知取舍记录。
  *
- * base 用**相对路径** `/api`：
- *   - 开发期由 Vite 代理转发到 localhost:3000
- *   - 生产期由 Vercel rewrite 转到函数
- * 两端行为一致，客户端代码不需要区分环境。
+ * ── base URL 为什么是编译期可选、且默认不设 ────────────────────────────────
+ * 三端对 `/api` 这个相对路径的支持不同：
+ *   - **Web 开发期**：页面来源是 `localhost:5173`，`/api` 由 Vite 代理转发到
+ *     后端 3000。**必须保持相对路径**，设成绝对地址反而会绕过代理、撞上 CORS。
+ *   - **Web 生产期**：与 API 同站子域，`/api` 由 Vercel 路由。同样是相对路径。
+ *   - **Windows（Tauri）生产期**：页面从 `tauri://` 自定义协议加载，
+ *     `/api` 会解析到那个协议上、**必然失败**。必须给绝对地址。
+ *   - **Android（RN）**：不走这个模块（见文末）。
  *
- * `credentials: 'include'` 是**必需的**：Web 端会话走 httpOnly Cookie，
- * 不带上就每次都是 401（见 ARCHITECTURE.md 客户端节「鉴权与携带方式」）。
+ * 所以：**默认相对路径；只有桌面端发行构建时才设 `VITE_API_BASE`**。
+ * 这样 `apps/web` 只有一个构建管线，desktop 复用它、不另建一套前端
+ * （符合 ARCHITECTURE.md「Tauri 2 复用 Web 代码打包」）。
+ *
+ * 设置方式：
+ *   - Web 开发 / 构建：什么都不做（保持相对路径）
+ *   - 桌面发行构建：构建前设 `VITE_API_BASE=https://api.你的域名`
  */
-export const api = hc<AppRoutes>('/api', {
+declare global {
+  interface Window {
+    /** 由外壳注入的 API 基地址（当前实现未使用，保留给将来需要运行时注入的场景） */
+    __TM_API_BASE__?: string
+  }
+}
+
+/** 编译期注入的 API 基地址；未设时用相对路径 `/api` */
+function resolveApiBase(): string {
+  const configured = import.meta.env.VITE_API_BASE
+  if (typeof configured === 'string' && configured.length > 0) {
+    // 去掉结尾斜杠，避免拼出 //api
+    return `${configured.replace(/\/+$/, '')}/api`
+  }
+  return '/api'
+}
+
+/**
+ * `credentials: 'include'` 是**必需的**：Web 与桌面端的会话都走 httpOnly Cookie，
+ * 不带上就每次都是 401（见 ARCHITECTURE.md 客户端节「鉴权与携带方式」）。
+ * 桌面端的 WebView 有 cookie jar，同样适用。
+ */
+export const api = hc<AppRoutes>(resolveApiBase(), {
   init: {
     credentials: 'include',
   },
@@ -28,3 +59,13 @@ export const api = hc<AppRoutes>('/api', {
 
 /** 供其他模块复用的导出 */
 export type Api = typeof api
+
+/**
+ * ⚠️ Android（React Native）**不使用**这个模块。
+ *
+ * 原因：RN 没有 DOM，`import.meta.env` 与 Cookie 语义都不同；
+ * 且已定案「移动端 UI 单独实现一份」，数据层也随之在 RN 侧单独接。
+ * RN 端会在 `apps/mobile` 用 `EXPO_PUBLIC_API_URL` 构造自己的 hc 客户端，
+ * **类型仍从 `AppRoutes` 推导**（这部分是共享的），
+ * 只有 base 地址与凭据携带方式（Bearer 而非 Cookie）不同。
+ */

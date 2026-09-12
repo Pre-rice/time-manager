@@ -1,0 +1,22 @@
+{
+  "extends": "expo/tsconfig.base",
+  "compilerOptions": {
+    // 不继承根 tsconfig.json —— RN 的解析条件与 web 不同
+    // （expo 的 base 已设 customConditions: ["react-native"]、
+    //   moduleResolution: bundler，这两项与我们的根配置冲突）。
+    // 改为在 expo base 之上叠加本项目要求的严格项，保持与 web/server 同等强度。
+
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "exactOptionalPropertyTypes": true,
+    "noImplicitOverride": true,
+    "noImplicitReturns": true,
+    "noFallthroughCasesInSwitch": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "verbatimModuleSyntax": true,
+    "isolatedModules": true
+  },
+  "include": ["**/*.ts", "**/*.tsx"],
+  "exclude": ["node_modules"]
+}
