@@ -78,10 +78,9 @@ Node `v24.19.0` ✓ ｜ pnpm `11.22.0` ✓ ｜ git `2.51.2.windows.1` ✓ ｜ �
 
 ## 进行中
 
-- [ ] **等你确认契约基线**：**表结构、API 形状、共享类型** —— 确认即冻结，P1 四条并行线开闸
-  - 表结构：`apps/server/src/db/schema.ts`（已在实际数据库验证）
-  - API 形状：`apps/server/src/routes/index.ts`
-  - 共享类型：`packages/shared/src/contracts/index.ts`
+- [ ] **等你确认契约基线** —— **可读清单已整理好：`docs/契约基线.md`**（不需要翻代码）
+  - 确认即冻结，P1 四条并行线开闸
+  - 有要改的直接说编号；没有就回「契约通过」
 
 ## P0 已完成清单
 
