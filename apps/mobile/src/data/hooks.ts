@@ -28,7 +28,7 @@ import {
 import { ApiCallError, callApi, client, describeApiError } from './api-client.js'
 import { USE_FIXTURES } from './config.js'
 import { asyncStorageAdapter } from './storage.js'
-import { cacheKey } from './cache.js'
+import { cacheKey } from '@tm/shared/data'
 import { useResource, type ResourceHandle } from './resource.js'
 import {
   FIXTURE_CACHED_AT,
@@ -43,18 +43,27 @@ import {
  * 领域数据层 —— 界面**只**通过这里取数与写数。
  *
  * 边界（`docs/客户端主干与鉴权设计.md` §2.1）：
- *   - **UI 两套**（Web/桌面 + 移动端），所以 `apps/web` 有它自己的一份
- *   - **数据层共享**：缓存策略、失效规则、乐观更新语义**写一遍**
+ *   - **UI 两套**（Web/桌面 + 移动端）
+ *   - **数据层共享**：缓存策略、失效规则、存储接口**写一遍**
  *
- * ⚠️ **一处必须如实说明的现状**：设计要的是「数据层共享」，即这套逻辑应当
- * 住在 `packages/shared` 里、两端 import 同一份。**现在没做到** ——
- * 它住在 `apps/mobile/src/data/`，因为 P1 的 C 线与 D 线是**并行开工**的，
- * 而 `packages/shared` 的所有权归主对话（见 `docs/P1-执行计划.md` §二）。
- * 并行期两头都去写 `packages/shared` 会直接违反「一个文件同一时间只能有一个写入者」。
+ * ## 共享的部分（在 `@tm/shared/data`）
  *
- * **所以这是一处已知的重复，不是设计意图。** 合并时机：C/D 两线验收之后，
- * 由主对话把两边的数据层合成 `packages/shared/src/data/`，两端改为 import。
- * 合并不会改动界面：界面只认这里导出的函数名与状态形状。
+ * | 内容 | 位置 |
+ * |---|---|
+ * | `StorageAdapter` 接口与内存实现 | `@tm/shared/data` |
+ * | 缓存 envelope 与 `schemaVersion` 校验、`cachedAt`/`storedAt` | `@tm/shared/data` |
+ * | 响应解码与运行时校验 | `@tm/shared/data` |
+ * | 缓存行的逐行校验、冲突视图 | `@tm/shared/data` |
+ *
+ * ## 不共享的部分（就是本文件）
+ *
+ * **状态编排**：本文件是 React hook（一次管一个资源），web 侧是框架无关的 store
+ * （要在**没有 React** 的情况下可测）。这个差异是真实的：强行统一会把一端的
+ * 复杂度拔高，而收益只是「代码看起来更像」。真正会漂移的是**策略**，
+ * 那些已经在上面共享了。理由另见 `@tm/shared/data` 的 `index.ts`。
+ *
+ * ⚠️ P1 并行期间这里曾自己实现过一份 `cache.ts` 与一份 `StorageAdapter`
+ * 接口定义 —— **已收敛到共享层**（接口有两份就会有一天漂移，那是旧项目的病根）。
  *
  * ⚠️ **假数据（`USE_FIXTURES`）走的是与真数据完全相同的路径**：
  * 一样经过 zod 校验、一样写缓存、一样做版本校验、一样走 `select`。

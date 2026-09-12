@@ -77,20 +77,6 @@ export function preparationsOf(
     .sort((a, b) => a.startAt.localeCompare(b.startAt))
 }
 
-/** 在时间轴上，某个日程是否位于可视窗口之外（需要给「窗口外」提示） */
-export function isOutsideTimelineWindow(
-  occ: EventOccurrence,
-  clock: Clock,
-  startHour: number,
-  endHour: number,
-): 'before' | 'after' | null {
-  const wall = clock.zone.toBusinessDateTime(new Date(occ.startAt))
-  const minute = wall.hour * 60 + wall.minute
-  if (minute < startHour * 60) return 'before'
-  if (minute >= endHour * 60) return 'after'
-  return null
-}
-
 /** 从一个日程算出它在业务时区的结束时刻 */
 export function endAtOf(occ: EventOccurrence): Date {
   return new Date(new Date(occ.startAt).getTime() + occ.durationMin * 60_000)

@@ -1,87 +1,126 @@
 import { Hono } from 'hono'
+import { setCookie } from 'hono/cookie'
+import type { Context } from 'hono'
 import { zValidator } from '@hono/zod-validator'
 import {
   loginRequestSchema,
   loginResponseSchema,
   registerRequestSchema,
   currentUserSchema,
+  meResponseSchema,
 } from '@tm/shared/contracts'
 import { requireAuth } from '../middleware/auth.js'
-import { checkValidation, ok } from './_shared.js'
+import { AuthService } from '../services/auth.js'
+import { SESSION_COOKIE_NAME, readSessionToken } from '../lib/session.js'
+import { checkValidation, currentUserId, handleServiceError, ok } from './_shared.js'
 import type { AppVariables } from '../types.js'
 
 /**
- * 鉴权路由。
+ * 鉴权路由 —— **真实实现**（2026-09-13 起，不再是 P0 的占位桩）。
  *
- * ## ⚠️ P1 仍然全是桩（**已定案**：真实注册/登录/登出在 P4）
+ * ## 会话怎么交给客户端（三端两种方式，已定案）
  *
- * 但**桩的形状必须是真的**，因为 Hono RPC 只在端点确实返回过某状态码时
- * 才推导该状态码的形状（P0 已实测踩到）。所以：
+ * | 端 | 携带方式 | 谁存 |
+ * |---|---|---|
+ * | **Web / 桌面** | `httpOnly` + `SameSite=Lax` Cookie（生产加 `Secure`） | 浏览器 |
+ * | **Android** | 响应体里的 `token`，客户端存 `expo-secure-store` | App |
  *
- *   - `login` / `register` / `me` → 返回 **200 + 一眼可辨的占位内容**
- *     （全零 UUID + `P0-PLACEHOLDER-NOT-IMPLEMENTED` + epoch 时间）
- *   - `logout` → 返回 **200 + `{ ok: true }`**
+ * 所以这里**同时**写 Cookie **并**在响应体里带 `token`（`__token` 字段）。
+ * 两件事都做是刻意的 —— 服务端不该猜调用方是哪一端。
  *
- * 占位内容写得这么显眼是刻意的：它形状正确但内容明确是假的，
- * 既让客户端类型可推导，又不会让人误以为登录成功了。
+ * ⚠️ **`Secure` 只在生产加**：`localhost` 走 http，带 `Secure` 的 Cookie
+ * 浏览器直接丢弃 → 本地「登录成功了但下一句就 401」。
  *
- * ## 为什么 `register` / `me` 的响应 schema 定义在**这里**而不是 shared
+ * ## ⚠️ 三条实测出来的「不许改」的写法（Hono RPC 推导链对形式很敏感）
  *
- * 契约基线（`docs/契约基线.md` §2.2）只规定了这两个端点的路径与用途，
- * 没有规定响应形状 —— 因为 P0 时它们只返回 501，没有形状可冻结。
- * 而它们**正确的形状已经存在**：
+ * 客户端的 `InferResponseType<…, 200>` 能否推导出形状，取决于**这个文件怎么写**。
+ * 服务端类型检查全过、运行时响应完全正确，客户端却可能只拿到 `{}`。
+ * Web 与 Android 的 `contract-connectivity.test.ts` 是唯一能抓到它的东西。
  *
- *   - 注册的产物就是一次登录 → 复用 `loginResponseSchema`
- *   - 「当前用户」→ 复用 `currentUserSchema`
- *
- * 这是**复用已有 schema**，没有新造第二份字段定义。
- * 但把它提升为共享导出（`registerResponseSchema` / `meResponseSchema`）
- * 需要改 `packages/shared`，而那是主对话线拥有的路径 —— **已列入交付报告的待办**。
+ * 1. **`ok(c, body)` 必须显式传 200** —— 见 `_shared.ts` 的 `ok()` 注释。
+ * 2. **`zValidator` 的成功回调要传 `checkValidation` 本身**（不要包成箭头函数）。
+ * 3. **`ok(...)` 要直接 `return`**，不要先存进变量再返回。
  */
 
-/** 一眼可辨的占位用户 —— 形状正确、内容明确是假的 */
-export const PLACEHOLDER_USER = {
-  id: '00000000-0000-0000-0000-000000000000',
-  username: 'P0-PLACEHOLDER-NOT-IMPLEMENTED',
-  createdAt: new Date(0).toISOString(),
-} as const
+/** 会话 Cookie 的属性 —— 只在这一处构造，避免两个端点写出两种策略 */
+function sessionCookieOptions(secure: boolean, maxAgeSeconds: number) {
+  return {
+    httpOnly: true,
+    secure,
+    sameSite: 'Lax' as const,
+    path: '/',
+    maxAge: maxAgeSeconds,
+  }
+}
 
-export const PLACEHOLDER_EXPIRES_AT = new Date(0).toISOString()
+/** 把 token 写进 Cookie。**不构造响应体** —— 那由各 handler 一行写出来（见上面第 3 条） */
+function setSessionCookie(c: Context, token: string, secure: boolean): void {
+  setCookie(c, SESSION_COOKIE_NAME, token, sessionCookieOptions(secure, 30 * 24 * 60 * 60))
+}
+
+/** 清掉会话 Cookie（登出用） */
+function clearSessionCookie(c: Context, secure: boolean): void {
+  setCookie(c, SESSION_COOKIE_NAME, '', sessionCookieOptions(secure, 0))
+}
+
+/** 生产环境才给 Cookie 加 `Secure` */
+function isSecure(c: Context): boolean {
+  return c.get('deps').env.NODE_ENV === 'production'
+}
 
 export const authRoutes = new Hono<{ Variables: AppVariables }>()
-  // ── 注册（P4 实现真实流程：邀请码 + 密码哈希 + 签发会话）──────────────────
-  .post('/auth/register', zValidator('json', registerRequestSchema, checkValidation), (c) => {
-    return ok(
-      c,
-      loginResponseSchema.parse({
-        user: PLACEHOLDER_USER,
-        expiresAt: PLACEHOLDER_EXPIRES_AT,
-      }),
-    )
+  // ── 注册：邀请码 + 密码哈希 + 直接签发会话 ────────────────────────────────
+  .post('/auth/register', zValidator('json', registerRequestSchema, checkValidation), async (c) => {
+    try {
+      const body = c.req.valid('json')
+      const service = new AuthService(c.get('deps'))
+      const result = await service.register(body.username, body.password, body.inviteCode)
+      setSessionCookie(c, result.__token, isSecure(c))
+      return ok(c, loginResponseSchema.parse({ user: result.user, expiresAt: result.expiresAt }))
+    } catch (cause) {
+      return handleServiceError(c, cause)
+    }
   })
 
-  // ── 登录（P4 实现：真实密码校验 + 签发会话）────────────────────────────────
-  .post('/auth/login', zValidator('json', loginRequestSchema, checkValidation), (c) => {
-    return ok(
-      c,
-      loginResponseSchema.parse({
-        user: PLACEHOLDER_USER,
-        expiresAt: PLACEHOLDER_EXPIRES_AT,
-      }),
-    )
+  // ── 登录：真实密码校验（scrypt）+ 签发会话 ───────────────────────────────
+  .post('/auth/login', zValidator('json', loginRequestSchema, checkValidation), async (c) => {
+    try {
+      const body = c.req.valid('json')
+      const service = new AuthService(c.get('deps'))
+      const result = await service.login(body.username, body.password)
+      setSessionCookie(c, result.__token, isSecure(c))
+      return ok(c, loginResponseSchema.parse({ user: result.user, expiresAt: result.expiresAt }))
+    } catch (cause) {
+      return handleServiceError(c, cause)
+    }
   })
 
-  // ── 登出 ─────────────────────────────────────────────────────────────────
+  // ── 登出：**真删 session 行**（不是只清 cookie）──────────────────────────
   //
-  // ⚠️ 返回 200 + `{ ok: true }` 而不是 501，原因同上：客户端需要能推导出
-  // 成功形状。但它**目前确实什么都没做** ——「真删 session 行」是 P4 的实现内容
-  // （见 `docs/契约基线.md` §2.4）。所以在 P4 之前，
-  // **前端不要把这个端点当作真实登出来用**。
-  .post('/auth/logout', requireAuth, (c) => {
-    return ok(c, { ok: true as const })
+  // 只删**当前这一个** token 的行 —— 登出这台设备，不影响别处已登录的设备。
+  .post('/auth/logout', requireAuth, async (c) => {
+    try {
+      const token = readSessionToken(c.req.raw)
+      if (token !== null) {
+        const service = new AuthService(c.get('deps'))
+        await service.logout(token)
+      }
+      // Cookie 也清掉。即使删行已经让它失效，留着过期 Cookie 会让
+      // 「我已经登出了」与「浏览器还带着一个 session」看起来矛盾。
+      clearSessionCookie(c, isSecure(c))
+      return ok(c, { ok: true as const })
+    } catch (cause) {
+      return handleServiceError(c, cause)
+    }
   })
 
-  // ── 当前用户（P4 实现）────────────────────────────────────────────────────
-  .get('/auth/me', requireAuth, (c) => {
-    return ok(c, currentUserSchema.parse(PLACEHOLDER_USER))
+  // ── 当前用户 ─────────────────────────────────────────────────────────────
+  .get('/auth/me', requireAuth, async (c) => {
+    try {
+      const service = new AuthService(c.get('deps'))
+      const user = await service.currentUser(currentUserId(c))
+      return ok(c, meResponseSchema.parse({ user: currentUserSchema.parse(user) }))
+    } catch (cause) {
+      return handleServiceError(c, cause)
+    }
   })

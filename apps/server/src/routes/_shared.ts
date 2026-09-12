@@ -6,6 +6,7 @@ import {
   ConflictError,
   NotFoundError,
   StateConflictError,
+  UnauthorizedError,
   ValidationError,
 } from '../lib/errors.js'
 
@@ -42,6 +43,35 @@ export function checkValidation(
 }
 
 /**
+ * 服务层可能产生的错误响应 —— **联合类型，不是裸 `Response`**。
+ *
+ * ## ⚠️ 为什么这里必须是这个联合（实测踩到，且代价极大）
+ *
+ * 这个函数的返回类型原来写的是裸 `Response`。后果是：**每个把 handler
+ * 包在 `try { … } catch { handleServiceError }` 里的端点，客户端的
+ * `InferResponseType<…, 200>` 全部退化成 `{}`** ——
+ * 实测 `/events`、`/tasks`、`/goals`、`/auth/me`、`/auth/logout` 全部中招，
+ * 只有不带 try/catch 的 `/health` 是好的。
+ *
+ * 根因：handler 的返回类型于是变成 `TypedResponse<…, 200> | Response`。
+ * Hono 从「响应联合」里挑出 `TypedResponse` 成员时，裸 `Response` 会让它
+ * 匹配不到具体的状态码字面量，整个联合被压成 `{}`。
+ *
+ * **症状是静默的**：服务端类型检查全过、运行时响应完全正确，只有客户端拿不到类型。
+ * 更糟的是 `apps/{web,mobile}` 的 `contract-connectivity.test.ts` 用「两边互相赋值」
+ * 的方式断言，而 `{}` 与 `{}` 互相赋值**当然通过** —— 于是那两条测试一直在
+ * **做空断言**。它们现在多了一条 `MustHaveKeys` 反向断言，能抓住这种退化
+ * （已实测：把返回类型改回裸 `Response` 会让它立刻编译失败）。
+ *
+ * 所以：**不要把这个返回类型简化成 `Response`。**
+ */
+export type ServiceErrorResponse =
+  | TypedResponse<ApiError, 400, 'json'>
+  | TypedResponse<ApiError, 401, 'json'>
+  | TypedResponse<ApiError, 404, 'json'>
+  | TypedResponse<ApiError, 409, 'json'>
+
+/**
  * 把领域错误映射成 HTTP 响应。
  *
  * 这是**唯一**决定「哪种错误对应哪个状态码」的地方。分散在各 handler 里写
@@ -52,38 +82,40 @@ export function checkValidation(
  * | 错误 | 状态码 | code |
  * |---|---|---|
  * | `ValidationError` | 400 | `validation_failed` |
+ * | `UnauthorizedError` | 401 | `unauthorized`（**登录失败用这个**，不是 400 —— 请求本身是合规的） |
  * | `NotFoundError` | 404 | `not_found`（**不区分「不存在」与「不属于你」**，不泄露资源是否存在） |
  * | `ConflictError` | 409 | `conflict`（`details` 里带客户端基线与服务端现值） |
  * | `StateConflictError` | 409 | `state_conflict`（请求合法但当前状态不允许，如已有同步在跑） |
+ *
+ * 返回值类型是上面那个联合（**不是裸 `Response`**）—— 理由见联合的说明。
+ * 函数体里的 `as` 是因为 `c.json(body, status)` 的重载把状态码放宽成了
+ * `ContentfulStatusCode` 联合，与 `ok()` 里那处断言同一个原因。
  */
-export function handleServiceError(c: Context, cause: unknown): Response {
+export function handleServiceError(c: Context, cause: unknown): ServiceErrorResponse {
+  const json = (body: ApiError, status: 400 | 401 | 404 | 409): ServiceErrorResponse =>
+    c.json(body, status) as unknown as ServiceErrorResponse
+
   if (cause instanceof ValidationError) {
-    return c.json(
-      {
-        error: { code: 'validation_failed', message: cause.message, details: cause.details },
-      } satisfies ApiError,
+    return json(
+      { error: { code: 'validation_failed', message: cause.message, details: cause.details } },
       400,
     )
   }
+  if (cause instanceof UnauthorizedError) {
+    return json({ error: { code: 'unauthorized', message: cause.message } }, 401)
+  }
   if (cause instanceof NotFoundError) {
-    return c.json(
-      { error: { code: 'not_found', message: cause.message } } satisfies ApiError,
-      404,
-    )
+    return json({ error: { code: 'not_found', message: cause.message } }, 404)
   }
   if (cause instanceof ConflictError) {
-    return c.json(
-      {
-        error: { code: 'conflict', message: cause.message, details: cause.details },
-      } satisfies ApiError,
+    return json(
+      { error: { code: 'conflict', message: cause.message, details: cause.details } },
       409,
     )
   }
   if (cause instanceof StateConflictError) {
-    return c.json(
-      {
-        error: { code: 'state_conflict', message: cause.message, details: cause.details },
-      } satisfies ApiError,
+    return json(
+      { error: { code: 'state_conflict', message: cause.message, details: cause.details } },
       409,
     )
   }

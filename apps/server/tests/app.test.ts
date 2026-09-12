@@ -154,7 +154,16 @@ describe('请求校验 —— 不合契约即 400，且逐条列出问题', () =
     expect(res.status).toBe(400)
   })
 
-  it('校验通过的登录请求返回 200 占位响应（P0 桩，P4 换真实实现）', async () => {
+  /**
+   * 这条曾经断言的是 **P0 的占位桩**（返回全零 UUID +
+   * `P0-PLACEHOLDER-NOT-IMPLEMENTED`）。登录已实现真实逻辑，所以那条断言
+   * **本该失败**，已改为断言真实行为。
+   *
+   * 这里刻意只断言「不是占位桩」这一层，**不断言 401/200**：
+   * 本文件用的是假 db（见文件头），而真实登录要查库。
+   * 「密码对不对」由 `tests/auth.test.ts`（连真实库）负责。
+   */
+  it('登录不再是占位桩 —— 服务端不会凭空返回一个"成功"的用户', async () => {
     const app = makeApp()
     const res = await app.request('/api/v1/auth/login', {
       method: 'POST',
@@ -162,19 +171,11 @@ describe('请求校验 —— 不合契约即 400，且逐条列出问题', () =
       body: JSON.stringify({ username: 'someone', password: 'a-valid-password' }),
     })
 
-    expect(res.status).toBe(200)
-    const body = (await res.json()) as {
-      user: { id: string; username: string; createdAt: string }
-      expiresAt: string
-    }
-
-    // 形状符合契约 —— 这是客户端 InferResponseType<..., 200> 能推导的前提
-    expect(typeof body.user.id).toBe('string')
-    expect(typeof body.user.createdAt).toBe('string')
-    expect(typeof body.expiresAt).toBe('string')
-
-    // 内容必须一眼看出是占位，不能让人误以为登录成功了
-    expect(body.user.username).toBe('P0-PLACEHOLDER-NOT-IMPLEMENTED')
-    expect(body.user.id).toBe('00000000-0000-0000-0000-000000000000')
+    // 假 db 上查不到用户，所以断言的是「没有假装成功」：
+    // 要么 401（查到了但凭据不对 / 查不到），要么 500（假 db 被触碰）。
+    // 绝不可能是 200 + 一个编造的用户 —— 那正是 P0 桩的行为，也是铁律禁止的。
+    expect(res.status).not.toBe(200)
+    const text = await res.text()
+    expect(text).not.toContain('P0-PLACEHOLDER-NOT-IMPLEMENTED')
   })
 })

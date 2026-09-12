@@ -6,5 +6,15 @@
     "lib": ["ES2023"],
     "types": ["node"]
   },
-  "include": ["src/**/*.ts", "api/**/*.ts", "drizzle.config.ts", "vitest.config.ts"]
+  // ⚠️ `tests/**/*.ts` **必须在**这里。实测发现它原来漏了 ——
+  // 于是 `pnpm -r typecheck` 从不检查 server 的任何测试文件，
+  // 测试里的类型错误（含与契约不一致的断言）不会被发现。
+  // 这个缺口很隐蔽：测试跑得过、typecheck 也绿，但两者覆盖的不是同一批代码。
+  "include": [
+    "src/**/*.ts",
+    "tests/**/*.ts",
+    "api/**/*.ts",
+    "drizzle.config.ts",
+    "vitest.config.ts"
+  ]
 }

@@ -104,3 +104,22 @@ export class ValidationError extends Error {
     this.name = 'ValidationError'
   }
 }
+
+/**
+ * 未认证（401）。
+ *
+ * 用于「凭据不对」（登录时用户名或密码错）与「会话无效」两类。
+ * **调用方不要在这里区分原因**：区分开等于给攻击者一个用户名枚举接口。
+ *
+ * ⚠️ 与 `ValidationError` 的关键差别：登录失败是 **401 而不是 400** ——
+ * 400 的意思是「你这个请求本身不合契约」，而密码错时请求是合规的，
+ * 只是凭据不通过。客户端据此决定「清本地会话并跳登录页」还是「在表单上标红」。
+ */
+export class UnauthorizedError extends Error {
+  readonly code = 'unauthorized' as const
+
+  constructor(message = '用户名或密码不正确') {
+    super(message)
+    this.name = 'UnauthorizedError'
+  }
+}

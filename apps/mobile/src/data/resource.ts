@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { CONTRACT_SCHEMA_VERSION } from '@tm/shared/contracts'
-import { readCache, writeCache } from './cache.js'
-import type { StorageAdapter } from './storage.js'
+import { readCache, writeCache, type StorageAdapter } from '@tm/shared/data'
 import { describeApiError } from './api-client.js'
 
 /**

@@ -25,7 +25,32 @@ type HealthFromClient = InferResponseType<typeof api.api.v1.health.$get, 200>
 /** 从客户端实例推导 login 端点的 200 响应体 */
 type LoginFromClient = InferResponseType<typeof api.api.v1.auth.login.$post, 200>
 
+/**
+ * ⚠️ **反向断言：推导出来的类型必须"有内容"** —— 这一条不能删。
+ *
+ * ## 为什么必须有它（实测踩到，代价很大）
+ *
+ * 下面那些 `const asShared: LoginResponse = derived` 形式的断言，
+ * 在**推导退化成 `{}` 时照样通过** —— 因为 `{}` 与 `{}` 互相赋值是合法的。
+ * 于是这些测试可能长期在**做空断言**而无人察觉。
+ *
+ * 实测确实如此：服务端 `handleServiceError` 的返回类型写成裸 `Response` 时，
+ * `/events`、`/tasks`、`/auth/me`、`/auth/logout` 等**几乎所有端点**的推导
+ * 都退化成 `{}`，而这两个契约测试一直是绿的。修好返回类型之后它们才真正生效。
+ *
+ * 所以加一条**只有推导正常时才成立**的断言：推导结果必须有键。
+ * `{}` 的 `keyof` 是 `never`，于是这一行会编译失败并直指问题。
+ */
+type MustHaveKeys<T> = keyof T extends never ? never : T
+const healthHasKeys: MustHaveKeys<HealthFromClient> = null as unknown as HealthFromClient
+const loginHasKeys: MustHaveKeys<LoginFromClient> = null as unknown as LoginFromClient
+
 describe('契约连通：客户端从服务端推导的类型与共享契约一致', () => {
+  it('推导未退化成空类型（`{}` 会让下面的断言变成空断言）', () => {
+    expect(healthHasKeys).toBeNull()
+    expect(loginHasKeys).toBeNull()
+  })
+
   it('health —— 两边形状双向可赋值（任一形状不符即编译失败）', () => {
     const derived = null as unknown as HealthFromClient
     const asShared: HealthResponse = derived
