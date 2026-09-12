@@ -92,24 +92,63 @@
 
 ### 下一步：按 `docs/P1-执行计划.md` 开工
 
-- [ ] **等你确认 P1 执行计划** → 然后 compact → 开工四条线
-- 四条线：A 抓取重写 ／ B 服务端核心 ／ C Web+桌面 ／ D Android
-- 计划里写明：文件所有权清单（路径不得交叉）、开工批次、验收标准、以及**只有三处需要你参与**的时机
+- [x] **P1 执行计划已确认**（2026-09-13）→ 已开工
+- [x] **共用工作区已建**：`<项目父目录>\time-manager\.worktrees\p1`（分支 `p1`，四个子代理同目录并行、靠路径所有权隔离）
+- [ ] 四条线交付与核验（**进行中**）
 
-### 四条并行线（前置完成后开工，各自 git worktree）
+### P1 开工进展（2026-09-13）
 
-| 线 | 范围 | 分支 |
-|---|---|---|
-| **A. 抓取重写** | `packages/shared/src/fudan/`：CAS 认证、三个解析器、fixture 单测 | `feat/fudan-scrape` |
-| **B. 服务端核心** | `apps/server`：CRUD、准备时段、两段式查询、`job_runs`/`ingest_failures` | `feat/server-core` |
-| **C. Web + 桌面** | `apps/web` / `apps/desktop`：数据层、日历与列表视图 | `feat/web-desktop` |
-| **D. Android** | `apps/mobile`：UI 单独一份、本地通知、Expo 推送接入 | `feat/mobile` |
+**契约增量已冻结并提交**（`99bc4be`、`4cf8144`，在 `p1` 分支）：
+
+| 内容 | 位置 |
+|---|---|
+| 日程/待办/目标/日历标识/同步状态的请求与响应形状、统一错误码表、`CONTRACT_SCHEMA_VERSION` | `packages/shared/src/contracts/index.ts` |
+| 发生标识生成器 `occurrenceId()`（服务端与客户端**共用同一份实现**） | 同上 |
+| 重复展开接口 `expandOccurrences` / `fixedOffsetSegmentFor`（实现归 P1-A） | `packages/shared/src/recurrence/index.ts` |
+| 时区固定偏移段 `offsetSegment()` / `isFixedOffsetZone()`（**已实测**：上海恒 true、纽约全年 false、回推自洽） | `packages/shared/src/time/index.ts` |
+| 4 份**占位** fixture（真实样本仍需你提供） | `packages/shared/src/fudan/__fixtures__/` |
+
+### 本轮实测修订（重要，两条）
+
+**① `rrule-temporal` 的用法与选型文档记的相反** —— 见 `docs/重复规则库选型.md` §5.1。
+
+| 写法 | 结果 |
+|---|---|
+| `DTSTART:…+0800`，**不传 `tzid`** | ❌ **整体晚 8 小时**（偏移被忽略，被当成 UTC） |
+| `DTSTART;TZID=Asia/Shanghai:…` | ✅ 正确，但用了命名时区 |
+| `DTSTART:…+0800` + **`tzid: '+08:00'`** | ✅ **正确，且完全不调用 `Intl`**（打桩计数 = 0） |
+
+**处置**：D2 的**结论方向不变**（用固定偏移绕开 `Intl`），**做法改为「`rrule` 只存规则部分、展开时显式传 `tzid: '+08:00'`」**。要盯的 API 从「`Intl` 解析命名时区」变成「固定偏移段解析」——纯算术，**最坏的风险点已经消掉**。
+
+**② 「类型真相源」不能按原设计用 `drizzle-zod` 派生** —— `drizzle-zod` 的 peer 依赖是 `drizzle-orm`，而 `packages/shared` 会被 web/mobile 打进客户端 bundle，**等于把 ORM 运行时塞进浏览器与手机包**。改为契约手写一次，一致性由服务端侧的 schema 对齐测试（`drizzle-zod` 只在 `apps/server` 做测试用）保证。见 `contracts/index.ts` 顶部说明。
+
+### P1 的裁决记录
+
+| 项 | 结论 |
+|---|---|
+| **重复删除**（该条已被软删除） | **404**，与「不属于你」同一个响应，**不为「已删除」单独加错误码**。客户端把 404 当作「它已经没了」，界面照常移除（2026-09-13） |
+
+### 四条并行线
+
+**实际开工形态（2026-09-13 修订）**：四条线**不各建分支**，而是共用**一个** worktree `.worktrees/p1`（分支 `p1`），靠**路径所有权**隔离。
+
+> 为什么改：pnpm workspace 的依赖是软链，四个 worktree 各装一份会互相干扰且浪费；
+> 而四条线的文件本就不重叠。这与 `docs/P1-执行计划.md` §二③ 的判断一致，只是把
+> 「四条线在同一个目录里并发」落到了「同一个分支」上 —— 一条线一个分支在路径不交叉时
+> 没有额外收益，反而多出四次合并。
+
+| 线 | 独占路径 |
+|---|---|
+| **A. 抓取重写 + 重复展开** | `packages/shared/src/fudan/**`、`src/recurrence/**` |
+| **B. 服务端核心** | `apps/server/**` |
+| **C. Web + 桌面** | `apps/web/**`、`apps/desktop/**` |
+| **D. Android** | `apps/mobile/**` |
+| **契约（我）** | `packages/shared/src/contracts/**`、`src/time/**`、`src/index.ts`、`packages/shared/package.json` |
 
 **开工前的三项准备**（`AGENTS.md` 二·五要求，缺一不许开工）：
-① 契约已定死（✅ 基线已冻结）；② 文件所有权清单（路径不得交叉）；③ 验收标准。
+① 契约已定死（✅ 基线已冻结并追加 P1 增量契约）；② 文件所有权清单（✅ 路径不交叉，见上表）；③ 验收标准（✅ 见 `docs/P1-执行计划.md` §一）。
 
-**并行期的硬约束**：A 与 B 共用 `packages/shared` 的类型 —— **B 不得修改 A 拥有的解析器文件**；
-C 与 D **不共享 UI 代码**，只共享数据层与类型。
+**并行期的硬约束**：A 与 B 共用 `packages/shared` 的类型 —— **B 不得修改 A 拥有的解析器与展开模块**；C 与 D **不共享 UI 代码**，只共享数据层与类型。
 
 ---
 
