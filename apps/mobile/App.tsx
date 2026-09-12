@@ -1,71 +1,51 @@
+import { useMemo, useState } from 'react'
+import { SafeAreaView, StyleSheet } from 'react-native'
 import { StatusBar } from 'expo-status-bar'
-import { StyleSheet, Text, View } from 'react-native'
-import { resolveApiBase } from './src/api.js'
+import { ThemeProvider, useTheme } from './src/theme/useTheme.js'
+import { SessionProvider } from './src/data/session.js'
+import AppShell from './src/AppShell.js'
 
 /**
- * Android 端入口 —— P0 骨架。
+ * Android 端入口。
  *
- * 这里刻意只显示「配置是否就绪」，不做任何业务 ——
- * 移动端 UI 是**单独实现的一份**（见 ARCHITECTURE.md 客户端节），
- * 视图设计本身还是「暂定」状态（留到 P1-C/D 前的专门设计阶段），
- * 所以现在写任何界面都是浪费。
+ * 只做三件「必须发生在最外层」的事，业务全在 `src/AppShell.tsx`：
+ *   1. `SessionProvider` —— 提供「现在几刻」「今天哪一天」「业务时区」
+ *      （**全应用只有这一个来源**，各页面不许自己 `new Date()` 算今天）
+ *   2. 主题偏好（跟随系统 / 强浅 / 强暗）—— 必须是 `AppShell` 的**父节点**，
+ *      否则设置页里的主题切换影响不到它自己（切了之后设置页不跟着变，像没生效）
+ *   3. `SafeAreaView` + 状态栏 —— 避开状态栏与手势条，并让底色跟着主题走
+ *      （不跟主题的话，暗色模式下顶部会留一条白边）
  *
- * 唯一有意义的验证：**契约与配置能在这里被读到**。
+ * 顺序：Provider 在外，需要读 theme 的那层在内 ——
+ * `useTheme()` 必须在 `ThemeProvider` **下面**才拿得到值。
  */
 export default function App() {
-  let apiStatus: string
-  try {
-    apiStatus = resolveApiBase()
-  } catch (error) {
-    // 配置缺失时如实显示，不显示一个假的成功状态
-    apiStatus = error instanceof Error ? error.message : String(error)
-  }
+  const [scheme, setScheme] = useState<'light' | 'dark' | null>(null)
+  const themeValue = useMemo(() => ({ scheme, setScheme }), [scheme])
 
   return (
-    <View style={styles.container}>
-      <Text style={styles.title}>Time Manager</Text>
-      <Text style={styles.subtitle}>P0 骨架 —— 界面设计留待 P1-D</Text>
-      <View style={styles.box}>
-        <Text style={styles.label}>API 基地址</Text>
-        <Text style={styles.value}>{apiStatus}</Text>
-      </View>
-      <StatusBar style="auto" />
-    </View>
+    <SessionProvider>
+      <ThemeProvider value={themeValue}>
+        <ThemedFrame>
+          <AppShell />
+        </ThemedFrame>
+      </ThemeProvider>
+    </SessionProvider>
+  )
+}
+
+function ThemedFrame({ children }: { children: React.ReactNode }) {
+  const theme = useTheme()
+  return (
+    <SafeAreaView style={[styles.safe, { backgroundColor: theme.colors.background }]}>
+      {children}
+      <StatusBar style={theme.scheme === 'dark' ? 'light' : 'dark'} />
+    </SafeAreaView>
   )
 }
 
 const styles = StyleSheet.create({
-  container: {
+  safe: {
     flex: 1,
-    backgroundColor: '#fff',
-    alignItems: 'center',
-    justifyContent: 'center',
-    padding: 24,
-    gap: 8,
-  },
-  title: {
-    fontSize: 24,
-    fontWeight: '600',
-  },
-  subtitle: {
-    fontSize: 14,
-    color: '#666',
-    marginBottom: 16,
-  },
-  box: {
-    alignSelf: 'stretch',
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: '#ccc',
-    borderRadius: 8,
-    padding: 12,
-    gap: 4,
-  },
-  label: {
-    fontSize: 12,
-    color: '#666',
-  },
-  value: {
-    fontSize: 14,
-    fontFamily: 'monospace',
   },
 })

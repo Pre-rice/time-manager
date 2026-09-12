@@ -1,0 +1,137 @@
+.wrapper {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: var(--font-size-label);
+  color: var(--c-text-secondary);
+}
+
+.text {
+  color: var(--c-text-secondary);
+}
+
+.staleHint {
+  color: var(--c-text-tertiary);
+}
+
+/* 状态圆点：颜色编码运行结果。**这不是「类型区分」**，
+   所以用形状/颜色都不违反「只用颜色区分日程类型」那条决定
+   —— 那条管的是日程类型，不管同步状态。 */
+.dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--c-text-tertiary);
+  flex: none;
+}
+
+.success {
+  background: var(--c-ok);
+}
+
+.partial {
+  background: var(--c-warning);
+}
+
+.failed {
+  background: var(--c-danger);
+}
+
+.skipped {
+  background: var(--c-text-tertiary);
+}
+
+.running {
+  background: var(--c-accent);
+  animation: pulse 1.4s ease-in-out infinite;
+}
+
+@keyframes pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+
+/* ── 失败条目 ─────────────────────────────────────────────────────────────── */
+
+.failures {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  border-left: 2px solid var(--c-hairline-strong);
+  padding-left: 12px;
+}
+
+.failure {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: var(--font-size-label);
+}
+
+.failureHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.stage {
+  font-weight: 600;
+  color: var(--c-danger);
+}
+
+.source,
+.itemRef {
+  color: var(--c-text-secondary);
+}
+
+.failureMessage {
+  color: var(--c-text);
+}
+
+.failureField {
+  color: var(--c-text-secondary);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.fieldLabel {
+  color: var(--c-text-tertiary);
+}
+
+.truncated {
+  color: var(--c-warning);
+  font-weight: 500;
+}
+
+/* 原始内容：等宽 + 可滚动 + 保留换行。**不压缩、不改写**（§1.4） */
+.actual {
+  margin: 0;
+  padding: 8px;
+  background: var(--c-card-sunken);
+  border: 1px solid var(--c-hairline);
+  border-radius: var(--radius-control);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-all;
+  max-height: 260px;
+  overflow: auto;
+}

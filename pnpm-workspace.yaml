@@ -27,3 +27,6 @@ minimumReleaseAgeExclude:
   - expo-modules-core@57.0.18
   - expo@57.0.22
   - rrule-temporal@2.2.5
+  - expo-application@57.0.3
+  - expo-device@57.0.2
+  - expo-notifications@57.0.18

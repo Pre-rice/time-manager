@@ -1,0 +1,109 @@
+.loading {
+  color: var(--c-text-tertiary);
+  padding: 16px 0;
+}
+
+.empty {
+  color: var(--c-text-tertiary);
+  padding: 16px 0;
+}
+
+/* ── 有缓存 + 刷新失败（中性，不制造紧张：数据还能用） ───────────────────── */
+
+.stale {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  border: 1px solid var(--c-hairline-strong);
+  border-radius: var(--radius-control);
+  background: var(--c-card-sunken);
+  padding: 8px 12px;
+  margin-bottom: 12px;
+  font-size: var(--font-size-label);
+  color: var(--c-text-secondary);
+}
+
+.stale strong {
+  color: var(--c-text);
+}
+
+/* ── 失败（红：这块数据现在真的没有） ─────────────────────────────────────── */
+
+.failed {
+  border: 1px solid var(--c-danger);
+  border-radius: var(--radius-card);
+  background: var(--c-danger-wash);
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.failed strong {
+  color: var(--c-danger);
+}
+
+.message {
+  color: var(--c-text-secondary);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-label);
+  word-break: break-word;
+}
+
+.hint {
+  color: var(--c-text-secondary);
+}
+
+.details {
+  font-size: var(--font-size-label);
+  color: var(--c-text-secondary);
+}
+
+.details summary {
+  cursor: pointer;
+  color: var(--c-text-tertiary);
+}
+
+.details ul {
+  margin: 4px 0 0;
+  padding-left: 18px;
+}
+
+.details code {
+  display: block;
+  margin-top: 4px;
+  font-family: var(--font-mono);
+  word-break: break-all;
+}
+
+.actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+/* ── 契约不符（既不是网络问题也不是空数据） ───────────────────────────────── */
+
+.violation {
+  border: 1px solid var(--c-warning);
+  border-radius: var(--radius-card);
+  background: var(--c-warning-wash);
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.violation strong {
+  color: var(--c-text);
+}
+
+.violation p {
+  color: var(--c-text-secondary);
+}
+
+.freshness {
+  font-size: var(--font-size-label);
+  color: var(--c-warning);
+  margin-bottom: 8px;
+}

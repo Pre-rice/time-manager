@@ -1,0 +1,127 @@
+/* 写失败、冲突、数据状态三类提示。三者视觉层级刻意不同：
+   写失败 = 红（用户的操作没生效，必须立刻知道）
+   冲突   = 强调色描边（需要用户做决定，但不是故障）
+   数据陈旧 = 中性（如实说明，不制造紧张） */
+
+/* ── 写失败 ───────────────────────────────────────────────────────────────── */
+
+.errorRegion {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  border-bottom: 1px solid var(--c-hairline);
+}
+
+.errorCard {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 8px 24px;
+  background: var(--c-danger-wash);
+  border-left: 3px solid var(--c-danger);
+}
+
+.errorText {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: var(--font-size-label);
+}
+
+.errorText strong {
+  color: var(--c-danger);
+  font-weight: 600;
+}
+
+.errorReason {
+  color: var(--c-text-secondary);
+}
+
+/* ── 冲突 ─────────────────────────────────────────────────────────────────── */
+
+.conflictRegion {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px 24px;
+  border-bottom: 1px solid var(--c-hairline);
+  background: var(--c-card);
+}
+
+.conflictCard {
+  border: 1px solid var(--c-accent);
+  border-radius: var(--radius-card);
+  background: var(--c-accent-wash);
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.conflictHeader {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.conflictHeader strong {
+  color: var(--c-accent);
+}
+
+.conflictLabel {
+  color: var(--c-text-secondary);
+  font-size: var(--font-size-label);
+}
+
+.conflictExplain {
+  color: var(--c-text-secondary);
+}
+
+.conflictActions {
+  display: flex;
+  gap: 8px;
+}
+
+.diff {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  border-top: 1px solid var(--c-hairline);
+  padding-top: 8px;
+}
+
+.diffRow {
+  display: grid;
+  grid-template-columns: 120px 1fr;
+  gap: 8px;
+  font-size: var(--font-size-label);
+}
+
+.diffRow dt {
+  color: var(--c-text-tertiary);
+}
+
+.diffRow dd {
+  margin: 0;
+  color: var(--c-text);
+  word-break: break-word;
+}
+
+.diffMissing {
+  font-size: var(--font-size-label);
+  color: var(--c-text-secondary);
+  border-top: 1px solid var(--c-hairline);
+  padding-top: 8px;
+}
+
+.raw {
+  display: block;
+  margin-top: 4px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  word-break: break-all;
+  color: var(--c-text-secondary);
+}

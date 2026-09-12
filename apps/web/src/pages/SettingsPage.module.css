@@ -1,0 +1,71 @@
+.page {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+  max-width: 760px;
+}
+
+.section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.rows {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--c-hairline);
+  border-radius: var(--radius-card);
+  background: var(--c-card);
+  overflow: hidden;
+}
+
+.row {
+  display: grid;
+  grid-template-columns: 120px 1fr;
+  gap: 16px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--c-hairline);
+  align-items: start;
+}
+
+.row:last-child {
+  border-bottom: none;
+}
+
+.rowLabel {
+  font-size: var(--font-size-label);
+  color: var(--c-text-tertiary);
+  padding-top: 1px;
+}
+
+.rowValue {
+  font-size: var(--font-size-label);
+  color: var(--c-text);
+  min-width: 0;
+}
+
+.rowValue code {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  background: var(--c-card-sunken);
+  border-radius: 3px;
+  padding: 1px 4px;
+}
+
+.actionRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.anomalyList {
+  margin: 0;
+  padding-left: 16px;
+  color: var(--c-warning);
+}
+
+.anomalyList li {
+  line-height: 1.6;
+}

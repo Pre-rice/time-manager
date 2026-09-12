@@ -1,100 +1,65 @@
-import { useEffect, useState } from 'react'
-import { healthResponseSchema, type HealthResponse } from '@tm/shared/contracts'
-import { api } from './api.js'
+import { useState } from 'react'
+import { RuntimeProvider, useAppSnapshot, useRuntime, useStartup } from './app/runtime.js'
+import { AppShell } from './components/AppShell.js'
+import { CalendarPage } from './pages/CalendarPage.js'
+import { GoalsPage } from './pages/GoalsPage.js'
+import { PendingPage } from './pages/PendingPage.js'
+import { SettingsPage } from './pages/SettingsPage.js'
+import { TasksPage } from './pages/TasksPage.js'
+import { TodayPage } from './pages/TodayPage.js'
+import './styles/global.css'
 
 /**
- * P0 的 Web 端最小页面：**证明契约可从服务端流到客户端**。
+ * 应用根 —— 只负责装配：运行时容器 + 外壳 + 当前视图。
  *
- * 它做三件事：
- *   1. 用 Hono RPC 客户端调 `/api/v1/health` —— 路径与类型都由服务端推导
- *   2. 用共享的 Zod schema 做**运行时校验**（响应格式不符即显式报错，
- *      不硬读、不兜底 —— 见 ARCHITECTURE.md 客户端节「兼容性校验」）
- *   3. 把结果或错误如实显示出来
- *
- * 这里刻意不做任何样式与业务功能 —— 那些在 P1-C 做。
+ * **导航状态放在这里，不引路由库**：P1 的五个主视图是平级的，没有任何嵌套或
+ * 深链需求。引 react-router 会带来一个真实成本（URL 设计、SPA 部署时的 fallback
+ * 配置、Web 与桌面端 `tauri://` 协议下的路径差异），而收益为零。
+ * 等真需要深链时再引，那时有明确需求可依。
  */
 
-type State =
-  | { kind: 'loading' }
-  | { kind: 'ok'; data: HealthResponse }
-  | { kind: 'error'; message: string }
+export type ViewKey = 'today' | 'calendar' | 'tasks' | 'goals' | 'settings' | 'pending'
+
+/** 「待确认」的数量。P1 用假数据（P3 接飞书），但**位置留好、角标算真** */
+const PLACEHOLDER_PENDING_COUNT = 3
 
 export function App() {
-  const [state, setState] = useState<State>({ kind: 'loading' })
+  return (
+    <RuntimeProvider>
+      <AppRoot />
+    </RuntimeProvider>
+  )
+}
 
-  useEffect(() => {
-    let cancelled = false
-
-    async function load() {
-      try {
-        // 路径 '/api/v1/health' 由 AppRoutes 推导，写错即编译报错
-        const res = await api.api.v1.health.$get()
-
-        if (!res.ok) {
-          // 不把非 2xx 当成「没数据」——如实报出状态码
-          if (!cancelled) {
-            setState({ kind: 'error', message: `服务端返回 ${res.status}` })
-          }
-          return
-        }
-
-        const json: unknown = await res.json()
-        const parsed = healthResponseSchema.safeParse(json)
-        if (!parsed.success) {
-          // 格式与契约不符 → 明确报错，不硬读
-          if (!cancelled) {
-            setState({
-              kind: 'error',
-              message: `响应不符合契约：${parsed.error.issues
-                .map((i) => `${i.path.join('.')} ${i.message}`)
-                .join('；')}`,
-            })
-          }
-          return
-        }
-
-        if (!cancelled) setState({ kind: 'ok', data: parsed.data })
-      } catch (cause) {
-        if (!cancelled) {
-          setState({
-            kind: 'error',
-            message: cause instanceof Error ? cause.message : String(cause),
-          })
-        }
-      }
-    }
-
-    void load()
-    return () => {
-      cancelled = true
-    }
-  }, [])
+function AppRoot() {
+  const { ready } = useStartup()
+  const snapshot = useAppSnapshot()
+  const { sourceKind, limitations, storage, client } = useRuntime()
+  const [view, setView] = useState<ViewKey>('today')
 
   return (
-    <main>
-      <h1>Time Manager</h1>
-      <p>P0 骨架页 —— 用于验证前后端契约连通。</p>
-
-      {state.kind === 'loading' && <p>正在连接后端…</p>}
-
-      {state.kind === 'ok' && (
-        <dl>
-          <dt>状态</dt>
-          <dd>{state.data.status}</dd>
-          <dt>服务端时间（UTC）</dt>
-          <dd>{state.data.now}</dd>
-          <dt>业务时区</dt>
-          <dd>{state.data.timezone}</dd>
-        </dl>
-      )}
-
-      {state.kind === 'error' && (
-        <div role="alert">
-          <strong>连接后端失败</strong>
-          <p>{state.message}</p>
-          <p>请确认后端已启动：pnpm --filter server dev</p>
-        </div>
-      )}
-    </main>
+    <AppShell
+      view={view}
+      onNavigate={setView}
+      pendingCount={PLACEHOLDER_PENDING_COUNT}
+      sourceKind={sourceKind}
+      limitations={limitations}
+      degradedNotices={[
+        ...(storage.degraded && storage.degradedReason !== null ? [storage.degradedReason] : []),
+        ...snapshot.anomalies,
+      ]}
+      writeErrors={snapshot.writeErrors}
+      conflicts={snapshot.conflicts}
+      onDismissWriteError={(id) => client.dismissWriteError(id)}
+      onDismissConflict={(index) => client.dismissConflict(index)}
+      ready={ready}
+    >
+      {view === 'today' && <TodayPage onNavigate={setView} />}
+      {view === 'calendar' && <CalendarPage />}
+      {view === 'tasks' && <TasksPage />}
+      {view === 'goals' && <GoalsPage />}
+      {view === 'settings' && <SettingsPage />}
+      {view === 'pending' && <PendingPage />}
+    </AppShell>
   )
 }

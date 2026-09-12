@@ -1,0 +1,128 @@
+.page {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  max-width: 760px;
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.notice {
+  font-size: var(--font-size-label);
+  color: var(--c-text-secondary);
+  background: var(--c-warning-wash);
+  border-left: 3px solid var(--c-warning);
+  padding: 8px 12px;
+  border-radius: 0 var(--radius-control) var(--radius-control) 0;
+}
+
+.list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.item {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  border: 1px solid var(--c-hairline);
+  border-radius: var(--radius-card);
+  background: var(--c-card);
+  padding: 16px;
+}
+
+.itemBody {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+/* 来源原文在最上面 —— 用户要先看懂「原话是什么」，再看 AI 的结论 */
+.raw {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.rawLabel {
+  font-size: 11px;
+  color: var(--c-text-tertiary);
+}
+
+.raw q {
+  font-size: 15px;
+  line-height: 1.7;
+  color: var(--c-text);
+}
+
+.extract {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  border-top: 1px solid var(--c-hairline);
+  padding-top: 8px;
+}
+
+.extractRow {
+  display: grid;
+  grid-template-columns: 80px 1fr;
+  gap: 12px;
+  font-size: var(--font-size-label);
+}
+
+.extractRow dt {
+  color: var(--c-text-tertiary);
+}
+
+.extractRow dd {
+  margin: 0;
+}
+
+/* 「AI 没识别出时间」的高亮：必须与识别出来的在视觉上不同 */
+.missing {
+  color: var(--c-warning);
+  border: 1px dashed var(--c-warning);
+  border-radius: var(--radius-control);
+  padding: 0 6px;
+}
+
+.actions {
+  display: flex;
+  gap: 8px;
+  border-top: 1px solid var(--c-hairline);
+  padding-top: 12px;
+}
+
+.handled {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  border-top: 1px solid var(--c-hairline);
+  padding-top: 16px;
+}
+
+.handledList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: var(--font-size-label);
+  color: var(--c-text-secondary);
+}
+
+.handledList li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}

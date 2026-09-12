@@ -1,0 +1,125 @@
+/* 日程块。视觉要点：**不做大色块** —— 类型色只走左侧 3px 色条，
+   块本身是纸面白。理由见 docs/视图与交互设计.md §3.2。 */
+
+.block,
+.blockSelected {
+  /* `top` / `height` / `left` / `width` 全部由**行内样式**给出（JS 按 durationMin 算），
+     这里只保证定位上下文与「内容不许撑高」。 */
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  text-align: left;
+  /* 内容不许把块撑高：高度必须由 JS 按时间算出来。
+     不写 overflow:hidden 的话，标题+时间会把 22px 的短块撑到 60px、盖住下面的日程。 */
+  overflow: hidden;
+  padding: 3px 8px 3px 11px;
+  border: 1px solid var(--c-hairline);
+  border-radius: 4px;
+  background: var(--c-card);
+  /* 类型色条。用 inset box-shadow 而不是 border-left，
+     这样「重要」加粗时可以只覆盖宽度、不改变内容盒 */
+  box-shadow: inset 3px 0 0 0 var(--block-type-color);
+  transition:
+    border-color 120ms ease,
+    background 120ms ease;
+}
+
+.block:hover {
+  border-color: var(--c-hairline-strong);
+  background: var(--c-card-sunken);
+}
+
+/* 选中态用强调色描边（强调色的三处合法用法之一） */
+.blockSelected {
+  border-color: var(--c-accent);
+  box-shadow:
+    inset 3px 0 0 0 var(--block-type-color),
+    0 0 0 1px var(--c-accent);
+}
+
+/* 「重要」的矮块表示法：左侧加粗色条。
+   ⚠️ 这条规则用户尚未答复，先按提案默认实现（见 docs/视图与交互设计.md §七 第 1 项） */
+.block[data-important-bar='true'] {
+  box-shadow: inset 5px 0 0 0 var(--block-type-color);
+}
+
+.titleRow {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+  min-width: 0;
+}
+
+.title {
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+}
+
+.star {
+  color: var(--c-type-exam);
+  font-size: 11px;
+  line-height: 1;
+  flex: none;
+}
+
+.timeRow {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--c-text-secondary);
+  white-space: nowrap;
+}
+
+.duration {
+  color: var(--c-text-tertiary);
+}
+
+.metaRow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--c-text-tertiary);
+  min-width: 0;
+}
+
+.parent {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.missing {
+  color: var(--c-warning);
+  white-space: nowrap;
+}
+
+/* ── 全天日程 ─────────────────────────────────────────────────────────────── */
+
+.allDayChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px 3px 11px;
+  border: 1px solid var(--c-hairline);
+  border-radius: 4px;
+  background: var(--c-card);
+  box-shadow: inset 3px 0 0 0 var(--block-type-color);
+  font-size: 13px;
+  max-width: 100%;
+}
+
+.allDayChip:hover {
+  border-color: var(--c-hairline-strong);
+}
+
+.allDayTag {
+  font-size: 11px;
+  color: var(--c-text-tertiary);
+  flex: none;
+}

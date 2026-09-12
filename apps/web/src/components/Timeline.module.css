@@ -1,0 +1,123 @@
+.wrapper {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+/* 滚动容器：时间轴比视口高，靠它滚动 */
+.scroller {
+  overflow-y: auto;
+  max-height: min(72vh, 720px);
+  border-top: 1px solid var(--c-hairline);
+  border-bottom: 1px solid var(--c-hairline);
+}
+
+.canvas {
+  position: relative;
+  /* 左侧 52px 留给刻度数字 */
+  padding-left: 52px;
+}
+
+/* ── 小时刻度 ─────────────────────────────────────────────────────────────── */
+
+.hourRow {
+  position: absolute;
+  left: 0;
+  right: 0;
+  display: flex;
+  align-items: center;
+  height: 0;
+}
+
+.hourLabel {
+  width: 52px;
+  padding-right: 8px;
+  text-align: right;
+  /* 数字上移 6px，让它与线对齐时视觉居中而不是压在线下 */
+  transform: translateY(-6px);
+  font-size: 11px;
+  color: var(--c-text-tertiary);
+}
+
+/* 发丝线。时间刻度靠线，不靠色块 */
+.hourLine {
+  flex: 1;
+  height: 1px;
+  background: var(--c-hairline);
+}
+
+/* ── 块区 ─────────────────────────────────────────────────────────────────── */
+
+.blocks {
+  position: absolute;
+  inset: 0 0 0 52px;
+}
+
+/* ── 现在时刻线 ───────────────────────────────────────────────────────────── */
+
+.nowLine {
+  position: absolute;
+  left: 52px;
+  right: 0;
+  height: 0;
+  border-top: 2px solid var(--c-accent);
+  display: flex;
+  align-items: center;
+  pointer-events: none;
+}
+
+.nowDot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--c-accent);
+  margin-left: -3px;
+  flex: none;
+}
+
+.nowLabel {
+  margin-left: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--c-accent);
+  background: var(--c-paper);
+  padding: 0 4px;
+  border-radius: 2px;
+}
+
+.emptyHint {
+  position: absolute;
+  top: 24px;
+  left: 52px;
+  color: var(--c-text-tertiary);
+}
+
+/* ── 窗口外的日程（**不能被隐藏**） ───────────────────────────────────────── */
+
+.outside {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 0;
+  font-size: var(--font-size-label);
+}
+
+.outsideLabel {
+  color: var(--c-text-tertiary);
+}
+
+.outsideItem {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 2px 8px;
+  border: 1px dashed var(--c-hairline-strong);
+  border-radius: var(--radius-pill);
+  color: var(--c-text-secondary);
+}
+
+.outsideItem:hover {
+  border-style: solid;
+  color: var(--c-text);
+}

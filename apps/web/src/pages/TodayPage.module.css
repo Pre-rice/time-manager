@@ -1,0 +1,204 @@
+.page {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+  max-width: 900px;
+}
+
+/* ── 顶部 ─────────────────────────────────────────────────────────────────── */
+
+.header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.headerMain {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.date {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* 放假 / 调休：整格底色 + 一个字。
+   用**冷暖对撞**而不是红绿 —— 色弱与暗色模式都能读（§3.5） */
+.markerHoliday,
+.markerWorkday {
+  font-size: var(--font-size-label);
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: var(--radius-control);
+}
+
+.markerHoliday {
+  background: var(--c-holiday-tint);
+  color: var(--c-marker-text);
+}
+
+.markerWorkday {
+  background: var(--c-workday-tint);
+  color: var(--c-text-secondary);
+}
+
+.subline {
+  font-size: var(--font-size-label);
+  color: var(--c-text-tertiary);
+}
+
+.headerActions {
+  display: flex;
+  gap: 8px;
+}
+
+/* ── 通用分节 ─────────────────────────────────────────────────────────────── */
+
+.section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  border-top: 1px solid var(--c-hairline);
+  padding-top: 16px;
+}
+
+.sectionHead {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.overlap {
+  font-size: var(--font-size-label);
+  color: var(--c-text-tertiary);
+  margin-bottom: 4px;
+}
+
+/* ── 全天日程行 ───────────────────────────────────────────────────────────── */
+
+.allDayRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+/* ── 考试列表 ─────────────────────────────────────────────────────────────── */
+
+.examList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.examItem {
+  width: 100%;
+  display: grid;
+  grid-template-columns: 190px 1fr auto;
+  gap: 12px;
+  align-items: baseline;
+  text-align: left;
+  padding: 8px;
+  border-radius: var(--radius-control);
+}
+
+.examItem:hover {
+  background: var(--c-card-sunken);
+}
+
+.examDate {
+  font-size: var(--font-size-label);
+  color: var(--c-text-secondary);
+}
+
+.examTitle {
+  font-weight: 500;
+}
+
+.examPrep {
+  font-size: var(--font-size-label);
+  color: var(--c-text-tertiary);
+  white-space: nowrap;
+}
+
+/* ── 待办列表 ─────────────────────────────────────────────────────────────── */
+
+.taskList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.taskItem {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: var(--radius-control);
+}
+
+.taskItem:hover {
+  background: var(--c-card-sunken);
+}
+
+.taskTitle {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.taskStar {
+  color: var(--c-type-exam);
+  font-size: 11px;
+}
+
+.taskTime {
+  font-size: var(--font-size-label);
+  color: var(--c-text-secondary);
+}
+
+.overdueTag {
+  font-size: 11px;
+  color: var(--c-danger);
+  border: 1px solid var(--c-danger);
+  border-radius: var(--radius-pill);
+  padding: 0 6px;
+}
+
+.someday {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+/* ── 早安卡片 ─────────────────────────────────────────────────────────────── */
+
+.morningCard {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  border: 1px solid var(--c-hairline);
+  border-radius: var(--radius-card);
+  background: var(--c-card);
+  padding: 16px;
+}
+
+.morningText {
+  font-size: 15px;
+  line-height: 1.7;
+}

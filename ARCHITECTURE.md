@@ -75,7 +75,8 @@
   - 会话有效期 **30 天**、**滑动续期**（剩余不足 10 天时延长）；登出即删除服务端 session 行；401 时清本地会话**并跳登录页**。
     - 关键在滑动续期而非期限本身：只要每月用过一次就永不登出，期限只在「整整一个月没碰过」时触发。
     - **已知缺口**：`sessions` 只存哈希，无法反查登录设备，故**做不了「查看登录设备」与「远程踢掉其他设备」**；本机登出有效。旧项目连本机登出都没有。
-- **类型真相源**（**已定**）：**Drizzle 表定义 → `drizzle-zod` 派生 Zod schema → `z.infer` 派生 TS 类型**，三层单向派生，**不手工维护多套**。API 契约用 **Hono RPC** 端到端推导（服务端 `zValidator` ＋ 导出 `AppType`，客户端 `hc<AppType>`），客户端**不再手写请求/响应类型**。请求 schema 由基础 schema 用 `.omit()` / `.partial()` 组合，不重抄字段列表。
+- **类型真相源**（**已定**）：**Drizzle 表定义**（数据库真相源）→ **契约在 `packages/shared/contracts` 手写一次**（API 形状本就不等于表形状：创建请求没有 `id`／`createdAt`，更新请求字段可选，响应里 `Date` 变为 ISO 字符串）→ `z.infer` 派生 TS 类型。API 契约用 **Hono RPC** 端到端推导（服务端 `zValidator` ＋ 导出 `AppRoutes`，客户端 `hc<AppRoutes>`），客户端**不再手写请求/响应类型**。
+  - ⚠️ **为什么不用 `drizzle-zod` 做运行期派生**（实测修订）：`drizzle-zod` 的 peer 依赖是 **`drizzle-orm`**，而 `packages/shared/**` 会被 web／mobile **打进客户端 bundle** —— 在 shared 里 import 它等于**把 ORM 运行时塞进浏览器与手机包**。所以 `drizzle-zod` **只在 `apps/server` 作测试用**：由它从表定义派生 schema，与契约逐字段比对（字段名、可空性、枚举取值），**表改了而契约忘了改即测试失败**。这样既保住「单一真相源」的目的（不许有两份会各自漂移的定义），又不把 ORM 拖进客户端。
   - ⚠️ **Hono RPC 的硬约束**：路由必须**链式声明**（`app.get(...).post(...)`），类型自具名变量推导。
 
 ### 后端
@@ -167,18 +168,35 @@
 
 **产出后需你确认**：表结构、API 形状、共享类型——**这三样一旦确认，即冻结为基线**。
 
-### P1 — 四条并行线（可并行，各自 worktree）
+### P1 — 四条并行线（可并行，**共用一个 worktree**）
 
-前置：P0 的契约已冻结。
+前置：P0 的契约已冻结。四个子代理**同时**开工，靠**路径所有权**隔离（见 `AGENTS.md` 二·五）。
 
-| 线 | 范围 | worktree／分支 |
+| 线 | 独占路径 |
+|---|---|
+| **A. 抓取重写 + 重复展开** | `packages/shared/src/fudan/**`、`packages/shared/src/recurrence/**` |
+| **B. 服务端核心** | `apps/server/**`：日程/待办/目标 CRUD、准备时段（父引用 + 存在性约束 + 索引）、重复日程两段式查询、`job_runs`／`ingest_failures` |
+| **C. Web + 桌面** | `apps/web/**`、`apps/desktop/**`：数据层（缓存适配器、乐观更新、冲突提示）、五个主视图 |
+| **D. Android** | `apps/mobile/**`：UI 单独一份、本地通知、Expo 推送接入 |
+
+**为什么共用一个 worktree 而不是四个**（2026-09-13 实测依据）：
+
+| 项 | 实测结果 | 是不是理由 |
 |---|---|---|
-| **A. 抓取重写** | `packages/shared/src/fudan/`：CAS 认证、`print-data`／考试／学期日期解析器、fixture 单测 | `feat/fudan-scrape` |
-| **B. 服务端核心** | `apps/server`：日程/待办/目标 CRUD、准备时段（父引用 + 存在性约束 + 索引）、重复日程两段式查询、`job_runs`／`ingest_failures` | `feat/server-core` |
-| **C. Web + 桌面** | `apps/web` 与 `apps/desktop`：数据层（缓存适配器、乐观更新、冲突提示）、日历与列表视图 | `feat/web-desktop` |
-| **D. Android** | `apps/mobile`：UI 单独一份、本地通知、Expo 推送接入 | `feat/mobile` |
+| 第二个 worktree 的 `pnpm install` | **4.4 秒**（pnpm store 命中硬链接，不用重新下载） | ❌ **不是**。安装时间几乎不是成本 |
+| 每个 worktree 的 `node_modules` | **约 0.39–0.47 GB**（硬链接按块写时复制，改到才占空间） | ⚠️ 次要。四份约 1.6 GB，可接受但确实浪费 |
+| **`packages/shared` 是上游** | B/C/D 都要消费它的类型与展开接口 | ✅ **主要理由** |
+| **契约文件的物理唯一性** | 四份副本 = 「单一事实源」在物理上被打破 | ✅ **主要理由** |
+| **跨线类型检查** | 同一 workspace 下，C/D 的 `tsc` 直接对着 B 的真实路由类型校验（Hono RPC 端到端推导）；四个 worktree 下看不到，只能各自猜 | ✅ **主要理由** |
+| **Windows 路径长度** | 建第二个 worktree 后，`git worktree remove`、`Remove-Item -Recurse`、`robocopy` **三种删法全部失败**（`Filename too long`，`node_modules/.pnpm/react-native@…` 下的深路径超 MAX_PATH）；只有 `rd /s /q "\\?\<绝对路径>"` 能删掉 | ✅ **实测踩到的具体摩擦**。四份会成倍放大 |
+| 每条线独立的 git 状态与提交 | — | ❌ **不是**。提交与核验统一由主对话做（`AGENTS.md` 二·五 约束 2、3），不需要这个隔离 |
 
-**并行期的硬约束**：A 与 B 共用 `packages/shared` 的类型——**B 不得修改 A 拥有的解析器文件**，接口以 P0 冻结的类型为准；C 与 D **不共享 UI 代码**，只共享数据层与类型。
+**要真正解决的是「上游 module 有几份」**：`packages/shared` 一旦有四份副本，A 改完接口就得同步四次，漏一次就让 B/C/D **静默对着旧桩编译** —— 这类「悄悄用错版本」的失败，正是本项目铁律要杜绝的。
+
+**代价（已知情）**：四条线共用一份 `pnpm-lock.yaml`，同时加依赖时可能互相覆盖。
+处理方式：由主对话在收尾时**统一核验锁文件**（`pnpm install --frozen-lockfile` 必须不报错，否则锁定版本重装），这是 `AGENTS.md` 二·五 约束 3「并发产物必须一次性核验」的落地。
+
+**并行的硬约束**：每条线只能写自己那一列路径；**上游 module（`packages/shared`）与契约由主对话持有并冻结**，任何一条线需要改它，必须停下来交主对话处理。
 
 ### P2 — 定时与推送（串行，依赖 P1-B 与 P1-D）
 

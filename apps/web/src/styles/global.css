@@ -1,0 +1,350 @@
+/*
+ * 全局样式与设计令牌 —— 依据 `docs/视图与交互设计.md` §三。
+ *
+ * ⚠️ 令牌只在 `:root` 与 `[data-theme='dark']` 两处定义，别处一律用 var() 引用。
+ * 组件样式分文件放在各组件旁边（`*.module.css`），不用 CSS-in-JS、不引 UI 组件库
+ * ——文档明确要避开「Material 默认样式」，组件库会把视觉方向按回去。
+ *
+ * 暗色模式**第一版就做**：手机是主设备，晚上看明天的安排是真实高频场景，
+ * 而且以后补的代价是双倍（每个颜色、每个形状规则都要重审）。
+ */
+
+/* ── 令牌：亮色（默认）───────────────────────────────────────────────────── */
+:root {
+  /* 纸面。不用纯白：纯白在手机上刺眼，而且没法用「更亮」表达层级，
+     只能靠阴影——移动端阴影又慢又脏。 */
+  --c-paper: #f7f8fa;
+  --c-card: #ffffff;
+  --c-card-sunken: #f1f2f5;
+
+  /* 发丝线。时间刻度靠它，不靠色块 */
+  --c-hairline: #e3e6ec;
+  --c-hairline-strong: #cdd2db;
+
+  /* 文字 */
+  --c-text: #1c1f24;
+  --c-text-secondary: #4a5058;
+  --c-text-tertiary: #7b828c;
+
+  /* 唯一的强调色。只用于「现在时刻线」「主按钮」「选中态」 */
+  --c-accent: #3a5ba8;
+  --c-accent-on: #ffffff;
+  --c-accent-wash: #e8edf8;
+
+  /* 四种日程类型 —— **只用颜色，不做形状区分**（用户已明确决定） */
+  --c-type-event: #4b5563; /* 普通：中性墨灰 */
+  --c-type-class: #17796a; /* 课程：青绿（出现频率最高，低存在感最合适） */
+  --c-type-exam: #b23c2b; /* 考试：赭红（红系天然读作「不可错过」） */
+  --c-type-preparation: #815da8; /* 准备：藕紫（紫系读作「辅助、前置」） */
+
+  /* 类型色的浅底。用于月视图日期格的类型点与选中态，**不是**日程卡底色 */
+  --c-type-event-wash: #eceef1;
+  --c-type-class-wash: #e3f2ef;
+  --c-type-exam-wash: #f9e9e6;
+  --c-type-preparation-wash: #f0eaf7;
+
+  /* 放假 / 调休：用**冷暖对撞**而不是红绿——色弱与暗色模式都能读，
+     且「休 / 班」在中文语境里最短且无歧义 */
+  --c-holiday-tint: #fdf6ec; /* 极浅暖底 */
+  --c-workday-tint: #eef2f7; /* 极浅冷底 */
+  --c-marker-text: #8a6d3b;
+
+  /* 语义色（失败可见性用；不是装饰） */
+  --c-danger: #b23c2b;
+  --c-danger-wash: #f9e9e6;
+  --c-warning: #8a6d3b;
+  --c-warning-wash: #fdf6ec;
+  --c-ok: #17796a;
+
+  /* 几何 */
+  --radius-card: 8px;
+  --radius-control: 6px;
+  --radius-pill: 999px;
+
+  /* 字体。**不引网络字体**。中文回退顺序覆盖 Windows / Android / macOS */
+  --font-ui:
+    system-ui, -apple-system, 'Segoe UI', 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei',
+    'Helvetica Neue', Arial, sans-serif;
+  --font-mono:
+    ui-monospace, 'Cascadia Mono', 'SF Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace;
+
+  /* 桌面正文字号 14（手机 15，见 §3.4）。手机端在窄屏媒体查询里上调 */
+  --font-size-body: 14px;
+  --font-size-label: 12px;
+  --font-size-title: 17px;
+  --font-size-display: 22px;
+
+  color-scheme: light;
+}
+
+/* ── 令牌：暗色 ──────────────────────────────────────────────────────────── */
+[data-theme='dark'] {
+  /* 不用纯黑：纯黑在 OLED 上滚动有拖影 */
+  --c-paper: #121417;
+  --c-card: #1a1d21;
+  --c-card-sunken: #16181c;
+
+  --c-hairline: #282c32;
+  --c-hairline-strong: #3a3f47;
+
+  --c-text: #e8eaed;
+  --c-text-secondary: #a8aeb8;
+  --c-text-tertiary: #7b828c;
+
+  /* 强调色保留色相、提亮度，保证在暗底上的对比度 */
+  --c-accent: #7d9de0;
+  --c-accent-on: #10131a;
+  --c-accent-wash: #1e2533;
+
+  /* 类型色：保留色相，降饱和、提亮度 */
+  --c-type-event: #9aa3b0;
+  --c-type-class: #4fbfa8;
+  --c-type-exam: #e07a68;
+  --c-type-preparation: #b394d9;
+
+  --c-type-event-wash: #22262b;
+  --c-type-class-wash: #17302c;
+  --c-type-exam-wash: #33211e;
+  --c-type-preparation-wash: #2a2333;
+
+  --c-holiday-tint: #241f18;
+  --c-workday-tint: #1a2029;
+  --c-marker-text: #c9a86a;
+
+  --c-danger: #e07a68;
+  --c-danger-wash: #33211e;
+  --c-warning: #c9a86a;
+  --c-warning-wash: #241f18;
+  --c-ok: #4fbfa8;
+
+  color-scheme: dark;
+}
+
+/* ── 复位与全局 ──────────────────────────────────────────────────────────── */
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--c-paper);
+  color: var(--c-text);
+  font-family: var(--font-ui);
+  font-size: var(--font-size-body);
+  /* 字重只用 400/500/600，不用 300 */
+  font-weight: 400;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* 所有数字用等宽数字：9:00 / 10:00 / 11:00 宽度一致才不会跳 */
+.num,
+time,
+input[type='time'],
+input[type='date'],
+input[type='number'] {
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: 'tnum' 1;
+}
+
+h1,
+h2,
+h3,
+h4,
+p,
+figure {
+  margin: 0;
+}
+
+h1 {
+  font-size: var(--font-size-display);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+h2 {
+  font-size: var(--font-size-title);
+  font-weight: 600;
+}
+h3 {
+  font-size: var(--font-size-body);
+  font-weight: 600;
+}
+
+button {
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+}
+
+button:disabled {
+  cursor: not-allowed;
+}
+
+input,
+textarea,
+select {
+  font: inherit;
+  color: inherit;
+}
+
+a {
+  color: var(--c-accent);
+}
+
+/* 焦点必须可见（键盘可达性）。用 outline 而不是 box-shadow：
+   暗色模式下阴影看不见 */
+:focus-visible {
+  outline: 2px solid var(--c-accent);
+  outline-offset: 2px;
+  border-radius: 2px;
+}
+
+/* 尊重系统的「减少动效」偏好 */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* ── 通用控件 ────────────────────────────────────────────────────────────── */
+
+/* 主按钮：强调色的三处用法之一 */
+.btn-primary {
+  background: var(--c-accent);
+  color: var(--c-accent-on);
+  border-radius: var(--radius-control);
+  padding: 8px 16px;
+  font-weight: 500;
+  transition: opacity 120ms ease;
+}
+.btn-primary:hover:not(:disabled) {
+  opacity: 0.9;
+}
+.btn-primary:disabled {
+  opacity: 0.45;
+}
+
+.btn-quiet {
+  color: var(--c-text-secondary);
+  border: 1px solid var(--c-hairline-strong);
+  border-radius: var(--radius-control);
+  padding: 8px 16px;
+  transition: background 120ms ease;
+}
+.btn-quiet:hover:not(:disabled) {
+  background: var(--c-card-sunken);
+}
+.btn-quiet:disabled {
+  opacity: 0.45;
+}
+
+.btn-plain {
+  color: var(--c-text-secondary);
+  padding: 4px 0;
+}
+.btn-plain:hover:not(:disabled) {
+  color: var(--c-text);
+}
+
+/* 输入框 */
+.field {
+  width: 100%;
+  background: var(--c-card);
+  color: var(--c-text);
+  border: 1px solid var(--c-hairline-strong);
+  border-radius: var(--radius-control);
+  padding: 8px 12px;
+}
+.field::placeholder {
+  color: var(--c-text-tertiary);
+}
+
+/* 小标签 / 徽标 */
+.tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: var(--font-size-label);
+  color: var(--c-text-secondary);
+  border: 1px solid var(--c-hairline);
+  border-radius: var(--radius-pill);
+  padding: 0 8px;
+  line-height: 18px;
+  white-space: nowrap;
+}
+
+.tag-source {
+  color: var(--c-text-tertiary);
+  border-color: var(--c-hairline);
+}
+
+/* 数量角标 */
+.badge-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: var(--radius-pill);
+  background: var(--c-accent);
+  color: var(--c-accent-on);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 卡片 */
+.card {
+  background: var(--c-card);
+  border: 1px solid var(--c-hairline);
+  border-radius: var(--radius-card);
+}
+
+/* 分节标题 */
+.section-title {
+  font-size: var(--font-size-label);
+  font-weight: 600;
+  color: var(--c-text-tertiary);
+  letter-spacing: 0.04em;
+  text-transform: none;
+}
+
+.muted {
+  color: var(--c-text-tertiary);
+}
+.secondary {
+  color: var(--c-text-secondary);
+}
+
+/* 危险的说明性文本（失败条目等）—— 用颜色而非装饰 */
+.danger-text {
+  color: var(--c-danger);
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}

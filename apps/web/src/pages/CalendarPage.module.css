@@ -1,0 +1,166 @@
+.page {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.monthNav {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.monthLabel {
+  font-size: var(--font-size-title);
+  font-weight: 600;
+  min-width: 120px;
+  text-align: center;
+}
+
+/* 月视图 + 日时间轴**并排**（A4：13 寸屏上放得下） */
+.layout {
+  display: grid;
+  grid-template-columns: minmax(320px, 1fr) minmax(380px, 1.2fr);
+  gap: 24px;
+  align-items: start;
+}
+
+@media (max-width: 1100px) {
+  .layout {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* ── 月视图 ───────────────────────────────────────────────────────────────── */
+
+.monthPanel {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.weekdayRow {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 2px;
+}
+
+.weekday {
+  text-align: center;
+  font-size: var(--font-size-label);
+  color: var(--c-text-tertiary);
+  padding-bottom: 4px;
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 2px;
+}
+
+.cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-height: 56px;
+  padding: 4px 6px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-control);
+  background: var(--c-card);
+  text-align: left;
+  transition: border-color 120ms ease;
+}
+
+.cell:hover {
+  border-color: var(--c-hairline-strong);
+}
+
+/* 本月之外的日期：淡化但**不隐藏**（否则跨月那一周会显得空） */
+.cellOutside {
+  background: transparent;
+  opacity: 0.45;
+}
+
+.cellToday {
+  border-color: var(--c-hairline-strong);
+}
+
+/* 选中态用强调色（强调色的三处合法用法之一） */
+.cellSelected {
+  border-color: var(--c-accent);
+  background: var(--c-accent-wash);
+}
+
+/* 放假 / 调休：**整格底色**，不是角落里放个红字（§3.5） */
+.cellHoliday {
+  background: var(--c-holiday-tint);
+}
+
+.cellWorkday {
+  background: var(--c-workday-tint);
+}
+
+.cellTop {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.dayNumber {
+  font-size: var(--font-size-label);
+  font-weight: 500;
+}
+
+.cellStar {
+  color: var(--c-type-exam);
+  font-size: 10px;
+  line-height: 1;
+}
+
+.markerWord {
+  margin-left: auto;
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--c-marker-text);
+}
+
+/* 只用颜色标示当天有哪些日程类型，**不显示名称**（A3 用户决定） */
+.dots {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  margin-top: auto;
+}
+
+.dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+}
+
+/* ── 日面板 ───────────────────────────────────────────────────────────────── */
+
+.dayPanel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.dayTitle {
+  font-size: var(--font-size-title);
+  font-weight: 600;
+}
+
+.allDayRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}

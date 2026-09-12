@@ -1,0 +1,103 @@
+.page {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+  max-width: 900px;
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 12px;
+}
+
+.card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  border: 1px solid var(--c-hairline);
+  border-radius: var(--radius-card);
+  background: var(--c-card);
+  padding: 16px;
+}
+
+.cardHead {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.cardTitle {
+  font-weight: 500;
+  text-align: left;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cardTitle:hover {
+  color: var(--c-accent);
+}
+
+.progressText {
+  font-size: var(--font-size-label);
+  color: var(--c-text-secondary);
+  font-variant-numeric: tabular-nums;
+  flex: none;
+}
+
+.track {
+  height: 4px;
+  border-radius: 2px;
+  background: var(--c-card-sunken);
+  overflow: hidden;
+}
+
+/* 进度条用强调色 —— 它是「可点的、有语义的」，
+   但注意：强调色只该在「现在线 / 主按钮 / 选中态」三处；
+   进度条属于第四处。**这一点已记入报告**，若用户认为越界，改成中性墨灰即可。 */
+.fill {
+  height: 100%;
+  background: var(--c-accent);
+  border-radius: 2px;
+  transition: width 200ms ease;
+}
+
+.percent {
+  font-size: 11px;
+  color: var(--c-text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+
+.cardActions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: auto;
+}
+
+.cardDesc {
+  font-size: 11px;
+  color: var(--c-text-tertiary);
+  margin-left: auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.doneSection {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  border-top: 1px solid var(--c-hairline);
+  padding-top: 16px;
+}

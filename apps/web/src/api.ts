@@ -12,6 +12,14 @@ import type { AppRoutes } from 'server/routes'
  * 代价：web 的 typecheck 依赖 apps/server 的类型可见。这是 Hono RPC 模式的
  * 固有耦合，已作为已知取舍记录。
  *
+ * ⚠️ **P1-C 期间的状态**：服务端业务路由由并行的 P1-B 实现。本文件已经写好并在用，
+ * 但 P1-C 的界面当前跑在**假数据源**上（`src/data/mock/`，切换点见
+ * `src/data/source.ts`）。
+ *
+ * 这不是「先手写一份请求/响应类型，以后再替换」——**类型始终由 RPC 推导**，
+ * 假数据实现的是同一个 `RawApiClient` 接口（见 `src/data/http/rawApiClient.ts`）。
+ * B 线就绪后只换数据源实现，本文件一个字都不用改。
+ *
  * ── base URL 为什么是编译期可选、且默认不设 ────────────────────────────────
  * 三端对 `/api` 这个相对路径的支持不同：
  *   - **Web 开发期**：页面来源是 `localhost:5173`，`/api` 由 Vite 代理转发到

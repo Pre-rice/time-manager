@@ -1,0 +1,147 @@
+/* AI 提取确认界面。窄一点、密一点：这是一次性的确认流程，
+   不该让用户在一屏里滚动找东西 */
+
+.notice {
+  font-size: var(--font-size-label);
+  color: var(--c-text-secondary);
+  background: var(--c-warning-wash);
+  border-left: 3px solid var(--c-warning);
+  padding: 8px 12px;
+  border-radius: 0 var(--radius-control) var(--radius-control) 0;
+}
+
+.hint {
+  font-size: var(--font-size-label);
+  color: var(--c-text-secondary);
+}
+
+.list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.item {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  border: 1px solid var(--c-hairline);
+  border-radius: var(--radius-card);
+  padding: 12px;
+  background: var(--c-card);
+}
+
+.itemHead {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.kindSwitch {
+  display: flex;
+  gap: 2px;
+  flex: none;
+}
+
+.kind,
+.kindActive {
+  padding: 4px 10px;
+  border: 1px solid var(--c-hairline-strong);
+  font-size: var(--font-size-label);
+  border-radius: var(--radius-control);
+  color: var(--c-text-secondary);
+}
+
+.kindActive {
+  border-color: var(--c-accent);
+  background: var(--c-accent-wash);
+  color: var(--c-accent);
+  font-weight: 500;
+}
+
+.itemFields {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.smallField {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1;
+  min-width: 110px;
+}
+
+.smallField > span {
+  font-size: 11px;
+  color: var(--c-text-tertiary);
+}
+
+/* ⚠️ 「AI 没识别出时间」的高亮。**必须与填好的输入框在视觉上不同**，
+   否则用户会顺手跳过它 —— 那正是「替 AI 猜一个值」的危害 */
+.missingInput {
+  width: 100%;
+  background: var(--c-warning-wash);
+  color: var(--c-text);
+  border: 1px dashed var(--c-warning);
+  border-radius: var(--radius-control);
+  padding: 8px 12px;
+}
+
+.missingHint {
+  font-size: 11px;
+  color: var(--c-warning);
+}
+
+.actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  border-top: 1px solid var(--c-hairline);
+  padding-top: 12px;
+}
+
+/* ── 失败态 ───────────────────────────────────────────────────────────────── */
+
+.failure {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  border: 1px solid var(--c-danger);
+  border-radius: var(--radius-card);
+  background: var(--c-danger-wash);
+  padding: 16px;
+}
+
+.failure strong {
+  color: var(--c-danger);
+}
+
+.failureMessage {
+  color: var(--c-text-secondary);
+}
+
+.failureActions {
+  display: flex;
+  gap: 8px;
+}
+
+/* 原始内容：等宽、保留换行、可滚动。**不概括、不改写** */
+.raw {
+  margin: 4px 0 0;
+  padding: 8px;
+  max-height: 200px;
+  overflow: auto;
+  background: var(--c-card);
+  border: 1px solid var(--c-hairline);
+  border-radius: var(--radius-control);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  white-space: pre-wrap;
+  word-break: break-all;
+}

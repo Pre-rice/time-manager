@@ -151,10 +151,28 @@ export const eventRowSchema = z.object({
   /**
    * RFC 5545 重复规则；`null` = 不重复。准备时段必为 `null`。
    *
-   * ⚠️ **只存规则部分，不存 `DTSTART`。** `DTSTART` 与 `startAt` + `tzid`
-   * 是同一件事的两种表示，存两份必然漂移。展开时由
-   * `@tm/shared/recurrence` 现场拼出 `DTSTART`（见该模块顶部说明）。
-   * 例：`FREQ=WEEKLY;BYDAY=MO;COUNT=16` 或再加 `EXDATE:…` / `RDATE:…`。
+   * ⚠️ **格式：带小节名的整行文本，与 `.ics` 文件里的写法完全一致。**
+   *
+   * ```
+   * RRULE:FREQ=WEEKLY;BYDAY=MO;COUNT=16
+   * ```
+   *
+   * 周次不连续时可加 `RDATE` / `EXDATE` 行（**每行一个，不折行**）：
+   *
+   * ```
+   * RRULE:FREQ=WEEKLY;BYDAY=MO;COUNT=16
+   * EXDATE:20260427T080000+0800
+   * ```
+   *
+   * （`080000` 是「第 1 节 08:00」，随课程节次而变；这里是示例不是定值。）
+   * 三点必须照做，否则展开会**抛错**（不是静默降级）：
+   *
+   * 1. **必须带 `RRULE:` 前缀**。只写 `FREQ=…` 会被判为「不是『名字:取值』形式」。
+   * 2. **时间一律带固定偏移**（`+0800`），**不用** `TZID=Asia/Shanghai` ——
+   *    中国没有夏令时，两者等价，而固定偏移不依赖 `Intl`，绕开 Hermes 的风险。
+   * 3. **不写 `DTSTART`**。`DTSTART` 与 `startAt` + `tzid` 是同一件事的两种表示，
+   *    存两份必然漂移；展开时由 `@tm/shared/recurrence` 从 `startAt` 现场拼出来。
+   *    也不要用 `VALUE=DATE` —— 那会让库替你编一个当天 00:00 的时刻（造值）。
    */
   rrule: z.string().nullable(),
   source: recordSourceSchema,
@@ -192,9 +210,12 @@ export const createEventRequestSchema = z.object({
   /** 缺省由服务端填业务时区 */
   tzid: z.string().min(1).optional(),
   /**
-   * 重复规则，**只写规则部分，不写 `DTSTART`**（理由见 `eventRowSchema.rrule`）。
+   * 重复规则，**整行文本、带 `RRULE:` 前缀，且不写 `DTSTART`**
+   * （格式与理由见 `eventRowSchema.rrule` 的注释）。
+   *
+   * 例：`RRULE:FREQ=WEEKLY;BYDAY=MO;COUNT=16`
+   *
    * `type='preparation'` 时不允许有值（数据库约束 + 服务端校验）。
-   * 例：`FREQ=WEEKLY;BYDAY=MO;COUNT=16`
    */
   rrule: z.string().max(4_000).nullish(),
   /**
@@ -241,10 +262,35 @@ export const updateEventRequestSchema = z.object({
 })
 export type UpdateEventRequest = z.infer<typeof updateEventRequestSchema>
 
-/** 删除日程的查询参数（软删除，同样要防并发覆盖） */
-export const deleteEventQuerySchema = z.object({
+/**
+ * **删除请求体** —— 日程 / 待办 / 目标三者共用同一份，放在这个位置以便就近看到。
+ *
+ * ## 为什么版本基线放在**请求体**而不是查询串（2026-09-13 实测修订）
+ *
+ * 初版契约把它放在查询参数里（`DELETE /events/:id?clientUpdatedAt=…`）。实测确认
+ * **Hono 4.13.7 推导不出 DELETE 的响应类型**：
+ * `InferResponseType<typeof api.api.v1.events[':id']['$delete'], 200>` 得到 `{}`，
+ * 也就是**客户端拿不到删除响应的类型** —— 而「客户端不手写请求/响应类型」
+ * 正是选 Hono RPC 的全部理由。
+ *
+ * 改成**请求体**后：Hono 能正常推导 DELETE 的 200，且与 `PATCH` / `POST`
+ * 的 `clientUpdatedAt` 用法形状一致，客户端只记一套写法。
+ * （`fetch`、Hono、`@hono/zod-validator` 都支持 DELETE 带 body；
+ * RFC 9110 并未禁止，只是要求语义明确。）
+ *
+ * ## 语义（服务端据此判断）
+ *
+ * | 情形 | 结果 |
+ * |---|---|
+ * | 版本一致 | 软删除（写 `deleted_at`），200 |
+ * | **库里版本更新** | **409 `conflict`**，`details` 给出两版，**不静默覆盖** |
+ * | 记录不存在 / 不属于你 / **已被删过** | 一律 **404**（不泄露「这条存在过」） |
+ */
+export const deleteRequestSchema = z.object({
+  /** 客户端持有版本的基线（`updatedAt`） */
   clientUpdatedAt: isoDateTime,
 })
+export type DeleteRequest = z.infer<typeof deleteRequestSchema>
 
 /**
  * 重复规则的**展开结果**。
@@ -385,9 +431,7 @@ export type ListTasksResponse = z.infer<typeof listTasksResponseSchema>
 export const taskResponseSchema = z.object({ task: taskRowSchema })
 export type TaskResponse = z.infer<typeof taskResponseSchema>
 
-export const deleteTaskQuerySchema = z.object({
-  clientUpdatedAt: isoDateTime,
-})
+// 删除待办的请求体用 `deleteRequestSchema`（在 events 一节，供三处共用）
 
 // ─────────────────────────────────────────────────────────────────────────────
 // 长期目标 goals
@@ -435,9 +479,7 @@ export type ListGoalsResponse = z.infer<typeof listGoalsResponseSchema>
 export const goalResponseSchema = z.object({ goal: goalRowSchema })
 export type GoalResponse = z.infer<typeof goalResponseSchema>
 
-export const deleteGoalQuerySchema = z.object({
-  clientUpdatedAt: isoDateTime,
-})
+// 删除目标的请求体用 `deleteRequestSchema`（在 events 一节，供三处共用）
 
 // ─────────────────────────────────────────────────────────────────────────────
 // 日历标识 calendar-markers
@@ -597,6 +639,22 @@ export type LoginResponse = z.infer<typeof loginResponseSchema>
 /** 登出：真删 session 行（不是只清 cookie） */
 export const logoutResponseSchema = z.object({ ok: z.literal(true) })
 export type LogoutResponse = z.infer<typeof logoutResponseSchema>
+
+/**
+ * **注册响应**与**当前用户响应** —— 与登录响应同形（`user` + `expiresAt`／仅 `user`）。
+ *
+ * 用「别名」而不是各写一遍：注册成功后客户端本来就处于已登录状态，返回的东西
+ * 与登录**完全一样**；`me` 返回的是同一份 `user`。写两遍必然有一天漂移。
+ *
+ * 之所以需要它们作为**具名导出**：客户端要写
+ * `InferResponseType<…, 200>` 与契约双向可赋值的断言（见 `apps/web` 与
+ * `apps/mobile` 的 `contract-connectivity.test.ts`），没有名字就无法引用。
+ */
+export const registerResponseSchema = loginResponseSchema
+export type RegisterResponse = LoginResponse
+
+export const meResponseSchema = z.object({ user: currentUserSchema })
+export type MeResponse = z.infer<typeof meResponseSchema>
 
 // ─────────────────────────────────────────────────────────────────────────────
 // 健康检查

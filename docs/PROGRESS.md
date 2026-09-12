@@ -92,24 +92,63 @@
 
 ### 下一步：按 `docs/P1-执行计划.md` 开工
 
-- [ ] **等你确认 P1 执行计划** → 然后 compact → 开工四条线
-- 四条线：A 抓取重写 ／ B 服务端核心 ／ C Web+桌面 ／ D Android
-- 计划里写明：文件所有权清单（路径不得交叉）、开工批次、验收标准、以及**只有三处需要你参与**的时机
+- [x] **P1 执行计划已确认**（2026-09-13）→ 已开工
+- [x] **共用工作区已建**：`<项目父目录>\time-manager\.worktrees\p1`（分支 `p1`，四个子代理同目录并行、靠路径所有权隔离）
+- [ ] 四条线交付与核验（**进行中**）
 
-### 四条并行线（前置完成后开工，各自 git worktree）
+### P1 开工进展（2026-09-13）
 
-| 线 | 范围 | 分支 |
-|---|---|---|
-| **A. 抓取重写** | `packages/shared/src/fudan/`：CAS 认证、三个解析器、fixture 单测 | `feat/fudan-scrape` |
-| **B. 服务端核心** | `apps/server`：CRUD、准备时段、两段式查询、`job_runs`/`ingest_failures` | `feat/server-core` |
-| **C. Web + 桌面** | `apps/web` / `apps/desktop`：数据层、日历与列表视图 | `feat/web-desktop` |
-| **D. Android** | `apps/mobile`：UI 单独一份、本地通知、Expo 推送接入 | `feat/mobile` |
+**契约增量已冻结并提交**（`99bc4be`、`4cf8144`，在 `p1` 分支）：
+
+| 内容 | 位置 |
+|---|---|
+| 日程/待办/目标/日历标识/同步状态的请求与响应形状、统一错误码表、`CONTRACT_SCHEMA_VERSION` | `packages/shared/src/contracts/index.ts` |
+| 发生标识生成器 `occurrenceId()`（服务端与客户端**共用同一份实现**） | 同上 |
+| 重复展开接口 `expandOccurrences` / `fixedOffsetSegmentFor`（实现归 P1-A） | `packages/shared/src/recurrence/index.ts` |
+| 时区固定偏移段 `offsetSegment()` / `isFixedOffsetZone()`（**已实测**：上海恒 true、纽约全年 false、回推自洽） | `packages/shared/src/time/index.ts` |
+| 4 份**占位** fixture（真实样本仍需你提供） | `packages/shared/src/fudan/__fixtures__/` |
+
+### 本轮实测修订（重要，两条）
+
+**① `rrule-temporal` 的用法与选型文档记的相反** —— 见 `docs/重复规则库选型.md` §5.1。
+
+| 写法 | 结果 |
+|---|---|
+| `DTSTART:…+0800`，**不传 `tzid`** | ❌ **整体晚 8 小时**（偏移被忽略，被当成 UTC） |
+| `DTSTART;TZID=Asia/Shanghai:…` | ✅ 正确，但用了命名时区 |
+| `DTSTART:…+0800` + **`tzid: '+08:00'`** | ✅ **正确，且完全不调用 `Intl`**（打桩计数 = 0） |
+
+**处置**：D2 的**结论方向不变**（用固定偏移绕开 `Intl`），**做法改为「`rrule` 只存规则部分、展开时显式传 `tzid: '+08:00'`」**。要盯的 API 从「`Intl` 解析命名时区」变成「固定偏移段解析」——纯算术，**最坏的风险点已经消掉**。
+
+**② 「类型真相源」不能按原设计用 `drizzle-zod` 派生** —— `drizzle-zod` 的 peer 依赖是 `drizzle-orm`，而 `packages/shared` 会被 web/mobile 打进客户端 bundle，**等于把 ORM 运行时塞进浏览器与手机包**。改为契约手写一次，一致性由服务端侧的 schema 对齐测试（`drizzle-zod` 只在 `apps/server` 做测试用）保证。见 `contracts/index.ts` 顶部说明。
+
+### P1 的裁决记录
+
+| 项 | 结论 |
+|---|---|
+| **重复删除**（该条已被软删除） | **404**，与「不属于你」同一个响应，**不为「已删除」单独加错误码**。客户端把 404 当作「它已经没了」，界面照常移除（2026-09-13） |
+
+### 四条并行线
+
+**实际开工形态（2026-09-13 修订）**：四条线**不各建分支**，而是共用**一个** worktree `.worktrees/p1`（分支 `p1`），靠**路径所有权**隔离。
+
+> 为什么改：pnpm workspace 的依赖是软链，四个 worktree 各装一份会互相干扰且浪费；
+> 而四条线的文件本就不重叠。这与 `docs/P1-执行计划.md` §二③ 的判断一致，只是把
+> 「四条线在同一个目录里并发」落到了「同一个分支」上 —— 一条线一个分支在路径不交叉时
+> 没有额外收益，反而多出四次合并。
+
+| 线 | 独占路径 |
+|---|---|
+| **A. 抓取重写 + 重复展开** | `packages/shared/src/fudan/**`、`src/recurrence/**` |
+| **B. 服务端核心** | `apps/server/**` |
+| **C. Web + 桌面** | `apps/web/**`、`apps/desktop/**` |
+| **D. Android** | `apps/mobile/**` |
+| **契约（我）** | `packages/shared/src/contracts/**`、`src/time/**`、`src/index.ts`、`packages/shared/package.json` |
 
 **开工前的三项准备**（`AGENTS.md` 二·五要求，缺一不许开工）：
-① 契约已定死（✅ 基线已冻结）；② 文件所有权清单（路径不得交叉）；③ 验收标准。
+① 契约已定死（✅ 基线已冻结并追加 P1 增量契约）；② 文件所有权清单（✅ 路径不交叉，见上表）；③ 验收标准（✅ 见 `docs/P1-执行计划.md` §一）。
 
-**并行期的硬约束**：A 与 B 共用 `packages/shared` 的类型 —— **B 不得修改 A 拥有的解析器文件**；
-C 与 D **不共享 UI 代码**，只共享数据层与类型。
+**并行期的硬约束**：A 与 B 共用 `packages/shared` 的类型 —— **B 不得修改 A 拥有的解析器与展开模块**；C 与 D **不共享 UI 代码**，只共享数据层与类型。
 
 ---
 
@@ -201,18 +240,43 @@ C 与 D **不共享 UI 代码**，只共享数据层与类型。
 
 | 需定的 | 何时 |
 |---|---|
-| `rrule-temporal` 三端可用性 | **P1 前置①**（进行中） |
-| 视图设计细化 | **P1 前置②**（进行中） |
-| 复旦抓取解析器的字段映射 | **P1-A 时**取真实响应样本 |
+| **eLearning 作业/待办抓取**（见下） | **P3 前** |
 | 「推送通道」细化（载荷、权限、失败处理） | **P2 前** |
 | 飞书「待确认区」与消息归属 | **P3 前** |
 | 多用户相关项（邀请码、注册页、限流、密码重置） | **P4 前** |
 | Web / API 的具体子域名 | **部署前** |
 | 测试挂在哪条 CI、Web SPA 在 Vercel 的路由 | **首次部署时**（见 `docs/P0-契约与骨架设计.md` §9.3） |
 
+### ⛔ eLearning 作业抓取 —— **明确未实现**（2026-09-13 你要求记下）
+
+**位置**：`ARCHITECTURE.md:41` 已把它写进功能清单（「elearning 中的任务添加为待办（可检测完成情况）」），
+**但代码里完全没有。** 这是**已规划、未实现**，不是已实现。
+
+**要做的事**：从复旦 eLearning 抓「作业 / 待办」，落到 `tasks` 表。
+
+**当前状态：完全没做。** 具体到：
+
+| 项 | 现状 |
+|---|---|
+| 数据源接口（URL、路径、返回格式） | **未知** —— 从未取过样本 |
+| 解析器 | **不存在** |
+| 认证 | 与教务 CAS 是否同一套会话，**未确认** |
+| `tasks` 表的 `source` 枚举 | 目前是 `manual` / `fudan` / `feishu`。eLearning 抓来的也归 `fudan`，**不加新取值**（除非你要求区分） |
+| `ingest_failures.source` 枚举 | 预留了 `fudan_elearning` 取值，契约与数据库 CHECK 都已就位 —— **但那条取值的代码路径是空的** |
+
+**旧项目也没做过** —— 这一点已在 `docs/架构复核.md` 与 `docs/数据一致性与任务可靠性设计.md` §2.2 记录：
+旧项目里 `_upsert_task` 是**死代码**（全库零调用），`elearning` 标注为「未接入过，待专门设计」。
+所以**没有任何可继承的经验**，`docs/P1-执行计划.md` 已把它划在 P1 范围外。
+
+**P3 前需要你提供**：登录后的 eLearning 作业列表页（或它调用的那个接口）的**真实响应样本**。
+取法与教务样本相同（DevTools → Network → 复制响应体），届时一并取。
+
 ---
 
 ## 仍未验证的风险（记录备查）
 
-- [ ] 完整 CAS 认证流程、登录风控（异地登录 / 验证码）—— 需真实凭据，留待 **P1-A** 实测
-- [ ] `rrule-temporal` 在 React Native 上能否直接运行 —— 调研时未查证，**P1 前置①**
+- [ ] **完整 CAS 认证流程、登录风控（异地登录 / 验证码）** —— 代码已实现（`packages/shared/src/fudan/auth.ts`，6 步流程），但**只跑过假 fetch 测试，从未连过真实服务器**。URL 与参数取自旧项目 `fudan_service.py`，真实联调时需逐个核对。**需要你的真实凭据**
+- [ ] **教务解析器的字段名与 HTML 列名** —— 三个解析器已实现且单测全绿，但跑的是**占位 fixture**（不是真实响应样本）。验证的是**行为契约**（失败必抛错、周次不丢、归并正确），不是「字段名一定对」
+- [ ] **`rrule-temporal` 在 Hermes 上的运行时行为** —— 打包链路已实测通过；Node 与浏览器已实测通过；**真机运行时未验**（本机无 Hermes VM / 手机）。自检入口已做好（移动端设置页「跑一遍自检」），约 15 分钟可出结论
+- [ ] **Android 精确闹钟能否准时** —— `expo-notifications` 在 Android 12+ 且缺 `SCHEDULE_EXACT_ALARM` 时会**静默降级**为非精确闹钟（已读库源码确认）。权限已在 `app.json` 声明，但需 development build + 真机才能确认
+- [ ] **eLearning 作业抓取** —— 见上「各阶段的未定项」

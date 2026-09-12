@@ -15,8 +15,10 @@
   "dependencies": {
     "@tm/shared": "workspace:*",
     "hono": "^4.13.7",
+    "idb-keyval": "^6.3.0",
     "react": "^19.3.0",
-    "react-dom": "^19.3.0"
+    "react-dom": "^19.3.0",
+    "zod": "4.6.2"
   },
   "devDependencies": {
     "@types/react": "^19.3.0",
