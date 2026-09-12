@@ -47,9 +47,17 @@ export const requireAuth = createMiddleware<{ Variables: AppVariables }>(async (
 
   const now = new Date()
 
-  // 滑动续期：剩余不足 30 天时延长到 90 天，避免「每 90 天被踢一次」的无意义打扰
-  const RENEW_THRESHOLD_MS = 30 * 24 * 60 * 60 * 1000
-  const SESSION_TTL_MS = 90 * 24 * 60 * 60 * 1000
+  // 会话策略（已定案）：**30 天有效期 + 滑动续期**
+  //
+  // 关键在于**滑动续期**而不是期限本身：只要在剩余不足 10 天前用过一次，
+  // 就自动延长到 30 天。所以日常使用中「永不登出」，期限只在
+  // 「整整一个月没碰过这个应用」时才触发。
+  //
+  // 为什么是 30 天而不是更长：既然滑动续期已经让日常永不登出，
+  // 期限长短对体验几乎无影响，那就设短一点换取更小的泄露窗口
+  // （手机丢失/旧设备遗忘登录时，最多被用 30 天）。
+  const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000
+  const RENEW_THRESHOLD_MS = 10 * 24 * 60 * 60 * 1000
   const shouldRenew = session.expiresAt.getTime() - now.getTime() < RENEW_THRESHOLD_MS
 
   await db

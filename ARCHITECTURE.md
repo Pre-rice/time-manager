@@ -72,7 +72,9 @@
 - **鉴权与携带方式**（**已定**）：**有状态 session 表**（存 token 哈希、可即时撤销），**不用无状态 JWT** —— 因为要有登出与撤销（旧项目连登出入口都没有）。
   - **Web 端用 `httpOnly + Secure + SameSite=Lax` Cookie**；Windows / Android 用 `Authorization: Bearer`，token 存各自的安全存储（Tauri stronghold / expo-secure-store）。
   - 前提：**Web 与 API 同站子域**（同注册域不同子域），故**不需要 CSRF token**。开发期 `localhost:5173` 与 `localhost:3000` 本身即同站，行为与生产一致。
-  - 会话有效期 90 天、**滑动续期**；登出即删除服务端 session 行；401 时清本地会话**并跳登录页**。
+  - 会话有效期 **30 天**、**滑动续期**（剩余不足 10 天时延长）；登出即删除服务端 session 行；401 时清本地会话**并跳登录页**。
+    - 关键在滑动续期而非期限本身：只要每月用过一次就永不登出，期限只在「整整一个月没碰过」时触发。
+    - **已知缺口**：`sessions` 只存哈希，无法反查登录设备，故**做不了「查看登录设备」与「远程踢掉其他设备」**；本机登出有效。旧项目连本机登出都没有。
 - **类型真相源**（**已定**）：**Drizzle 表定义 → `drizzle-zod` 派生 Zod schema → `z.infer` 派生 TS 类型**，三层单向派生，**不手工维护多套**。API 契约用 **Hono RPC** 端到端推导（服务端 `zValidator` ＋ 导出 `AppType`，客户端 `hc<AppType>`），客户端**不再手写请求/响应类型**。请求 schema 由基础 schema 用 `.omit()` / `.partial()` 组合，不重抄字段列表。
   - ⚠️ **Hono RPC 的硬约束**：路由必须**链式声明**（`app.get(...).post(...)`），类型自具名变量推导。
 
