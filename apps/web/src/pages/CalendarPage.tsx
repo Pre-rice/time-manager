@@ -56,6 +56,16 @@ export function CalendarPage() {
   const today = clock.businessDate(now)
   const [anchorDate, setAnchorDate] = useState(today)
   const [selectedDate, setSelectedDate] = useState(today)
+  /**
+   * 翻月方向 —— 只用于**动效**。
+   *
+   * 为什么需要它：内容滑入的方向必须与「翻页方向」一致，否则往未来翻的时候
+   * 内容却从左边进来，观感上是错的。`+1` = 往未来（内容从右侧滑入）、
+   * `-1` = 往过去。
+   *
+   * 它不参与任何业务计算 —— 网格范围只由 `anchorDate` 决定。
+   */
+  const [monthDirection, setMonthDirection] = useState<1 | -1>(1)
   const [selected, setSelected] = useState<EventOccurrence | null>(null)
   const [preparingFor, setPreparingFor] = useState<EventOccurrence | null>(null)
   const [editing, setEditing] = useState<EventOccurrence | null>(null)
@@ -126,6 +136,7 @@ export function CalendarPage() {
    * 因为 `monthGridRange` 只取锚点的年月。
    */
   const goMonth = useCallback((delta: number) => {
+    setMonthDirection(delta > 0 ? 1 : -1)
     setAnchorDate((d) => addMonths(d, delta))
   }, [])
 
@@ -170,6 +181,7 @@ export function CalendarPage() {
             type="button"
             className="btn-plain"
             onClick={() => {
+              setMonthDirection(1)
               setAnchorDate(today)
               setSelectedDate(today)
             }}
@@ -200,7 +212,18 @@ export function CalendarPage() {
                 ))}
               </div>
 
-              <div className={styles.grid}>
+              {/*
+                ⚠️ `key` 是**动效的关键**：翻月时 anchorDate 变了，但 React 会
+                复用同一个 DOM 节点，CSS 动画因此不会重放（`animation-name`
+                没变）。用「月份」当 key 强制重新挂载，动画才会每次从头播。
+                这是「翻月毫无过渡、硬切一下」那个问题的正解 ——
+                不是为了重置状态（网格本来就是纯展示，没有内部状态）。
+              */}
+              <div
+                key={monthKey(anchorDate)}
+                className={styles.grid}
+                data-month-direction={monthDirection}
+              >
                 {eachGridDay(visibleRange).map((isoDate) => {
                   const inMonth = monthKey(isoDate) === monthKey(anchorDate)
                   const dayEvents = byDay.get(isoDate) ?? []

@@ -82,10 +82,63 @@
   padding-bottom: 4px;
 }
 
+/*
+ * ⚠️ 这里原来只有 `display: grid` —— 翻月是**硬切**，没有任何过渡。
+ * 用户的原话：「这个滚轮一点动画都没有，很难看」。补上。
+ *
+ * ## 为什么用 animation 而不是 transition
+ *
+ * `transition` 需要「前一个状态」与「后一个状态」同时存在才能插值，
+ * 而这里 DOM 是**整块替换**的（月份变了，42 个格子全换）。所以用
+ * `animation` + React 的 `key`（见 `CalendarPage` 里那段说明）来**重放**入场动画。
+ *
+ * ## 方向
+ *
+ * 往未来翻（看下个月）时内容**从右侧滑入**，往过去翻时**从左侧**。
+ * 与「翻页方向」一致；反过来的话观感是错的。
+ *
+ * ## 分寸（这一条是刻意的，不是随手填的数）
+ *
+ * - 位移只有 **10px**：这是「安静的应用」，不该有大幅位移的表演
+ * - **200ms**：够看出是「翻过去了」，又不至于等它
+ * - 缓动 `cubic-bezier(0.22, 0.61, 0.36, 1)`：起步快、末尾极缓，
+ *   像纸片落定，而不是机械的 `ease` 或过冲的 `back`
+ * - 透明度从 0.35 起（不是 0）：整块从全透明淡入会显得「闪」，
+ *   留一点底更像翻纸而不是重新加载
+ *
+ * 系统的「减少动效」偏好由 `global.css` 里的全局规则兜住（动画时长压到 0.01ms）。
+ */
 .grid {
   display: grid;
   grid-template-columns: repeat(7, 1fr);
   gap: 2px;
+  animation: month-in 200ms cubic-bezier(0.22, 0.61, 0.36, 1) both;
+}
+
+.grid[data-month-direction='-1'] {
+  animation-name: month-in-back;
+}
+
+@keyframes month-in {
+  from {
+    opacity: 0.35;
+    transform: translateX(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes month-in-back {
+  from {
+    opacity: 0.35;
+    transform: translateX(-10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
 }
 
 .cell {
