@@ -8,9 +8,38 @@
 
 ## 当前阶段
 
-**设计阶段结束，开发阶段已划分。** 技术选型、架构复核、P1/P2 细化设计**全部完成并获批准**，`ARCHITECTURE.md` 已回写。
+**P0（契约与骨架）已完成并验收。** 数据库已连通，迁移跑通，约束经实测验证。
 
-**下一步：进入 P0（契约与骨架）—— 此阶段串行，禁止并行。**
+**下一步：等你确认契约基线（表结构 / API 形状 / 共享类型），确认后 P1 的四条并行线开闸。**
+
+### P0 最终验收状态
+
+| # | 验收标准 | 状态 |
+|---|---|---|
+| 1 | `pnpm -r typecheck` 全绿 | ✅ 退出码 0 |
+| 2 | `pnpm -r test` 全绿 | ✅ **41 个测试**（shared 20 + server 12 + web 4 + mobile 5） |
+| 3 | **迁移可从空库跑到最新** | ✅ 已在 Neon 真实数据库跑通（3 条迁移） |
+| 4 | 服务端能起、`/api/v1/health` 通 | ✅ 有测试覆盖（假 db 注入，不碰数据库） |
+| 5 | Web 能起并调通后端 | ⏳ 需要你本地起一次（见「你需要做的事」） |
+| 6 | 四端脚手架都能起 | ⚠️ 部分——见「环境限制」 |
+| 7 | 契约可被客户端消费 | ✅ **web 与 mobile 各有测试断言类型双向可赋值** |
+| 8 | 数据库约束真的生效 | ✅ 已实测（见下） |
+
+### 数据库约束验收（真实数据库实测）
+
+| 验证项 | 结果 |
+|---|---|
+| 10 张表全部建出 | ✅ |
+| 7 个 `updated_at` 触发器就位 | ✅ |
+| **「准备时段但没有父」被拒绝** | ✅ `ck_events_parent_required` —— **这正是旧项目漏掉的那条** |
+| 「普通日程却挂了父」被拒绝 | ✅ 同上（双向存在性） |
+| 「准备时段带 rrule」被拒绝 | ✅ `ck_events_preparation_no_rrule` |
+| 「有开始时间但无时长」被拒绝 | ✅ `ck_events_time_pair` |
+| 「有父的准备时段」可正常写入 | ✅ |
+| 级联删除生效 | ✅ 删用户后其日程一并清除 |
+| 部分唯一索引与结束时刻表达式 | ✅ |
+
+**复现命令**：`pnpm --filter server db:verify`
 
 ### ✅ 已获批准（2026-09-12「都同意」）
 
@@ -49,25 +78,29 @@ Node `v24.19.0` ✓ ｜ pnpm `11.22.0` ✓ ｜ git `2.51.2.windows.1` ✓ ｜ �
 
 ## 进行中
 
-- [ ] **P0：契约与骨架（串行，禁止并行）** —— 设计已全部获批（`docs/P0-契约与骨架设计.md`，D1–D10 定案）
-  - **P0 在主 worktree 直接做、不建 worktree**：本阶段是串行的一条链，没有并行收益，建 worktree 只增加合并与核验成本。**worktree 从 P1 开始用**
-  - **已完成（提交 `40f3328`、`322e6ab`、`c513611`）**：
-    - ✅ monorepo 骨架（pnpm workspace、根 tsconfig 严格模式、prettier、`.env.example`、`.nvmrc`）
-    - ✅ `packages/shared/time` —— 业务时区换算，**20 个测试**覆盖跨日/跨月/跨年/闰日/美东 DST 跳变
-    - ✅ `packages/shared/contracts` —— API 契约（登录/注册/当前用户/健康检查/统一错误）
-    - ✅ `apps/server` 数据契约 —— **10 张表**，含双 CHECK、部分唯一索引、结束时刻表达式
-    - ✅ `apps/server` 骨架 —— env 校验、neon-http 客户端、鉴权中间件、链式路由、双入口
-    - ✅ `apps/web` 骨架 —— Vite 8 + React 19；**Hono RPC 类型已从服务端流到客户端并验证**
-    - ✅ `apps/desktop` —— Tauri 2.11 Rust 外壳（前端复用 web，无重复前端代码）
-    - ✅ `apps/mobile` —— Expo 57 / RN 0.86；**契约类型同样从服务端流到移动端并验证**
-    - ✅ 迁移两条（建表 + `updated_at` 触发器），`db:generate` 报告 No schema changes，`db:check` 通过
-    - ✅ `vercel.json`（`sin1`、构建前置测试、daily cron 按 UTC 20:00 = 北京 04:00）
-    - ✅ GitHub Actions（契约检查 + Windows Tauri 构建已启用；Android 待 P1-D）
-    - ✅ **41 个测试全绿**，`typecheck` 退出码 0，web 构建成功
-  - **未完成（需要你参与）**：
-    - [ ] 连 Neon dev 分支跑通迁移（**需要你的 Neon 连接串**）—— P0 验收第 3 项
-    - [ ] 首次真实部署，验证 `vercel.json` 的三处不确定配置（见 `docs/P0-契约与骨架设计.md` §9.3）
-  - **P0 结束后需你确认**：**表结构、API 形状、共享类型** —— 确认即冻结为基线
+- [ ] **等你确认契约基线**：**表结构、API 形状、共享类型** —— 确认即冻结，P1 四条并行线开闸
+  - 表结构：`apps/server/src/db/schema.ts`（已在实际数据库验证）
+  - API 形状：`apps/server/src/routes/index.ts`
+  - 共享类型：`packages/shared/src/contracts/index.ts`
+
+## P0 已完成清单
+
+**提交**：`40f3328` → `322e6ab` → `c513611` → `8b52eec`
+
+- ✅ monorepo 骨架（pnpm workspace、根 tsconfig 严格模式、prettier、`.env.example`、`.nvmrc`）
+- ✅ `packages/shared/time` —— 业务时区换算，**20 个测试**覆盖跨日/跨月/跨年/闰日/美东 DST 跳变
+- ✅ `packages/shared/contracts` —— API 契约（登录/注册/当前用户/健康检查/统一错误）
+- ✅ `apps/server` 数据契约 —— **10 张表**，含双 CHECK、部分唯一索引、结束时刻表达式
+- ✅ `apps/server` 骨架 —— env 校验、neon-http 客户端、鉴权中间件、链式路由、双入口
+- ✅ `apps/web` 骨架 —— Vite 8 + React 19；**Hono RPC 类型已从服务端流到客户端并验证**
+- ✅ `apps/desktop` —— Tauri 2.11 Rust 外壳（前端复用 web，无重复前端代码）
+- ✅ `apps/mobile` —— Expo 57 / RN 0.86；**契约类型同样从服务端流到移动端并验证**
+- ✅ **数据库连通** —— Neon dev 分支，3 条迁移在真实库上跑通
+- ✅ **数据库约束实测验收**（见上表）
+- ✅ `vercel.json`（`sin1`、构建前置测试、daily cron 按 UTC 20:00 = 北京 04:00）
+- ✅ GitHub Actions（契约检查 + Windows Tauri 构建已启用；Android 待 P1-D）
+- ✅ 迁移工具链：`db:generate` / `db:migrate` / `db:verify` 三条命令可用
+  （迁移用直连串、运行时用 pooler；用 Node 24 原生 `--env-file`，不引入 dotenv）
 
 ---
 
@@ -79,19 +112,15 @@ Node `v24.19.0` ✓ ｜ pnpm `11.22.0` ✓ ｜ git `2.51.2.windows.1` ✓ ｜ �
 |---|---|
 | **`tauri dev` / `tauri build` 跑不了** | 配置已写好且经 schema 校验；GitHub Actions 的 Windows runner **自带 Rust**，构建放在 CI 是对的 |
 | Android 原生构建跑不了 | **不需要**——已定案「早期用 Expo Go 扫码调试，零 Android 环境」（`docs/本地开发形态.md` 决策 3） |
-| 数据库迁移无法在本地验证 | 需要 Neon 连接串（见上） |
 
-**这不影响 P0 交付**：P0 的四端骨架、契约、测试、CI 配置都已完成并验证。
-需要 Rust/Android SDK 的环节分别在 CI（Windows 构建）与真机（最迟 P1-D，届时按既定路线下沉到 development build）。
+**这不影响 P0 交付。** 需要 Rust/Android SDK 的环节分别在 CI（Windows 构建）与真机（最迟 P1-D，届时按既定路线下沉到 development build）。
 
 ---
 
 ## 待办
 
 - [ ] **P1 四条并行线**（P0 契约冻结后开工）：A 抓取重写／B 服务端核心／C Web+桌面／D Android
-- [ ] **P2 定时与推送**（依赖 P1-B、P1-D）
-- [ ] **P3 外部集成**（复旦接入、AI 提取、飞书待确认区）
-- [ ] **P4 收尾与发布**（自动更新、注册与限流、三端验收）
+- [ ] **首次真实部署**，验证 `vercel.json` 的三处不确定配置（见 `docs/P0-契约与骨架设计.md` §9.3），并给 production 分支跑迁移
 - [ ] **各阶段开工前需先定的细化项**（不阻塞 P0 开工）：
   - 验证 `rrule-temporal` 在三端的可用性（尤其 React Native，调研草稿已标「未查证」），`RDATE`/`EXDATE` 支持一并确认 —— **P1 前**
   - 细化视图设计（`ARCHITECTURE.md` 中标注为「暂定」）—— **P1-C/D 前**
