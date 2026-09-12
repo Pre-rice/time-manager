@@ -101,6 +101,17 @@ export const events = pgTable(
 
     isAllDay: boolean('is_all_day').notNull().default(false),
 
+    /**
+     * 重点标记 —— 与 `tasks.is_important` **同构**（都是布尔值，不是优先级数字）。
+     *
+     * 为什么两处统一用布尔值而不是优先级数字：旧项目最初用 `priority`（0–3），
+     * 后来在一次数据模型重构里**专门删掉了它**，换成 `is_important`
+     * （见 `docs/架构复核.md`）。理由是多档优先级在实际使用中并不会被认真维护，
+     * 而「重要 / 不重要」是真实会被用到的二元判断。日程这里沿用同一结论，
+     * 避免出现「待办用布尔、日程用数字」这种无谓的不一致。
+     */
+    isImportant: boolean('is_important').notNull().default(false),
+
     /** 可空**仅**表示数据源明确没有时间；解析失败是错误，不入库（落 ingest_failures） */
     startAt: timestamp('start_at', { withTimezone: true, mode: 'date' }),
     durationMin: integer('duration_min'),
