@@ -41,8 +41,8 @@
   - **Windows**：Tauri 2 —— 复用 Web 代码打包，体积小
   - **Web**：React 网页
   - 代价：移动端 UI 需单独实现一份（Web/桌面与移动端不共享 UI 代码）
-- **客户端语言**：（待定）React 通常配 TypeScript，待确认。
-- **后端**：（待定）草案为 Python FastAPI + SQLAlchemy 异步 + Alembic 迁移。
+- **客户端语言**：TypeScript（**已定**）。
+- **后端**：（待定）语言倾向 TypeScript（便于与客户端共用复旦抓取代码），运行时与框架待定。
 - **数据库**：（待定）草案为 PostgreSQL。
 - **缓存/队列**：（待定）草案为 Redis + ARQ，是否必要待评估。
 - **AI 网关**：（待定）草案为 LiteLLM + 服务端加密存储 api_key。
