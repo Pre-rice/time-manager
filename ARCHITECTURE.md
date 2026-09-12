@@ -90,6 +90,7 @@
 - **外部数据唯一键**（**已定**）：抓取数据用**数据库层的部分唯一索引**去重 + UPSERT，**不用应用层「先查后插」**（并发下必有竞态）。`external_id` 优先取教务侧的稳定标识；无法取得时用业务字段拼哈希，**组成字段必须包含学期**（否则同名跨学期课程互相覆盖）。唯一键构造原则已定，具体取值在写解析器时依真实响应样本确定。
 - **抓取数据的更新语义**（**已定**）：**被用户手动修改过的不覆盖**（记一条冲突并展示）；**教务侧消失的不删除**（标记「教务侧已不可见」）。
 - **重复日程的查询**（**已定**）：存 RRULE 字符串、**应用层展开**。查询为两段式——非重复日程按**与窗口相交**（`start_at < windowEnd AND end_at > windowStart`，**不是**「起点落在窗口内」，否则漏掉跨窗口边界的长日程）；重复日程先按起点上界剪枝再展开。展开结果须单调且无重复，违反即抛错。
+  - ⚠️ **实测修订**：`end_at` 是**算出来的**（`start_at + duration_min * interval '1 minute'`），但它**不能建索引**——Postgres 里 `timestamptz + interval` 是 **STABLE 而非 IMMUTABLE**（结果依赖会话时区，DST 下 `+1 day` ≠ `+24 hours`），报 `functions in index expression must be marked IMMUTABLE`，换任何写法都一样。所以索引是 `(user_id, start_at, duration_min)` 普通复合索引，**索引侧条件只用 `start_at < windowEnd`**，结束时刻的表达式在堆上过滤。
 - **失败与任务记录**（**已定**）：`job_runs`（每次任务执行：类型/触发方式/状态/时间/统计/错误摘要）+ `ingest_failures`（每条失败：环节/期望/实际内容片段 ≤4 KB/错误信息，截断须显式标注）。同一任务同时只允许一次运行，用**带租约的行锁**（10 分钟过期，防 `waitUntil` 崩溃后永久卡在运行中）。
 - **数据库**：**Neon**（Serverless PostgreSQL，**已定**）。免费档额度远超本项目个人级数据量的需要；选它而非 Turso 的关键是失败模式温和（超限只写失败，不会整库阻断）与 Postgres 生态成熟。
 - **ORM**：**Drizzle**（**已定**）。`neon-http` 驱动用 HTTP 查询而非 TCP 长连接，**为 Serverless 而生**，绕开连接池问题；无需代码生成。代价：资料比 Prisma 少；HTTP 驱动不支持交互式事务，需要时切 WebSocket 驱动（改一行 import）。

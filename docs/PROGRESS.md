@@ -51,23 +51,38 @@ Node `v24.19.0` ✓ ｜ pnpm `11.22.0` ✓ ｜ git `2.51.2.windows.1` ✓ ｜ �
 
 - [ ] **P0：契约与骨架（串行，禁止并行）** —— 设计已全部获批（`docs/P0-契约与骨架设计.md`，D1–D10 定案）
   - **P0 在主 worktree 直接做、不建 worktree**：本阶段是串行的一条链，没有并行收益，建 worktree 只增加合并与核验成本。**worktree 从 P1 开始用**
-  - **已完成（提交 `40f3328`、`322e6ab`）**：
+  - **已完成（提交 `40f3328`、`322e6ab`、`c513611`）**：
     - ✅ monorepo 骨架（pnpm workspace、根 tsconfig 严格模式、prettier、`.env.example`、`.nvmrc`）
     - ✅ `packages/shared/time` —— 业务时区换算，**20 个测试**覆盖跨日/跨月/跨年/闰日/美东 DST 跳变
     - ✅ `packages/shared/contracts` —— API 契约（登录/注册/当前用户/健康检查/统一错误）
     - ✅ `apps/server` 数据契约 —— **10 张表**，含双 CHECK、部分唯一索引、结束时刻表达式
     - ✅ `apps/server` 骨架 —— env 校验、neon-http 客户端、鉴权中间件、链式路由、双入口
     - ✅ `apps/web` 骨架 —— Vite 8 + React 19；**Hono RPC 类型已从服务端流到客户端并验证**
-    - ✅ 迁移两条（建表 + `updated_at` 触发器），`db:generate` 报告 **No schema changes**
+    - ✅ `apps/desktop` —— Tauri 2.11 Rust 外壳（前端复用 web，无重复前端代码）
+    - ✅ `apps/mobile` —— Expo 57 / RN 0.86；**契约类型同样从服务端流到移动端并验证**
+    - ✅ 迁移两条（建表 + `updated_at` 触发器），`db:generate` 报告 No schema changes，`db:check` 通过
     - ✅ `vercel.json`（`sin1`、构建前置测试、daily cron 按 UTC 20:00 = 北京 04:00）
-    - ✅ GitHub Actions（只管客户端构建；未建的任务用 `if: false` 明确禁用）
-    - ✅ **36 个测试全绿**（shared 20 + server 12 + web 4），`typecheck` 退出码 0，web 构建成功
-  - **未完成**：
-    - [ ] `apps/desktop`（Tauri 2）脚手架
-    - [ ] `apps/mobile`（Expo）脚手架
-    - [ ] 连 Neon dev 分支跑通迁移（**需要你的 Neon 连接串**）
+    - ✅ GitHub Actions（契约检查 + Windows Tauri 构建已启用；Android 待 P1-D）
+    - ✅ **41 个测试全绿**，`typecheck` 退出码 0，web 构建成功
+  - **未完成（需要你参与）**：
+    - [ ] 连 Neon dev 分支跑通迁移（**需要你的 Neon 连接串**）—— P0 验收第 3 项
     - [ ] 首次真实部署，验证 `vercel.json` 的三处不确定配置（见 `docs/P0-契约与骨架设计.md` §9.3）
   - **P0 结束后需你确认**：**表结构、API 形状、共享类型** —— 确认即冻结为基线
+
+---
+
+## ⚠️ 环境限制（本机不具备的能力）
+
+已实测确认本机**未安装**：Rust（`rustc`/`cargo`）、Java、Android SDK（`adb`）、Flutter/Dart。
+
+| 影响 | 现状与出路 |
+|---|---|
+| **`tauri dev` / `tauri build` 跑不了** | 配置已写好且经 schema 校验；GitHub Actions 的 Windows runner **自带 Rust**，构建放在 CI 是对的 |
+| Android 原生构建跑不了 | **不需要**——已定案「早期用 Expo Go 扫码调试，零 Android 环境」（`docs/本地开发形态.md` 决策 3） |
+| 数据库迁移无法在本地验证 | 需要 Neon 连接串（见上） |
+
+**这不影响 P0 交付**：P0 的四端骨架、契约、测试、CI 配置都已完成并验证。
+需要 Rust/Android SDK 的环节分别在 CI（Windows 构建）与真机（最迟 P1-D，届时按既定路线下沉到 development build）。
 
 ---
 

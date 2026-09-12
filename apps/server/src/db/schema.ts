@@ -167,12 +167,21 @@ export const events = pgTable(
       .on(t.userId, t.source, t.externalId)
       .where(sql`${t.externalId} is not null`),
 
-    index('idx_events_user_start').on(t.userId, t.startAt),
-    // 结束时刻的表达式索引 —— 支撑「与窗口相交」查询的 end 侧条件
-    // （start_at < windowEnd AND end_at > windowStart）。
-    // 起始侧由 idx_events_user_start 覆盖，两者由查询规划器做位图合并。
-    // 表达式全是不可变运算，符合 PG 对索引表达式的要求（见 endAtExpr 注释）。
-    index('idx_events_user_end').on(t.userId, endAtExpr),
+    // ⚠️ 这里**不能**为结束时刻建表达式索引。
+    //
+    // 实测确认（见 docs/P0-契约与骨架设计.md §5.4 的修订）：
+    // `timestamptz + interval` 在 Postgres 里是 **STABLE**，不是 IMMUTABLE ——
+    // 结果依赖会话时区（DST 下 `+1 day` ≠ `+24 hours`）。
+    // 因此 Postgres 拒绝把它放进索引表达式：
+    //   ERROR: functions in index expression must be marked IMMUTABLE
+    // 换成 `make_interval`、`interval '60 seconds'`、字符串拼接转换等写法**同样不行**，
+    // 因为根子在 `timestamptz_pl_interval` 的易变性。这是 Postgres 的语义限制。
+    //
+    // 所以「与窗口相交」查询改为（见 docs/数据一致性与任务可靠性设计.md §八）：
+    //   start_at < windowEnd                              -- 走这个索引
+    //   and start_at + duration_min * interval '1 minute' > windowStart  -- 堆上过滤
+    // 个人级数据量（几年几千条）下这是标准做法。
+    index('idx_events_user_start').on(t.userId, t.startAt, t.durationMin),
     index('idx_events_user_alive').on(t.userId).where(sql`${t.deletedAt} is null`),
     // 父列必须建索引：PG 外键不自动建索引，缺了会让级联删除全表扫描
     index('idx_events_parent_event').on(t.parentEventId),
@@ -181,32 +190,25 @@ export const events = pgTable(
 )
 
 /**
- * 事件的**结束时刻**表达式 —— 全项目唯一来源。
+ * 事件的**结束时刻**表达式 —— 用于**查询与堆上过滤**，不用于建索引。
  *
  * 为什么不用 `end_at` 列（三种做法中已定案选第三种）：
  *   - **生成列**：Postgres 支持（`GENERATED ALWAYS AS (...) STORED`），
  *     但 **Drizzle 0.45.2 的 timestamp 列没有 `generatedAlwaysAs`** ——
  *     实测该 API 只存在于通用列 builder 与整数列。硬写会造成「类型上可写、
- *     数据库却拒绝写入」的不一致：将来 `set({ endAt })` 得到的是运行时错误
- *     而不是编译错误。
+ *     数据库却拒绝写入」的不一致。
  *   - **普通列 + 触发器**：可行，但要维护一份冗余数据。
  *   - **不存该列、用表达式**（已选）：`end_at` 完全能由 `start_at` 与
  *     `duration_min` 算出，**存它就是存冗余**。能算出来的就不该另存一份 ——
  *     这与「禁止用估算值顶替真实数据」同源。
  *
- * 代价：每个重叠查询都要写这个表达式。所以抽成常量，查询里引用它，不手抄。
- *
- * ⚠️ 若 P1 实测发现表达式索引支撑不了「与窗口相交」查询，**加回一列 + 触发器
- * 是纯增量**（不破坏已有数据），不必推翻其他设计。
- *
- * 实现注记：必须用 `${events.startAt}` 这种**列引用**形式，不能直接写列名字符串。
- * 原因是 Drizzle 把表达式索引的表达式**原样存进快照**：
- *   - 列引用 → `"start_at" + "duration_min" * interval '1 minute'`
- *   - 裸列名 → `start_at + duration_min * interval '1 minute'`
- * 两者在数据库里等价，但快照不一致，会让 drizzle-kit 每次都生成一个
- * DROP INDEX + CREATE INDEX 的「伪迁移」。已实测踩到。
- *
- * 声明位置：必须在 `events` **之后**（引用 `events`，否则 TDZ）。
+ * ⚠️ **重要修订（实测得出）**：本表达式**不能**用于索引。
+ * `timestamptz + interval` 是 STABLE 而非 IMMUTABLE（依赖会话时区，DST 下
+ * `+1 day` ≠ `+24 hours`），Postgres 因此拒绝它入索引表达式：
+ *   ERROR: functions in index expression must be marked IMMUTABLE
+ * 换 `make_interval` 等写法无效 —— 根子在 `timestamptz_pl_interval`。
+ * 所以重叠查询的索引侧条件用 `start_at < windowEnd`（走
+ * `idx_events_user_start`），本表达式只在堆上过滤。
  */
 export const endAtExpr: SQL = sql`${events.startAt} + ${events.durationMin} * interval '1 minute'`
 

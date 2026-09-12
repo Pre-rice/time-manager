@@ -15,9 +15,11 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "lint": "eslint src",
-    "db:generate": "drizzle-kit generate",
-    "db:migrate": "drizzle-kit migrate",
-    "db:studio": "drizzle-kit studio"
+    "db:generate": "node scripts/db-cli.mjs generate",
+    "db:migrate": "node scripts/migrate.mjs",
+    "db:check": "node scripts/db-cli.mjs check",
+    "db:verify": "node scripts/verify-db.mjs",
+    "db:studio": "node scripts/db-cli.mjs studio"
   },
   "dependencies": {
     "@hono/node-server": "^2.1.1",
@@ -30,6 +32,7 @@
   },
   "devDependencies": {
     "drizzle-kit": "^0.31.10",
+    "pg": "^8.13.1",
     "tsx": "^4.23.13"
   }
 }

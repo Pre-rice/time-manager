@@ -163,8 +163,7 @@ CREATE UNIQUE INDEX "uq_markers_preset" ON "calendar_markers" USING btree ("date
 CREATE UNIQUE INDEX "uq_markers_user" ON "calendar_markers" USING btree ("user_id","date","kind","label") WHERE "calendar_markers"."user_id" is not null;--> statement-breakpoint
 CREATE UNIQUE INDEX "uq_credentials_user_kind" ON "credentials" USING btree ("user_id","kind");--> statement-breakpoint
 CREATE UNIQUE INDEX "uq_events_external" ON "events" USING btree ("user_id","source","external_id") WHERE "events"."external_id" is not null;--> statement-breakpoint
-CREATE INDEX "idx_events_user_start" ON "events" USING btree ("user_id","start_at");--> statement-breakpoint
-CREATE INDEX "idx_events_user_end" ON "events" USING btree ("user_id","start_at" + "duration_min" * interval '1 minute');--> statement-breakpoint
+CREATE INDEX "idx_events_user_start" ON "events" USING btree ("user_id","start_at","duration_min");--> statement-breakpoint
 CREATE INDEX "idx_events_user_alive" ON "events" USING btree ("user_id") WHERE "events"."deleted_at" is null;--> statement-breakpoint
 CREATE INDEX "idx_events_parent_event" ON "events" USING btree ("parent_event_id");--> statement-breakpoint
 CREATE INDEX "idx_events_parent_task" ON "events" USING btree ("parent_task_id");--> statement-breakpoint

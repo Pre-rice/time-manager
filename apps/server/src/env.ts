@@ -13,6 +13,10 @@ const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']),
 
   // ── 数据库 ──────────────────────────────────────────────────────────────
+  /**
+   * 运行时查询用（Neon **pooler** 连接串，主机名带 `-pooler`）。
+   * 为 Serverless 设计，配合 `neon-http` 驱动绕开连接池问题。
+   */
   DATABASE_URL: z
     .string()
     .min(1, 'DATABASE_URL 不能为空')
