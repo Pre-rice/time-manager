@@ -89,13 +89,16 @@ pnpm --filter web smoke       # 端到端冒烟（要上面两个都起着）
    - ⚠️ 顺带更正一条**过期信息**：这里原来写着「准备时段的界面入口没做」—— 那条是从 `PROGRESS-archive.md` 抄来的，早就不成立（`EventForm` 编辑已有日程时就有「准备 N 条 / ＋ 添加准备」）。
 4. **三端上线 v1** —— 见 `ARCHITECTURE.md` §四 P4
 
-### 🔴 卡住的一项：CI 里跑真实的集成测试（**要你选**）
+### 🔴 待定的一项：CI 里跑真实的集成测试（**要你选**）
 
-**现状**：`.github/workflows/clients.yml` 的契约 job 现在跑 `pnpm verify --strict` ——
-**跳过数不为 0 就是红**。而服务端 12 处 `describe.skipIf(!hasDatabase)` 覆盖 **114 个用例**，
+⚠️ **先纠正一个容易读错的前提**：**这个仓库还没有远端**（`git remote -v` 是空的），
+所以 `.github/workflows/clients.yml` **从来没跑过** —— 下面说的「红」都是**推上 GitHub 之后**才会发生的事。
+**今天真正在跑的门禁是本机那两条**：`pnpm verify --strict` 与 `pnpm --filter web smoke`（都是真跑）。
+
+**那份配置将来会怎么跑**：契约 job 跑 `pnpm verify --strict` —— **跳过数不为 0 就是红**。
+而服务端 12 处 `describe.skipIf(!hasDatabase)` 覆盖 **114 个用例**，
 没有 `DATABASE_URL` 时它们**全部不跑**（实测：那种情况下服务端只跑 42 个）——
-所以**在配上 secret 之前，这条流水线会一直红着**。这是故意的（红的时候输出里写明缺什么），
-但要不要一直红着，由你定。
+也就是说，**不配库就推上去，第一次 CI 就是红的**。这是故意的（红的时候输出里写明缺什么）。
 
 **要它变绿只有两条路**：
 
