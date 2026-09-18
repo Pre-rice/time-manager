@@ -84,32 +84,21 @@ pnpm --filter web smoke       # 端到端冒烟（要上面两个都起着）
 ### 🔴 推进顺序（你定的三步：文档 → 结构 → Web → 三端上线）
 
 1. **文档体系整顿** —— **已做完**（见 `docs/整顿计划.md`）
-2. **项目结构** —— 改名、两条结构测试、两端语义清单都已做；**只剩 CI 门禁一项卡在下面那条**（要你拍板）
+2. **项目结构** —— **做完了**（改名、两条结构测试、两端语义清单；CI 门禁见第 5 条）
 3. **Web 剩余功能** —— **做完了**（2026-09-18）。「恢复被取消的这一次」按你选的**乙**落地：系列编辑弹窗里多一行「已取消 N 条」。原型留档在 `<项目父目录>\time-manager-prototypes\restore-cancelled-occurrence.html`。
    - ⚠️ 顺带更正一条**过期信息**：这里原来写着「准备时段的界面入口没做」—— 那条是从 `PROGRESS-archive.md` 抄来的，早就不成立（`EventForm` 编辑已有日程时就有「准备 N 条 / ＋ 添加准备」）。
 4. **三端上线 v1** —— 见 `ARCHITECTURE.md` §四 P4
+5. **接 GitHub（CI + 客户端发布）** —— **你定：先不接**（2026-09-18）。要接的那天回来做三件事：
+   ① 建远端并推上去；② 配仓库 secret `TEST_DATABASE_URL`（**不配就等着红** —— 契约 job 跑的是
+   `pnpm verify --strict`，而「跳过 114 个用例」不算通过）；③ Windows/Android 的发布改走 GitHub Releases。
 
-### 🔴 待定的一项：CI 里跑真实的集成测试（**要你选**）
-
-⚠️ **先纠正一个容易读错的前提**：**这个仓库还没有远端**（`git remote -v` 是空的），所以 `.github/workflows/clients.yml` **从来没跑过** —— 下面说的「红」都是**推上 GitHub 之后**才会发生的事。**今天真正在跑的门禁是本机那两条**：`pnpm verify --strict` 与 `pnpm --filter web smoke`。
-
-**那份配置将来会怎么跑**：契约 job 跑 `pnpm verify --strict` —— **跳过数不为 0 就是红**。
-而服务端 12 处 `describe.skipIf(!hasDatabase)` 覆盖 **114 个用例**，
-没有 `DATABASE_URL` 时它们**全部不跑**（实测：那种情况下服务端只跑 42 个）——
-也就是说，**不配库就推上去，第一次 CI 就是红的**。这是故意的（红的时候输出里写明缺什么）。
-
-**要它变绿只有两条路**：
-
-| 选项           | 做法                                                                                   | 代价                                                                                                             |
-| -------------- | -------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| **甲（推荐）** | 把一个**测试专用**的连接串存成仓库 secret `TEST_DATABASE_URL`（Neon 再开一个分支就行） | 你要去 GitHub 配一次 secret；测试数据落在云端（用例自己建临时用户、跑完删掉）                                    |
-| **乙**         | 改代码让服务端能连本机 Postgres（CI 里起容器）                                         | **要动核心写入路径**：换驱动就得处理两处 `db.batch`（实测换完 13 个用例当场崩）；不换驱动就得碰 drizzle 私有 API |
-| **丙**         | 接受「CI 不跑集成测试」，把 `--strict` 去掉                                            | 回到「绿但大半没跑」，只是这件事写明白了                                                                         |
-
-**为什么「CI 里起个 Postgres」这么难**（实测，不是推测）：生产驱动是 `neon-http`
-（为 Serverless 选的），它只会说 Neon 的 HTTP 协议、连不上本机 Postgres；而
-`services/events.ts` 有两处 `db.batch([...])`，**只有 neon-http 有这个能力**。
-（顺带验过一条路：Neon 官方的 `wsproxy` 能让 WebSocket 驱动连上本机 Postgres —— 卡点只在 `batch`。）
+> ⚠️ **现状先说清楚**：这个仓库**还没有远端**（`git remote -v` 是空的），所以
+> `.github/workflows/clients.yml` **一次都没触发过** —— 它只是一份写好的配置。
+> **今天真正在跑的门禁是本机那两条**：`pnpm verify --strict` 与 `pnpm --filter web smoke`。
+> （什么时候该接：见 `ARCHITECTURE.md` §部署与交付。附带记两条实测结论，免得将来重新踩：
+> ① 生产驱动 `neon-http` 连不上本机 Postgres，而 `services/events.ts` 有两处 `db.batch` 只有它有 ——
+> 所以「CI 里起个 Postgres 容器」要先动核心写入路径；② Neon 官方的 `wsproxy` 确实能让
+> WebSocket 驱动连上本机 Postgres，卡点只在 `batch`。）
 
 ### 🟡 Android：原生工程与 APK 现在不在磁盘上（要重编）
 
