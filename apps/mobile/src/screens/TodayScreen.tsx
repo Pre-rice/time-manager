@@ -5,7 +5,14 @@ import { useTheme } from '../theme/useTheme.js'
 import { AppText, Banner, Card, Divider, EmptyState, Tap } from '../components/primitives.js'
 import { Timeline, occurrenceAccessibilityLabel } from '../components/Timeline.js'
 import { SyncBar } from '../components/SyncBar.js'
-import { useEvents, useMarkers, useSyncStatus, useTasks, mutations } from '../data/hooks.js'
+import {
+  useEvents,
+  useMarkers,
+  useSyncStatus,
+  useTasks,
+  mutations,
+  waitForSyncToFinish,
+} from '../data/hooks.js'
 import { useSession } from '../data/session.js'
 import { HOUR_HEIGHT_OPTIONS } from '../theme/tokens.js'
 import {
@@ -94,8 +101,15 @@ export function TodayScreen({ onOpenSettings }: { onOpenSettings: () => void }) 
     setNotice(null)
     try {
       await mutations.triggerSync()
+      /*
+       * 一次同步写的是**两样东西**（教务的日程 + eLearning 的待办），
+       * 所以刷的时候两样都要刷 —— 少刷一样就会「同步成功了但列表里没有」
+       * （web 上踩过这个坑，见 docs/PROGRESS.md）。
+       */
+      await waitForSyncToFinish()
       await sync.refresh()
       await events.refresh()
+      await tasks.refresh()
     } catch (cause) {
       setNotice(`同步失败：${cause instanceof Error ? cause.message : String(cause)}`)
     } finally {

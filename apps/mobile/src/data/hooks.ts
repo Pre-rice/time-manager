@@ -30,6 +30,7 @@ import { asyncStorageAdapter } from './storage.js'
 import { cacheKey } from '@tm/shared/data'
 import { useResource, type ResourceHandle } from './resource.js'
 import { isTaskFinished } from './task-status.js'
+import { waitForSyncFinish } from './sync-polling.js'
 import {
   FIXTURE_CACHED_AT,
   FIXTURE_MARKERS,
@@ -219,6 +220,21 @@ export function useSyncStatus(): ResourceHandle<SyncStatusResponse> {
       return await callApi(syncStatusResponseSchema, () => client().api.v1.sync.status.$get())
     },
     select: (response) => response,
+  })
+}
+
+/**
+ * 等一次同步**真的跑完**（配合 `mutations.triggerSync()` 用）。
+ *
+ * `POST /sync/fudan` 只表示「已接受」，所以触发之后必须一直查到服务端说不在跑了为止 ——
+ * 否则界面会永远停在「同步中」，把抓取失败也一并盖住。理由与常量见 `sync-polling.ts`，
+ * 那是与 web 逐字一致的语义（`docs/代码地图.md` §三 第 6 条）。
+ */
+export function waitForSyncToFinish(): Promise<void> {
+  return waitForSyncFinish(async () => {
+    if (USE_FIXTURES) return FIXTURE_SYNC_STATUS.running
+    const status = await callApi(syncStatusResponseSchema, () => client().api.v1.sync.status.$get())
+    return status.running
   })
 }
 
