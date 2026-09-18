@@ -3,7 +3,7 @@ import { eventRowSchema } from '@tm/shared/contracts'
 import styles from './Banners.module.css'
 
 /**
- * 冲突提示 —— `docs/客户端主干与鉴权设计.md` §三 **规则 4** 的界面落点。
+ * 冲突提示 —— `docs/drafts/客户端主干与鉴权设计.md` §三 **规则 4** 的界面落点。
  *
  * > 规则 4：冲突不静默覆盖。提交时若服务端 `updatedAt` 比本地记录的基线新 →
  * > **提示用户「此条已在别处被修改」并展示两版差异**，由用户选择。

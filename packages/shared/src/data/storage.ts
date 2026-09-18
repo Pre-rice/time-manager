@@ -1,7 +1,7 @@
 /**
  * 本地存储适配器 —— **三端缓存载体的统一接口**。
  *
- * 依据 `docs/客户端主干与鉴权设计.md` §2.2：
+ * 依据 `docs/drafts/客户端主干与鉴权设计.md` §2.2：
  * 载体确实不同（Web = IndexedDB、Windows = Tauri Store、Android = AsyncStorage），
  * 但**接口统一**，而缓存策略、失效规则、乐观更新语义只写一遍。
  *

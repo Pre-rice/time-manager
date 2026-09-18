@@ -4,7 +4,7 @@
  * ## 为什么 token 不放进 `storage.ts`（AsyncStorage）
  *
  * 三端的会话携带方式是**已定案**的（`ARCHITECTURE.md` 客户端节、
- * `docs/客户端主干与鉴权设计.md`）：
+ * `docs/drafts/客户端主干与鉴权设计.md`）：
  *
  * | 端 | 携带方式 | 谁存 |
  * |---|---|---|

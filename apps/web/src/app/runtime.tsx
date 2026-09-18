@@ -111,7 +111,7 @@ export function RuntimeProvider({ children }: { children: ReactNode }) {
  * ⚠️ 这是一个**刻意的临时值**：权威来源是服务端 `GET /health` 的 `timezone`。
  * P1-C 期间假数据源不提供 health，且界面还没接登录，所以先用项目已定案的
  * `APP_TIMEZONE` 缺省值。**等 B 线的 health 接上后，这里要改成从 health 取**
- * —— 客户端不自己猜时区（见 `docs/数据一致性与任务可靠性设计.md` §4.1）。
+ * —— 客户端不自己猜时区（见 `docs/drafts/数据一致性与任务可靠性设计.md` §4.1）。
  */
 const DEFAULT_TZID = 'Asia/Shanghai'
 

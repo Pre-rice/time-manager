@@ -85,7 +85,7 @@ export function resolveSemester(fetched: FudanFetchResult): FudanSemester {
 /**
  * 一个上课时间槽的 `external_id`。
  *
- * 为什么这么拼（见 `docs/数据一致性与任务可靠性设计.md` §5.2 的方案与 D10 的原则）：
+ * 为什么这么拼（见 `docs/drafts/数据一致性与任务可靠性设计.md` §5.2 的方案与 D10 的原则）：
  *   - **教务侧 id 优先**：`lessonId` 是教务给的课程标识，不用标题反推；
  *   - **必须含学期**：不含的话「高等数学 A」在下一学期会**覆盖**这一学期那条
  *     （旧项目正是踩了这个坑，只能把学期名塞进备注兜着）；

@@ -4,7 +4,7 @@ import type { StorageAdapter } from '@tm/shared/data'
 /**
  * Android 的**存储载体实现** —— 接口与策略在 `@tm/shared/data`，这里只有载体。
  *
- * 依据 `docs/客户端主干与鉴权设计.md` §2.2：三端载体不同
+ * 依据 `docs/drafts/客户端主干与鉴权设计.md` §2.2：三端载体不同
  * （Web/桌面 用 IndexedDB、Android 用 AsyncStorage），但**接口统一**，
  * 而缓存策略、失效规则、乐观更新语义只写一遍。
  *

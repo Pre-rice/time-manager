@@ -8,7 +8,7 @@ import styles from './DataState.module.css'
  * 数据状态展示 —— **「失败不许渲染成空」的落点**。
  *
  * 旧项目四个页面的数据 Provider 全是 `catch (_) => []`，于是网络故障渲染成
- * 「暂无日程」，用户完全不知道出了事（见 `docs/数据一致性与任务可靠性设计.md` §1.1）。
+ * 「暂无日程」，用户完全不知道出了事（见 `docs/drafts/数据一致性与任务可靠性设计.md` §1.1）。
  *
  * 这里把三种情况**分开表达**，且每种都有明确出路：
  *
@@ -126,7 +126,7 @@ function StaleNotice({ error, cachedAt }: { error: LoadError; cachedAt: string |
 }
 
 /**
- * 数据新鲜度提示 —— `docs/数据一致性与任务可靠性设计.md` §3.4 要求：
+ * 数据新鲜度提示 —— `docs/drafts/数据一致性与任务可靠性设计.md` §3.4 要求：
  * 数据超过 N 小时未更新时显示「数据可能不是最新」，**不静默**。
  */
 export function FreshnessNotice({ cachedAt, now }: { cachedAt: string | null; now: Date }) {

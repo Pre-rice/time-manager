@@ -165,7 +165,7 @@ describe.skipIf(!hasDatabase)('注册', () => {
     // 这条原来断言的是「邀请码不对 → 400，且不创建用户」。
     // 用户定案去掉邀请码之后，那条断言已经不成立了，这里**改成相反方向**的断言，
     // 而不是删掉它 —— 让「邀请码这道门确实没了」这件事有东西钉着。
-    // 后果已在 `docs/客户端主干与鉴权设计.md` 记下：能访问到服务的人都能注册；
+    // 后果已在 `docs/drafts/客户端主干与鉴权设计.md` 记下：能访问到服务的人都能注册；
     // 部署到公网前必须把门加回来。
     const username = `__authtest_${randomUUID()}`
     const res = await app.request('/api/v1/auth/register', {

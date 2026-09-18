@@ -8,7 +8,7 @@
  *
  * 对应 §2.1 的 `conflict`（409）。`details` 里**同时**给出两版内容：
  * 只给一句「已被修改」用户无法判断该保留哪个，那就等于让他盲选。
- * 见 `docs/客户端主干与鉴权设计.md` §三 规则 4：**不静默覆盖**。
+ * 见 `docs/drafts/客户端主干与鉴权设计.md` §三 规则 4：**不静默覆盖**。
  */
 export class ConflictError extends Error {
   readonly code = 'conflict' as const

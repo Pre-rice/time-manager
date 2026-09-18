@@ -101,7 +101,7 @@ export interface ListInstancesResult {
  *
  * ⚠️ 是**相交**，不是「起点落在窗口内」。只比起点会漏掉
  * 「从窗口前一天开始、延续进窗口」的长日程 —— 调研草稿里写错过一次
- * （见 `docs/客户端主干与鉴权设计.md` §8.2 的修订）。
+ * （见 `docs/drafts/客户端主干与鉴权设计.md` §8.2 的修订）。
  */
 function overlapsWindow(windowStart: Date, windowEnd: Date): SQL {
   return and(
@@ -141,7 +141,7 @@ function occurrenceOverlapsWindow(
  * 只取「活着」的记录。
  *
  * ⚠️ **`missing_from_source` 刻意不排除**：那是「教务侧暂时看不到了」的标记，
- * 不是删除（见 `docs/数据一致性与任务可靠性设计.md` §5.3：教务可能只是没显示，
+ * 不是删除（见 `docs/drafts/数据一致性与任务可靠性设计.md` §5.3：教务可能只是没显示，
  * 不代表取消）。把它排除掉等于**静默隐藏数据**，而那正是铁律禁止的。
  * 客户端拿到 `missingFromSource: true` 后自己决定怎么提示。
  */

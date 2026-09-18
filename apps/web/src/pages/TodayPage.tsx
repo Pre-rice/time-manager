@@ -412,7 +412,7 @@ export function TodayPage({ onNavigate }: TodayPageProps) {
             </p>
             <p className="muted">
               这段文案目前是根据数据<strong>本地拼的</strong>；AI 生成的早安文案属于 P2（每天凌晨 4
-              点 服务端生成 + 推送，见 `docs/数据一致性与任务可靠性设计.md` §3.3）。
+              点 服务端生成 + 推送，见 `docs/drafts/数据一致性与任务可靠性设计.md` §3.3）。
             </p>
           </div>
         </section>

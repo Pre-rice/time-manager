@@ -3,7 +3,7 @@ import { MemoryStorageAdapter, type StorageAdapter, type StorageResolution } fro
 /**
  * Web / Tauri 的**存储载体实现** —— 接口与策略在 `@tm/shared/data`，这里只有载体。
  *
- * 依据 `docs/客户端主干与鉴权设计.md` §2.2：载体确实不同（Web = IndexedDB、
+ * 依据 `docs/drafts/客户端主干与鉴权设计.md` §2.2：载体确实不同（Web = IndexedDB、
  * Windows = Tauri Store、Android = AsyncStorage），但**接口统一**。
  *
  * 本文件只放 **Web 端实现**。Web 与 Tauri 桌面端**共用同一份**

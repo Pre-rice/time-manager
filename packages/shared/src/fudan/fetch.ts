@@ -64,7 +64,7 @@ export async function fetchFudanData(options: FudanSessionOptions): Promise<Fuda
  *
  * **失败语义**：本函数「全成功或抛出」。它**不做**「课表拿到了、考试没拿到就返回
  * 半个结果」这种事 —— 部分失败必须由调用方显式建模
- * （见 `docs/数据一致性与任务可靠性设计.md` §一 规则 4）。
+ * （见 `docs/drafts/数据一致性与任务可靠性设计.md` §一 规则 4）。
  */
 export async function fetchWithSession(session: FudanSession): Promise<FudanFetchResult> {
   const base = session.target.baseUrl

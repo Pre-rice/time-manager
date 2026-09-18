@@ -17,7 +17,7 @@
  * ## 铁律在这一层的落地
  *
  * - `acquire` 返回 `alreadyRunning: true` 时**不静默排队、也不假装开始**，
- *   调用方要把它原样告诉用户（`docs/数据一致性与任务可靠性设计.md` §5.4）
+ *   调用方要把它原样告诉用户（`docs/drafts/数据一致性与任务可靠性设计.md` §5.4）
  * - `recordFailure` **强制 4 KB 截断并同时写 `actual_full_length`** ——
  *   截断必须留痕，否则「看起来像完整内容」比不存更糟
  * - `finish` 只要该次运行有失败条目，状态就**不能是 `success`**（规则 4）
@@ -39,7 +39,7 @@ import type { Database } from '../db/client.js'
 /** 租约时长：超过它仍停在 `running` 的运行视为已崩溃，可被接管 */
 export const LEASE_MS = 10 * 60 * 1000
 
-/** `actual` 的截断上限（4 KB）—— 与 `docs/数据一致性与任务可靠性设计.md` §1.4 一致 */
+/** `actual` 的截断上限（4 KB）—— 与 `docs/drafts/数据一致性与任务可靠性设计.md` §1.4 一致 */
 export const ACTUAL_MAX_BYTES = 4 * 1024
 
 /** 拿到锁的结果 */

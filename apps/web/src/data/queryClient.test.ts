@@ -8,7 +8,7 @@ import { createClock } from '../domain/time.js'
 import type { Clock } from '../domain/time.js'
 
 /**
- * 查询层的测试 —— `docs/客户端主干与鉴权设计.md` §三 的**六条规则**逐条覆盖。
+ * 查询层的测试 —— `docs/drafts/客户端主干与鉴权设计.md` §三 的**六条规则**逐条覆盖。
  *
  * 这份测试是「不引 TanStack Query」这个决定的**依据**：引库的话，这六条规则
  * 要靠在库的行为上做适配，很难这样逐条钉住。自己写 300 行能逐条测，是权衡的结果。

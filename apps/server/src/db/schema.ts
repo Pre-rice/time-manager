@@ -16,7 +16,7 @@ import {
 /**
  * 契约真相源 —— 全部业务表定义。
  *
- * 约定（见 docs/P0-契约与骨架设计.md 第五节）：
+ * 约定（见 docs/drafts/P0-契约与骨架设计.md 第五节）：
  *   - 每张业务表都有 `user_id`，且查询**必须**带租户条件。
  *   - 时间一律 `timestamptz` 存 UTC；结束时刻由 `endAtExpr` 算出，不存列。
  *   - `updated_at` 由数据库触发器维护（P0 后补），不靠应用层写。
@@ -156,7 +156,7 @@ export const events = pgTable(
     // 自引用外键必须用 AnyPgColumn 标注返回类型。
     // 写成 `(): typeof events.id => events.id` 会让 TS 报循环推断
     // （TS7022 / TS2577）—— 表类型引用自身的初始化器。这是 Drizzle 的已知陷阱，
-    // 已实测确认（见 docs/P0-契约与骨架设计.md）。
+    // 已实测确认（见 docs/drafts/P0-契约与骨架设计.md）。
     parentEventId: uuid('parent_event_id').references((): AnyPgColumn => events.id, {
       onDelete: 'cascade',
     }),
@@ -257,7 +257,7 @@ export const events = pgTable(
 
     // ⚠️ 这里**不能**为结束时刻建表达式索引。
     //
-    // 实测确认（见 docs/P0-契约与骨架设计.md §5.4 的修订）：
+    // 实测确认（见 docs/drafts/P0-契约与骨架设计.md §5.4 的修订）：
     // `timestamptz + interval` 在 Postgres 里是 **STABLE**，不是 IMMUTABLE ——
     // 结果依赖会话时区（DST 下 `+1 day` ≠ `+24 hours`）。
     // 因此 Postgres 拒绝把它放进索引表达式：
@@ -265,7 +265,7 @@ export const events = pgTable(
     // 换成 `make_interval`、`interval '60 seconds'`、字符串拼接转换等写法**同样不行**，
     // 因为根子在 `timestamptz_pl_interval` 的易变性。这是 Postgres 的语义限制。
     //
-    // 所以「与窗口相交」查询改为（见 docs/数据一致性与任务可靠性设计.md §八）：
+    // 所以「与窗口相交」查询改为（见 docs/drafts/数据一致性与任务可靠性设计.md §八）：
     //   start_at < windowEnd                              -- 走这个索引
     //   and start_at + duration_min * interval '1 minute' > windowStart  -- 堆上过滤
     // 个人级数据量（几年几千条）下这是标准做法。

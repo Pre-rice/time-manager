@@ -136,7 +136,7 @@ interface TaskFields {
  * upsert 的结果。
  *
  * `conflict` / `skippedDeleted` 是**行为决策**而不是异常：用户改过的不覆盖、
- * 用户删过的不复活（`docs/数据一致性与任务可靠性设计.md` §5.3）。
+ * 用户删过的不复活（`docs/drafts/数据一致性与任务可靠性设计.md` §5.3）。
  * 两者都必须留下可看见的记录，不能静默跳过。
  */
 type UpsertResult =

@@ -4,7 +4,7 @@ import type { MinimalResponse } from '../types.js'
 /**
  * 响应处理 —— 运行时校验的落点。
  *
- * 依据 `docs/客户端主干与鉴权设计.md` §10.2 第 2 层：
+ * 依据 `docs/drafts/客户端主干与鉴权设计.md` §10.2 第 2 层：
  * **客户端响应体校验失败 → 明确报错并写明「客户端可能版本过旧」，不硬读。**
  *
  * 旧项目的反面：`ai_service.py` 读已删除的 `tasks.priority` 列，

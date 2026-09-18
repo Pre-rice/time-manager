@@ -14,7 +14,7 @@ import { businessDateOf } from '../data/time.js'
  *   - `index.ts` 是纯函数式的通知能力（可单测、不依赖 React）
  *   - `App.tsx` 只负责在正确的时机调用一次 `installNotificationWiring()`
  *
- * ## 链路（`docs/数据一致性与任务可靠性设计.md` §3.3.1）
+ * ## 链路（`docs/drafts/数据一致性与任务可靠性设计.md` §3.3.1）
  * ```
  * 服务端 04:00 cron 生成文案 → Expo Push 下发（载荷含文案全文 + 目标时刻）
  *   → 手机收到（可能锁屏）→ **本文件的处理器**被唤醒

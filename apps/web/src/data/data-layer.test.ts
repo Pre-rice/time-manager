@@ -7,12 +7,12 @@ import { join } from 'node:path'
  *
  * ## 为什么要有这个文件（一条坦诚的说明）
  *
- * `docs/客户端主干与鉴权设计.md` §2.2 说缓存策略应写在 `packages/shared` 里
+ * `docs/drafts/客户端主干与鉴权设计.md` §2.2 说缓存策略应写在 `packages/shared` 里
  * 三端共用。P1-C 我把它**放在了 `apps/web/src/data/`** —— 原因与代价：
  *
  * | | |
  * |---|---|
- * | **原因** | `packages/shared/**` 的所有权属 P1-A（`fudan`/`recurrence`）与主对话（`contracts`/`time`），`docs/P1-执行计划.md` 明确写了「C 线只消费，不改」。P1-C 不能往那里写数据层。 |
+ * | **原因** | `packages/shared/**` 的所有权属 P1-A（`fudan`/`recurrence`）与主对话（`contracts`/`time`），`docs/drafts/P1-执行计划.md` 明确写了「C 线只消费，不改」。P1-C 不能往那里写数据层。 |
  * | **代价** | 移动端（P1-D）**也在自己的目录里写了一份**，缓存与乐观更新逻辑因此有两份。这正是文档警告过的形态。 |
  * | **出路** | 等 A 线与 B 线收尾、`packages/shared` 的所有权空出来之后，把这一层上移。届时 C 与 D 都改成 import，删掉两份本地实现。 |
  *

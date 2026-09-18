@@ -59,7 +59,7 @@ export const TYPE_LABEL: Record<string, string> = {
 /**
  * 「数据可能不是最新」的阈值。
  *
- * 依据：`docs/数据一致性与任务可靠性设计.md` §3.4 —— 超过 N 小时未更新
+ * 依据：`docs/drafts/数据一致性与任务可靠性设计.md` §3.4 —— 超过 N 小时未更新
  * 必须显示「数据可能不是最新」，**不静默**。
  */
 export const STALE_AFTER_MS = 6 * 60 * 60 * 1000

@@ -14,7 +14,7 @@ import { events, goals, semesters, tasks } from '../src/db/schema.js'
  *
  * ## 为什么需要它（以及为什么不是「用 drizzle-zod 派生契约」）
  *
- * `docs/客户端主干与鉴权设计.md` §5.2 最初设想的是
+ * `docs/drafts/客户端主干与鉴权设计.md` §5.2 最初设想的是
  * 「Drizzle 表 → drizzle-zod 派生 → z.infer 派生类型」的三层单向派生。
  * **实测后不能这么做**：`drizzle-zod` 的 peer 依赖是 `drizzle-orm`，
  * 而 `packages/shared/**` 会被 web / mobile 打进客户端 bundle ——

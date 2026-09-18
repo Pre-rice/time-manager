@@ -5,7 +5,7 @@ import { z } from 'zod'
  *
  * ⚠️ **关于「类型真相源」的一处实测修订（P1，2026-09-13）**
  *
- * 本文档初版（以及 `docs/客户端主干与鉴权设计.md` §5.2）设想的是
+ * 本文档初版（以及 `docs/drafts/客户端主干与鉴权设计.md` §5.2）设想的是
  * 「Drizzle 表定义 → drizzle-zod 派生 → z.infer 派生 TS 类型」的三层单向派生。
  * 实测后**不能这么做**：
  *
@@ -70,7 +70,7 @@ export const apiErrorSchema = z.object({
 export type ApiError = z.infer<typeof apiErrorSchema>
 
 /**
- * 缓存兼容性版本号 —— 见 `docs/客户端主干与鉴权设计.md` §十。
+ * 缓存兼容性版本号 —— 见 `docs/drafts/客户端主干与鉴权设计.md` §十。
  *
  * 客户端把响应连同这个值一起写进本地缓存；读到缓存的 `schemaVersion`
  * 与当前代码里的常量不一致时**丢弃该缓存**（而不是硬读旧结构）。
@@ -228,7 +228,7 @@ export const eventRowSchema = z.object({
    * **我属于哪条重复系列**（例外行专用，`null` = 我不是例外行）。
    *
    * 例外行 = 系列里**某一次发生的替身**：整条替换那一次的内容。
-   * 删掉系列时它一并消失（应用层级联软删，见 `docs/P1-执行计划.md`）。
+   * 删掉系列时它一并消失（应用层级联软删，见 `docs/drafts/P1-执行计划.md`）。
    *
    * ⚠️ 它**不复用** `parentEventId`：那一列上挂着 `ck_events_parent_required`
    * （「不是准备时段就必无父」），而那条约束正是防旧项目孤儿准备记录的。
@@ -345,7 +345,7 @@ export const updateEventRequestSchema = z.object({
    * **必填，不给默认值。** 服务端据此做冲突检测：
    * 若库里的 `updatedAt` 比它新 → **409 `conflict`**，并在 `details` 里
    * 同时返回客户端基线与服务端现值，由用户决定，**不静默覆盖**
-   * （见 `docs/客户端主干与鉴权设计.md` §三 规则 4）。
+   * （见 `docs/drafts/客户端主干与鉴权设计.md` §三 规则 4）。
    *
    * 用「必填」而不是「可选」：可选等于允许调用方绕过冲突检测，
    * 而那正是本地缓存会被静默覆盖的入口。
@@ -838,7 +838,7 @@ export const jobRunSchema = z.object({
 export type JobRun = z.infer<typeof jobRunSchema>
 
 /**
- * 同步状态 —— 客户端**必须**能回答三个问题（见 `docs/数据一致性与任务可靠性设计.md` §3.4）：
+ * 同步状态 —— 客户端**必须**能回答三个问题（见 `docs/drafts/数据一致性与任务可靠性设计.md` §3.4）：
  * 「数据是什么时候的」「上次同步成功了吗」「失败原因是什么」。
  */
 export const syncStatusResponseSchema = z.object({

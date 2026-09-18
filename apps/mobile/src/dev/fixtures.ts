@@ -13,7 +13,7 @@ import type { EventOccurrence } from '@tm/shared/contracts'
 /**
  * ⚠️ **开发用假数据。接入真实接口后本文件删除。**
  *
- * 存在的理由：P1 期间服务端接口由 B 线**并行**实现（见 `docs/P1-执行计划.md`），
+ * 存在的理由：P1 期间服务端接口由 B 线**并行**实现（见 `docs/drafts/P1-执行计划.md`），
  * 移动端不能等它。契约已冻结（`packages/shared/contracts`），所以界面可以
  * 照契约先把形状搭出来。
  *

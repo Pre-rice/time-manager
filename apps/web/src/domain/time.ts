@@ -3,7 +3,7 @@ import { createBusinessTimeZone, type BusinessTimeZone } from '@tm/shared'
 /**
  * 业务时区显示层 —— 界面做「日期归属」与格式化时**唯一**的入口。
  *
- * 依据 `docs/数据一致性与任务可靠性设计.md` §四：
+ * 依据 `docs/drafts/数据一致性与任务可靠性设计.md` §四：
  *   - 存储一律 UTC；代码内部一律 UTC；
  *   - 「今天」「今日日程」这类**业务日期**按配置的业务时区计算，**只有一处**做这个换算；
  *   - 客户端**不自己猜**时区：`tzid` 来自 `GET /health` 的 `timezone` 字段。

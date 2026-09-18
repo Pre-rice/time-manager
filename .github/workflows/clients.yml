@@ -1,6 +1,6 @@
 name: 客户端构建
 
-# 职责边界（见 ARCHITECTURE.md 部署与交付、docs/P0-契约与骨架设计.md §9.2）：
+# 职责边界（见 ARCHITECTURE.md 部署与交付、docs/drafts/P0-契约与骨架设计.md §9.2）：
 #   - **测试与 typecheck 主要由 Vercel 承担** —— 它们前置在 Vercel 的构建命令里，
 #     因为 Vercel 才是部署入口，测试不过就不该部署。
 #   - 这里负责**客户端**（Windows / Android）的构建 ——
