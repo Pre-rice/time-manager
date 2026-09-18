@@ -15,8 +15,8 @@ import {
 import { occurrenceId } from '@tm/shared/contracts'
 // ⚠️ 值导入：缓存读回来时要按契约校验一遍（`parseSemester`）
 import { currentSemesterSchema } from '@tm/shared/contracts'
-import { addDays } from '../domain/time.js'
-import { ApiRequestError, ContractViolationError } from './http/errors.js'
+import { addDays } from '../../domain/time.js'
+import { ApiRequestError, ContractViolationError } from '../http/errors.js'
 import {
   AUTH_ERROR_ID,
   CREDENTIAL_ERROR_ID,
@@ -35,7 +35,7 @@ import {
   type RefreshOutcome,
   type SessionState,
   type SyncSummary,
-} from './queryClient/types.js'
+} from './types.js'
 
 /**
  * 查询层 —— 本地缓存、失效规则、乐观更新。

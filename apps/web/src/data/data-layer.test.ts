@@ -39,7 +39,7 @@ describe('P1-C 数据层的结构', () => {
   })
 
   it('契约里的 CONTRACT_SCHEMA_VERSION 被数据层真正消费（不是只定义不用）', () => {
-    const source = readFileSync(join(dataDir, 'queryClient.ts'), 'utf8')
+    const source = readFileSync(join(dataDir, 'query', 'client.ts'), 'utf8')
     // 必须真用在校验比较上，而不是只 import
     expect(source).toMatch(/version\s*!==\s*CONTRACT_SCHEMA_VERSION/)
   })

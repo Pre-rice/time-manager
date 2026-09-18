@@ -1,13 +1,13 @@
 /**
  * 查询层的**对外形状与错误翻译**。
  *
- * 为什么单独一个文件（2026-09-18 整理）：`queryClient.ts` 有 2000 行，而其中
+ * 为什么单独一个文件（2026-09-18 整理）：`query/client.ts` 有 2000 行，而其中
  * 三百行是**类型、常量与两个纯函数**（`LoadState` / `AppSnapshot` / `QueryClient` 接口、
  * `EMPTY_SNAPSHOT`、`toLoadError`、`messageOf`、两个 `writeErrors` 的 id）——
  * 界面组件（`SyncStatusLine` / `DataState` / `ConflictBanner` …）只需要这一层，
  * 却被迫 import 整个 2000 行的数据层。
  *
- * ⛔ 这里**不放**任何需要运行时状态的东西：工厂、缓存、轮询都还在 `queryClient.ts` 里。
+ * ⛔ 这里**不放**任何需要运行时状态的东西：工厂、缓存、轮询都还在 `query/client.ts` 里。
  */
 
 import type {

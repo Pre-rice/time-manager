@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import type { LoadState, SyncSummary } from '../data/queryClient/types.js'
+import type { LoadState, SyncSummary } from '../data/query/types.js'
 import type { Clock } from '../domain/time.js'
 import { formatRelative } from '../domain/time.js'
 import styles from './SyncStatusLine.module.css'

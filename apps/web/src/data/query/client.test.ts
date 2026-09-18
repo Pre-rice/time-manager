@@ -1,11 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { CONTRACT_SCHEMA_VERSION, type EventOccurrence } from '@tm/shared/contracts'
-import { createQueryClient } from './queryClient.js'
-import type { QueryClient } from './queryClient/types.js'
-import { MemoryStorageAdapter, type StorageAdapter } from './storage.js'
-import { createMockApiClient } from './mock/mockApiClient.js'
-import { createClock } from '../domain/time.js'
-import type { Clock } from '../domain/time.js'
+import { createQueryClient } from './client.js'
+import type { QueryClient } from './types.js'
+import { MemoryStorageAdapter, type StorageAdapter } from '../storage.js'
+import { createMockApiClient } from '../mock/mockApiClient.js'
+import { createClock } from '../../domain/time.js'
+import type { Clock } from '../../domain/time.js'
 
 /**
  * 查询层的测试 —— `docs/drafts/客户端主干与鉴权设计.md` §三 的**六条规则**逐条覆盖。

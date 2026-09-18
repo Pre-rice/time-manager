@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { loginRequestSchema, registerRequestSchema } from '@tm/shared/contracts'
 import { useAppSnapshot, useRuntime } from '../app/runtime.js'
-import { AUTH_ERROR_ID } from '../data/queryClient/types.js'
+import { AUTH_ERROR_ID } from '../data/query/types.js'
 import { useSubmitState } from '../components/Dialog.js'
 import styles from './LoginPage.module.css'
 
