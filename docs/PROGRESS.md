@@ -101,22 +101,24 @@ pnpm --filter web smoke       # 端到端冒烟（要上面两个都起着）
 > 所以「CI 里起个 Postgres 容器」要先动核心写入路径；② Neon 官方的 `wsproxy` 确实能让
 > WebSocket 驱动连上本机 Postgres，卡点只在 `batch`。）
 
-### 🟡 Android：原生工程与 APK 现在不在磁盘上（要重编）
+### 🟡 Android：APK 已重编（2026-09-18 实测 1m 14s / 45.9 MB）；「装进模拟器」还没验
 
-`apps/mobile/android/` 被 git 忽略（Expo 的 CNG，`expo prebuild` 生成），它和里面编出来的 debug APK
-随 `p1` worktree 一起被删掉了 —— 那是合并的副作用，如实记在这里。
-
-**能编出来这件事本身验证过**（`BUILD SUCCESSFUL in 54s`、45.9 MB）；那道坎是 Windows 的 MAX_PATH，
-解药是 `pnpm-workspace.yaml` 的 `virtualStoreDir`（**本机绝对路径，换机器要改**）。命令：
+`apps/mobile/android/` 被 git 忽略（Expo 的 CNG，`expo prebuild` 生成）。它在 2026-09-18
+随 `p1` worktree 被删过一次，**同日已按下面这套命令重新编出来**：
 
 ```powershell
 cd apps/mobile
-npx expo prebuild --platform android
-cd android; ./gradlew assembleDebug -PreactNativeArchitectures=x86_64    # 模拟器
-           ./gradlew assembleDebug -PreactNativeArchitectures=arm64-v8a  # 真机
+npx expo prebuild --platform android      # 需要 $env:NODE_OPTIONS='--use-system-ca'
+cd android; .\gradlew.bat assembleDebug -PreactNativeArchitectures=x86_64    # 模拟器
+           .\gradlew.bat assembleDebug -PreactNativeArchitectures=arm64-v8a  # 真机
 ```
 
-**从来没验过的**：APK 装进模拟器跑起来（之前跑通的是 Metro 热更那一路）。
+（Gradle 那一步需要 `$env:GRADLE_OPTS='-Djavax.net.ssl.trustStoreType=WINDOWS-ROOT'`。
+产物：`apps/mobile/android/app/build/outputs/apk/debug/app-debug.apk`。那道老坎是 Windows 的 MAX_PATH，
+解药是 `pnpm-workspace.yaml` 的 `virtualStoreDir` —— **本机绝对路径，换机器要改**。）
+
+**还没验的两件**：① 把这个 APK 装进模拟器跑起来；② ⚠️ 它是 **debug 包、依赖 Metro**
+（不起 `expo start` 会红屏），所以「脱离 Metro 单独跑」得做 release 构建 + 签名 —— 那属 P4，要先定签名方式。
 **要「clone 下来就能编」**就得改走 bare workflow（把 `apps/mobile/.gitignore` 里的 `/android` 去掉、原生工程入库）—— 要改说一声。
 
 ### 🟡 已知缺口（不影响当前使用）
