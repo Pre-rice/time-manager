@@ -24,11 +24,11 @@ import { events, ingestFailures, semesters, tasks } from '../src/db/schema.js'
 import { CredentialsService } from '../src/services/credentials.js'
 import {
   courseActivityExternalId,
-  createRedactor,
   examExternalId,
   resolveSemester,
   semesterScopePrefix,
-} from '../src/services/fudanSync.js'
+} from '../src/services/fudanSync/rules.js'
+import { createRedactor } from '../src/services/fudanSync/redact.js'
 import type { ElearningFetchFn, FudanFetchFn } from '../src/types.js'
 import {
   createTestActor,

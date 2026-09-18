@@ -1,22 +1,18 @@
 import { and, eq, inArray, isNull, sql } from 'drizzle-orm'
 import {
   FUDAN_TZID,
-  FudanError,
-  FudanValidationError,
   buildRecurrence,
   scheduleActivity,
   type FudanCourse,
-  type FudanCourseActivity,
   type FudanExam,
   type FudanPeriod,
   type FudanSemester,
   type FudanUnscheduledExam,
 } from '@tm/shared/fudan'
-import { fetchFudanData, type FudanFetchResult } from '@tm/shared/fudan/fetch'
-import type { ElearningAssignment, ElearningTerm } from '@tm/shared/elearning'
-import type { BusinessTimeZone } from '@tm/shared'
+import { fetchFudanData } from '@tm/shared/fudan/fetch'
+import type { ElearningAssignment } from '@tm/shared/elearning'
 import { fetchElearningData } from '@tm/shared/elearning/fetch'
-import type { FailureSource, FailureStage, JobRun } from '@tm/shared/contracts'
+import type { FailureSource, JobRun } from '@tm/shared/contracts'
 import type { Database } from '../db/client.js'
 import { events, tasks } from '../db/schema.js'
 import { CredentialsService } from './credentials.js'
@@ -59,17 +55,26 @@ import type { AppDeps, ElearningFetchFn, FudanFetchFn } from '../types.js'
  * 字符串，**一律先过脱敏器** —— 为什么这不是「小心一点就行」，见 `createRedactor`。
  */
 
-/** 隐去凭据后的占位文本。用中文全角方括号，避免与正常内容混淆 */
-const REDACTED = '［已隐去］'
-
-/**
- * `external_id` 的分段分隔符。
- *
- * 格式（第一条分段固定是**学期 id**）：
- *   - 课程：`<学期 id>|course|<lessonId>|<星期几>-<起始节>-<结束节>`
- *   - 考试：`<学期 id>|exam|<考试名>|<开始时刻 ISO>`
- */
-const EXTERNAL_ID_SEP = '|'
+import {
+  createRedactor,
+  failureOf,
+  type PendingFailure,
+  type Redactor,
+} from './fudanSync/redact.js'
+import {
+  courseActivityExternalId,
+  elearningExternalId,
+  elearningScopePrefix,
+  examExternalId,
+  resolveSemester,
+  semesterScopePrefix,
+} from './fudanSync/rules.js'
+import {
+  assignmentDescription,
+  courseDescription,
+  examDescription,
+  formatTermRange,
+} from './fudanSync/describe.js'
 
 /** 一次运行的统计键。落进 `job_runs.stats`，同步状态页据此显示「这次做了什么」 */
 const STAT_KEYS = [
@@ -93,230 +98,6 @@ function emptyStats(): Record<StatKey, number> {
   for (const key of STAT_KEYS) stats[key] = 0
   return stats
 }
-
-// ─────────────────────────────────────────────────────────────────────────────
-// 脱敏
-// ─────────────────────────────────────────────────────────────────────────────
-
-/**
- * 造一个「把凭据从字符串里抠掉」的函数。
- *
- * ## 为什么必须有它，而不是「写日志的时候注意一点」
- *
- * 1. `FudanAuthError` 失败时会把 `itemRef` 设成**学号**（`auth.ts` 里就是这么写的），
- *    而这个字段会被原样写进 `ingest_failures.item_ref`；
- * 2. CAS 登录被拒时，服务端返回的是**把刚提交的表单原样回显的登录页**，
- *    那里面有 `<input name="username" value="…">`，`FudanAuthError.actual`
- *    存的正是这段原文；
- * 3. 而 `ingest_failures` 会被 `/sync/status` **原样返回给客户端**。
- *
- * 三条连起来 = 「密码只进不出」这条纪律会被一次登录失败直接越过。
- * 所以脱敏放在**写库之前**这一处，而不是指望每个报错点自己记得。
- *
- * ⚠️ 代价如实说明：口令很短时（极端如 1 个字符），消息里同名的字符会被一并隐去，
- * 让报错变得难读。这是刻意的取舍 —— **宁可难看，不可泄露**。
- *
- * @param secrets 明文凭据。空串会被忽略（`replace` 空串会把每个字符之间都插入占位符）
- */
-export function createRedactor(secrets: readonly string[]): (text: string | null) => string | null {
-  const real = secrets.filter((secret) => secret.length > 0)
-  return (text: string | null): string | null => {
-    if (text === null) return null
-    let out = text
-    for (const secret of real) out = out.split(secret).join(REDACTED)
-    return out
-  }
-}
-
-/** 脱敏器的形状（写成别名是为了在方法签名里读起来清楚） */
-type Redactor = (text: string | null) => string | null
-
-/** 一条待写入的失败条目（还没脱敏、还没截断） */
-interface PendingFailure {
-  source: FailureSource
-  stage: FailureStage
-  message: string
-  itemRef: string | null
-  expected: string | null
-  actual: string | null
-}
-
-/**
- * 把一个抛出来的异常翻译成失败条目。
- *
- * - `FudanError` 自带 `stage` / `source` / `actual` / `expected`（`errors.ts` 里
- *   那张表定死了「哪种错误对应哪个 stage」），照抄即可 —— 这里**不重新判断**
- *   它属于哪一类，判断权在抛错的那一层。
- * - 其余错误（写库失败、代码 bug）落到 `stage: 'validate'`。
- *   ⚠️ 这是**将就**：`FAILURE_STAGES` 是一个已冻结的枚举
- *   （`fetch | auth | parse | validate | ai_generate`），里面没有「落库」这一档，
- *   而加一档要同时改契约、数据库 CHECK 与三端 —— 不在服务端这一层的权限内。
- *   所以**真实性质写在 `message` 里**（「写库失败：…」），stage 只当粗分类用。
- */
-export function failureOf(
-  cause: unknown,
-  fallback: { source: FailureSource; itemRef: string | null },
-): PendingFailure {
-  if (cause instanceof FudanError) {
-    return {
-      source: cause.source,
-      stage: cause.stage,
-      message: cause.message,
-      // ⚠️ `itemRef` 可能是学号（`FudanAuthError` 就是这么填的）—— 由调用方脱敏
-      itemRef: cause.itemRef ?? fallback.itemRef,
-      expected: cause.expected,
-      actual: cause.actual,
-    }
-  }
-
-  const detail = cause instanceof Error ? `${cause.name}: ${cause.message}` : String(cause)
-  return {
-    source: fallback.source,
-    stage: 'validate',
-    message: `处理这条数据时出错（不是解析器报的错，见 actual）：${detail}`,
-    itemRef: fallback.itemRef,
-    expected: null,
-    actual: detail,
-  }
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// 纯函数：学期判定与 external_id
-// ─────────────────────────────────────────────────────────────────────────────
-
-/**
- * 判定这次抓到的数据属于**哪个学期** —— 「第几周从哪天开始」的唯一依据。
- *
- * 三条规则（都不猜）：
- *   1. 课表页给了 `currentSemesterId` 且能在学期列表里找到 → 用它；
- *   2. 没给，但学期列表里**只有一个**学期 → 用它（此时不存在歧义，谈不上猜）；
- *   3. 其余情况**抛错**。
- *
- * 为什么多个学期时宁可整轮失败也不挑一个：挑错的后果是**整学期的课错位若干周**，
- * 而且错得很像对的（时间看着都合理）。旧项目正是在这一步用
- * `compute_semester_start()` **估算**学期起始日，成为事故源头
- * （见 `docs/架构复核.md`）。宁可这一轮什么都没抓到、并且明确告诉用户。
- *
- * @throws {FudanValidationError} 学期列表为空 / 当前学期 id 对不上 / 有多个学期却没说哪个是当前
- */
-export function resolveSemester(fetched: FudanFetchResult): FudanSemester {
-  const { semesters, currentSemesterId } = fetched
-
-  if (semesters.length === 0) {
-    throw new FudanValidationError(
-      '抓取结果里一个学期都没有 —— 没有学期起始日就无法把「第几周」换算成日期，' +
-        '不估算一个日期顶替（旧项目估错过，整学期的课都会错位）。',
-      { expected: '至少一个学期（含 startDate）', actual: '（空）', source: 'fudan_course' },
-    )
-  }
-
-  if (currentSemesterId !== null) {
-    const matched = semesters.find((semester) => semester.id === currentSemesterId)
-    if (matched !== undefined) return matched
-
-    throw new FudanValidationError(
-      `课表页给出的当前学期 id（${currentSemesterId}）不在学期列表里。` +
-        `列表里是：${semesters.map((s) => s.id).join('、')}。` +
-        `对不上说明教务的页面结构变了 —— 不替它挑一个学期。`,
-      {
-        expected: `学期列表含 ${currentSemesterId}`,
-        actual: semesters.map((s) => s.id).join('、'),
-        source: 'fudan_course',
-      },
-    )
-  }
-
-  const only = semesters[0]
-  if (semesters.length === 1 && only !== undefined) return only
-
-  throw new FudanValidationError(
-    `课表页没有给出「当前学期」，而学期列表里有 ${semesters.length} 个学期 —— ` +
-      `挑一个来用就是猜，猜错的后果是**整学期的课错位若干周**且看起来很正常。` +
-      `所以这里整轮失败：需要教务页恢复 currentSemesterId，或由人指定学期。`,
-    {
-      expected: '课表页里有 currentSemesterId，或学期列表只有一个学期',
-      actual: `currentSemesterId=null，学期数=${semesters.length}`,
-      source: 'fudan_course',
-    },
-  )
-}
-
-/**
- * 一个上课时间槽的 `external_id`。
- *
- * 为什么这么拼（见 `docs/数据一致性与任务可靠性设计.md` §5.2 的方案与 D10 的原则）：
- *   - **教务侧 id 优先**：`lessonId` 是教务给的课程标识，不用标题反推；
- *   - **必须含学期**：不含的话「高等数学 A」在下一学期会**覆盖**这一学期那条
- *     （旧项目正是踩了这个坑，只能把学期名塞进备注兜着）；
- *   - **必须含时间槽**：一门课的每个时间槽是一条 `events` 行（周次用 RRULE 表达），
- *     不含时间槽的话同一门课的几个时段会互相覆盖。
- *   - **必须含周次**（2026-09-18 新增第 5 段）：真实数据里**同一门课、同一时间槽、
- *     周次不同**是多条不同的 activity（思想道德与法治在周二 11-13 节有三条，
- *     周次分别是单周、4/8/12/15、6/9/13）。不含周次的话它们会互相覆盖 ——
- *     那正是「丢数据」。判据见 `docs/复旦教务抓取设计.md` D4。
- */
-export function courseActivityExternalId(
-  semesterId: string,
-  activity: Pick<FudanCourseActivity, 'lessonId' | 'weekday' | 'startUnit' | 'endUnit' | 'weeks'>,
-): string {
-  const weeks = [...new Set(activity.weeks)].sort((a, b) => a - b).join(',')
-  return [
-    semesterId,
-    'course',
-    activity.lessonId,
-    `${activity.weekday}-${activity.startUnit}-${activity.endUnit}`,
-    weeks,
-  ].join(EXTERNAL_ID_SEP)
-}
-
-/**
- * 一场考试的 `external_id`。
- *
- * ⚠️ **教务侧没有给出考试 id**（`FudanExam` 里没有这个字段，旧项目当年也只能按
- * 标题 + 时间匹配）。所以只能走「业务字段拼哈希」那条路，这里选的是
- * **学期 + 考试名 + 开始时刻**。
- *
- * 为什么不只用「学期 + 考试名」：同一学期同名考试是存在的（分班考、多个考场），
- * 只按名字做键会让它们**互相覆盖** —— 那是**丢数据**，比多一条记录严重得多。
- *
- * 代价如实说明：**考试改期会留下一条被标 `missingFromSource` 的旧记录**，
- * 同时出现一条新记录。这是「不丢数据」换来的代价，而且它是**可见的**
- * （同步后会看到「教务侧已不可见」的提示），不是静默的。
- */
-export function examExternalId(
-  semesterId: string,
-  exam: Pick<FudanExam, 'title' | 'startAt'>,
-): string {
-  return [semesterId, 'exam', exam.title, exam.startAt.toISOString()].join(EXTERNAL_ID_SEP)
-}
-
-/** 某个学期的 `external_id` 前缀 —— 用于把「教务侧已不可见」的判定**限定在本次抓取的范围内** */
-export function semesterScopePrefix(semesterId: string): string {
-  return `${semesterId}${EXTERNAL_ID_SEP}`
-}
-
-/**
- * 一条 eLearning 作业的 `external_id`。
- *
- * 格式：`elearning|<Canvas 学期 id>|<课程 id>|<作业 id>`
- *
- * 为什么带学期：`missingFromSource` 的判定要**限定在本次学期**内
- * （否则每次同步都会把以往学期的作业全标成「已不可见」）。
- * 为什么用 Canvas 的两个 id 而不是标题：标题会改，改一次就变成「删一条 + 加一条」。
- */
-export function elearningExternalId(
-  termId: string,
-  courseId: string,
-  assignmentId: string,
-): string {
-  return ['elearning', termId, courseId, assignmentId].join(EXTERNAL_ID_SEP)
-}
-
-/** 某个 eLearning 学期的 `external_id` 前缀 */
-export function elearningScopePrefix(termId: string): string {
-  return `elearning${EXTERNAL_ID_SEP}${termId}${EXTERNAL_ID_SEP}`
-}
-
 // ─────────────────────────────────────────────────────────────────────────────
 // 落库
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1142,99 +923,4 @@ export class FudanSyncService {
 
     return updated.length
   }
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// 描述文本：教务给了、而 events 没有专门列的信息
-// ─────────────────────────────────────────────────────────────────────────────
-
-/**
- * 课程的补充信息（教师、周次原文、学分…）。
- *
- * 为什么写进 `description`：`events` 表里没有「教师 / 学分 / 课程性质」这些列，
- * 而**丢字段是不允许的**（铁律）。description 是唯一能承载它们的地方。
- *
- * 为什么连**周次原文**也存：RRULE 是它的等价表达，但「原文」是将来重新推算的
- * 依据（节次 → 时刻的对照表哪天改了，只有原文还在才能重算）。
- */
-function courseDescription(course: FudanCourse, activity: FudanCourseActivity): string | null {
-  const lines: string[] = []
-
-  const teachers = activity.teachers.length > 0 ? activity.teachers : course.teachers
-  if (teachers.length > 0) lines.push(`教师：${teachers.join('、')}`)
-
-  lines.push(`周次：${activity.weekIndexesRaw}`)
-
-  const meta: string[] = []
-  if (course.credits !== null) meta.push(`学分 ${course.credits}`)
-  if (course.courseCode !== null) meta.push(`课程代码 ${course.courseCode}`)
-  if (course.courseType !== null) meta.push(course.courseType)
-  if (meta.length > 0) lines.push(meta.join(' · '))
-
-  return lines.length === 0 ? null : lines.join('\n')
-}
-
-/**
- * eLearning 作业的补充信息 —— **只写 `tasks` 表里没有对应列的东西**。
- *
- * 截止时间由 `tasks.deadline` 承担（= `due_at ?? lock_at`），所以这里**不重复它**，
- * 只补两样：
- *   - `unlock_at`（什么时候可以开始交）
- *   - `lock_at`（最后可交时间）—— 仅当它与截止时间**不是同一个时刻**时才有信息量
- *     （数据结构 Lab 2：应交 09-22、最后可交 09-29）
- *
- * 时间按**业务时区**格式化：用户在界面上看到的是北京时间，
- * 而不是 UTC 的 `2026-09-21T15:59:59Z`。
- */
-function assignmentDescription(
-  tz: BusinessTimeZone,
-  assignment: ElearningAssignment,
-): string | null {
-  // 第一条永远是**含教学班号的完整课程名**：标题里只留了课程名，
-  // 班号（`CS99901.04`）与教务那边的 `lessonCode` 是同一个东西，
-  // 丢掉它就没法把作业和课表上的那门课对上。
-  const lines: string[] = [`课程：${assignment.courseName}`]
-
-  if (assignment.unlockAt !== null) {
-    lines.push(`可开始提交：${formatBusinessStamp(tz, assignment.unlockAt)}`)
-  }
-  if (
-    assignment.lockAt !== null &&
-    (assignment.deadline === null || assignment.lockAt.getTime() !== assignment.deadline.getTime())
-  ) {
-    lines.push(`最后可交：${formatBusinessStamp(tz, assignment.lockAt)}`)
-  }
-
-  const meta: string[] = []
-  if (assignment.submissionTypes.length > 0) meta.push(assignment.submissionTypes.join('/'))
-  if (assignment.pointsPossible !== null) meta.push(`满分 ${String(assignment.pointsPossible)}`)
-  if (meta.length > 0) lines.push(meta.join(' · '))
-
-  if (assignment.htmlUrl !== null) lines.push(assignment.htmlUrl)
-
-  return lines.length === 0 ? null : lines.join('\n')
-}
-
-/** 业务时区下的一条时刻，形如 `2026-09-22 23:59` */
-function formatBusinessStamp(tz: BusinessTimeZone, at: Date): string {
-  const dt = tz.toBusinessDateTime(at)
-  const pad = (value: number): string => String(value).padStart(2, '0')
-  return `${String(dt.year)}-${pad(dt.month)}-${pad(dt.day)} ${pad(dt.hour)}:${pad(dt.minute)}`
-}
-
-/** 学期在失败条目里的展示：`2026-08-23 ~ 2027-01-17`（业务时区日期） */
-function formatTermRange(term: ElearningTerm): string {
-  const day = (at: Date | null): string => (at === null ? '?' : at.toISOString().slice(0, 10))
-  return `${day(term.startAt)} ~ ${day(term.endAt)}`
-}
-
-/** 考试的补充信息（座位号、监考教师、原始时间文本）—— 理由同 `courseDescription` */
-function examDescription(exam: FudanExam): string | null {
-  const parts: string[] = []
-  if (exam.seat !== null) parts.push(`座位号：${exam.seat}`)
-  if (exam.teachers.length > 0) parts.push(`监考：${exam.teachers.join('、')}`)
-  if (exam.dateRaw.length > 0 || exam.timeRangeRaw.length > 0) {
-    parts.push(`原始时间：${exam.dateRaw} ${exam.timeRangeRaw}`.trim())
-  }
-  return parts.length === 0 ? null : parts.join('；')
 }
