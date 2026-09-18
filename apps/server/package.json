@@ -14,7 +14,7 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
-    "lint": "eslint src",
+    "lint": "echo \"暂无 lint：仓库没装 eslint、也没有配置（见 docs/PROGRESS.md 的已知缺口）\"",
     "db:generate": "node --env-file=../../.env scripts/db-cli.mjs generate",
     "db:migrate": "node --env-file=../../.env scripts/migrate.mjs",
     "db:check": "node --env-file=../../.env scripts/db-cli.mjs check",

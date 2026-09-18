@@ -11,7 +11,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "smoke": "playwright-cli run-code --filename=scripts/smoke.mjs",
-    "lint": "eslint src"
+    "lint": "echo \"暂无 lint：仓库没装 eslint、也没有配置（见 docs/PROGRESS.md 的已知缺口）\""
   },
   "dependencies": {
     "@tm/shared": "workspace:*",

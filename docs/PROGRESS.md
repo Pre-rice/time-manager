@@ -34,16 +34,17 @@
 
 ## 一句话现状
 
-**代码是好的（651 个测试全绿），Web 与桌面端能连真后端跑，Android APK 也编出来了（Windows 路径长度那道坎已过，见「这一轮做完的」）。**
+**代码是好的（636 个测试全绿），Web 与桌面端能连真后端跑；Android 端在模拟器里跑通过（Metro 热更），但那边的原生工程与 APK 现在不在磁盘上（见「待办」里的说明）。**
 
 ```
 pnpm -r typecheck        exit 0
-packages/shared          242 passed
-apps/server              146 passed
-apps/web                 149 passed
+pnpm -r lint             exit 0（四个包都如实说明「暂无 lint」，见「已知缺口」）
+packages/shared          210 passed
+apps/server              155 passed
+apps/web                 157 passed
 apps/mobile              114 passed
 ──────────────────────────────────
-合计                     651 passed
+合计                     636 passed
 ```
 
 ---
@@ -217,12 +218,26 @@ pnpm --filter web smoke
 细节、决策与真机验收见 [eLearning接入调研.md](./eLearning接入调研.md)。
 **还没做的是「在界面上点一次同步，把待办真落进库」** —— 那一步留给你（和教务那次一样）。
 
-### 🟡 APK 编出来了，但还没装进模拟器跑过
+### 🟡 Android：原生工程与 APK 现在不在磁盘上（要重编）
 
-产物：`apps/mobile/android/app/build/outputs/apk/debug/app-debug.apk`（45.9 MB）。
-只编了 **x86_64**（模拟器用）；真机要另编 **arm64-v8a**。
+**2026-09-18 的事实**：`apps/mobile/android/` 被 git 忽略（Expo 的 CNG，见 `apps/mobile/.gitignore`），
+所以它和在里面编出来的 debug APK **随 `p1` worktree 一起被删掉了** —— 那是这次合并的副作用，如实记在这里。
 
-（Windows 路径长度那个坎的经过和结论，记在「这一轮做完的」里。）
+**能编出来这件事本身是验证过的**（`BUILD SUCCESSFUL in 54s`、45.9 MB），路径长度那道坎的结论
+记在「这一轮做完的」里（关键是 `pnpm-workspace.yaml` 的 `virtualStoreDir`，**与 android/ 无关**）。
+要 APK 就重新生成 + 重新编，命令写在 `apps/mobile/.gitignore` 的注释里：
+
+```powershell
+cd apps/mobile
+npx expo prebuild --platform android
+cd android; ./gradlew assembleDebug -PreactNativeArchitectures=x86_64      # 模拟器
+           ./gradlew assembleDebug -PreactNativeArchitectures=arm64-v8a    # 真机
+```
+
+**一件仍没验的事**：APK **从没装进模拟器跑过**（之前跑通的是 Metro 热更那一路）。
+
+**如果你要「clone 下来就能编」**：把 `apps/mobile/.gitignore` 里 `/android`、`/ios` 两行去掉、
+把原生工程入库即可（那是 bare workflow）。当前选的是 CNG，所以我没替你入库 —— 要改说一声。
 
 ### 🟠 取消掉的单次发生：「恢复」的界面入口还没做
 
@@ -245,6 +260,8 @@ pnpm --filter web smoke
 | **Serverless `waitUntil` 没接** | 后台抓取默认就地 fire-and-forget，只在 `serve.ts` 上有效 |
 | **不支持 `CREDENTIAL_MASTER_KEY` 轮换** | 换密钥后旧密文全解不开 |
 | **公网部署前必须先做** | 把注册邀请码加回来（现在能访问到服务的人都能注册）；注册与登录限流尚未实现 |
+| **没有静态检查（lint）** | 仓库**没装 eslint、也没有配置**。四个包的 `lint` 脚本原本写着 `eslint src`（跑必失败），2026-09-18 改成如实说明「暂无 lint」—— **不是修好了，是把假话去掉了**。要真上 lint，得先决定规则集（那是设计决策，不是顺手能加的） |
+| **`apps/mobile/android/` 不入库** | Expo 的 CNG（`expo prebuild` 生成）。代价已经发生过一次：原生工程与 APK 随 worktree 删除而消失。要「clone 就能编」就得改走 bare workflow（见「待办」里那条） |
 
 ---
 
