@@ -109,9 +109,7 @@ export function layoutDay(
 }
 
 /** 从日程发生里挑出全天的那些（按标题排序，让顺序稳定） */
-export function allDayOccurrences(
-  occurrences: readonly EventOccurrence[],
-): EventOccurrence[] {
+export function allDayOccurrences(occurrences: readonly EventOccurrence[]): EventOccurrence[] {
   return occurrences
     .filter((o) => o.isAllDay)
     .slice()

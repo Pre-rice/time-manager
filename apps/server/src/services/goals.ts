@@ -12,11 +12,7 @@
  */
 import { and, asc, eq, isNull } from 'drizzle-orm'
 import { goals } from '../db/schema.js'
-import {
-  type CreateGoalRequest,
-  type GoalRow,
-  type UpdateGoalRequest,
-} from '@tm/shared/contracts'
+import { type CreateGoalRequest, type GoalRow, type UpdateGoalRequest } from '@tm/shared/contracts'
 import { ConflictError, NotFoundError, ValidationError } from '../lib/errors.js'
 import { versionMatches } from '../lib/version.js'
 import { toGoalRow } from './mappers.js'

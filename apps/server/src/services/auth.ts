@@ -199,11 +199,7 @@ export interface LoginResponseWithToken extends LoginResponse {
   __token: string
 }
 
-function toCurrentUser(row: {
-  id: string
-  username: string
-  createdAt: Date
-}): CurrentUser {
+function toCurrentUser(row: { id: string; username: string; createdAt: Date }): CurrentUser {
   return { id: row.id, username: row.username, createdAt: row.createdAt.toISOString() }
 }
 

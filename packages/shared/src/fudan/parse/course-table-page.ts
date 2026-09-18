@@ -74,9 +74,8 @@ function parseSemesters(code: string, html: string): FudanSemester[] {
   const match = /\bvar\s+semesters\s*=\s*JSON\.parse\(\s*([\s\S]*?)\s*\)\s*;/.exec(code)
   if (match === null) {
     throw new FudanParseError(
-      '课表页里找不到 `var semesters = JSON.parse(…)` —— 教务改版了，' +
-        '不靠猜字段名继续。',
-      { expected: 'var semesters = JSON.parse(\'[…]\')', actual: snippet(html, 'semesters') },
+      '课表页里找不到 `var semesters = JSON.parse(…)` —— 教务改版了，' + '不靠猜字段名继续。',
+      { expected: "var semesters = JSON.parse('[…]')", actual: snippet(html, 'semesters') },
     )
   }
 
@@ -133,7 +132,9 @@ function parseCurrentSemesterId(
   const fromObject = currentSemesterIdFromObject(code, semesters)
   if (fromObject !== null) return fromObject
 
-  const select = /<select\b[^>]*\bid\s*=\s*["']allSemesters["'][^>]*>([\s\S]*?)<\/select>/i.exec(code)
+  const select = /<select\b[^>]*\bid\s*=\s*["']allSemesters["'][^>]*>([\s\S]*?)<\/select>/i.exec(
+    code,
+  )
   if (select === null) {
     throw new FudanParseError('课表页里找不到 `#allSemesters` 这个学期下拉框', {
       expected: '<select id="allSemesters">',

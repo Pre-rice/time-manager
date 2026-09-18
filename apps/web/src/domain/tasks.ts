@@ -60,11 +60,7 @@ export interface TaskGroup {
  * 为什么重要优先：`is_important` 是用户主动标的二元判断（不是自动算出来的
  * 优先级数字），它的语义就是「先看这个」。
  */
-export function groupTasks(
-  tasks: readonly TaskRow[],
-  clock: Clock,
-  today: string,
-): TaskGroup[] {
+export function groupTasks(tasks: readonly TaskRow[], clock: Clock, today: string): TaskGroup[] {
   const buckets = new Map<TaskSegment, TaskRow[]>()
   for (const segment of SEGMENT_ORDER) buckets.set(segment, [])
 

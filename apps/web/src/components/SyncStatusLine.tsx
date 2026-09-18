@@ -85,13 +85,7 @@ export function SyncStatusLine({
   )
 }
 
-function SyncDot({
-  status,
-  running,
-}: {
-  status: string | null
-  running: boolean
-}) {
+function SyncDot({ status, running }: { status: string | null; running: boolean }) {
   const tone = running ? 'running' : (status ?? 'none')
   return <span className={`${styles.dot} ${styles[tone] ?? ''}`} aria-hidden="true" />
 }
@@ -120,13 +114,7 @@ function describeRun(run: SyncSummary['lastRun'], clock: Clock): string {
   }
 }
 
-function FailureList({
-  failures,
-  clock,
-}: {
-  failures: SyncSummary['failures']
-  clock: Clock
-}) {
+function FailureList({ failures, clock }: { failures: SyncSummary['failures']; clock: Clock }) {
   return (
     <ul className={styles.failures}>
       {failures.map((failure) => (

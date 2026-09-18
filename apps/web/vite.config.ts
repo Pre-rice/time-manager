@@ -63,34 +63,34 @@ export default defineConfig({
        *   返回体末尾内联着 base64 的 sourcemap，解出来跟磁盘文件对一下 ——
        *   不一致就是这里说的「旧模块」，跟业务代码无关。
        *
-   * 恢复：**让 Vite 重新读一遍**。改一下本文件（Vite 会重启 dev server），
-   * 或者直接重启 `pnpm --filter web dev`；只刷新浏览器**没用**（旧模块在
-   * 服务端内存里，服务端对同一个 URL 连 `304` 都照旧回）。
-   *
-   * ── ⚠️ 2026-09-18 补记：**改 `packages/shared` 之后同样会这样** ──────────
-   *
-   * 症状（实测，排查了很久）：eLearning 的作业同步成功、库里 9 条待办都在、
-   * 直接用 curl 打 `/api/v1/tasks` 也是 **200**，但界面上的待办页一直显示
-   * 「刷新失败，下面显示的是本地缓存 … 无法连接服务端」，**刷新浏览器也没用**。
-   *
-   * 真因：`packages/shared/src/contracts` 里给 `RECORD_SOURCES` 加了 `elearning`，
-   * 但 **dev server 发出去的仍是改动前那一份**（`["manual","fudan","feishu"]`）。
-   * 于是客户端拿 zod 校验服务端返回的行时炸在 `source` 上，而那个错**不是**
-   * `ApiRequestError`，被 `toLoadError` 兜底成「无法连接服务端」——
-   * 看起来像「连不上后端」，实际上请求是 200。
-   *
-   * 本 dev server 的 root 是 `apps/web`，**`packages/shared` 在它外面**；
-   * 所以改 shared 的源码不会让这里的模块图失效。判别方法：
-   *   `curl "http://localhost:5173/@fs/<绝对路径>/packages/shared/src/contracts/index.ts"`
-   * 看服务端发出的那份里 `RECORD_SOURCES` 是不是最新取值 —— 跟磁盘上的对一下就知道了。
-   *
-   * 恢复：同样是**重启 dev server**（改本文件或重跑 `pnpm --filter web dev`）。
-   * **改完 shared 就重启一次 web dev server**，这条以后当规矩。
-   *
-   * ⚠️ 同一天又踩了一次（给「当前学期」加 `GET /api/v1/semester/current` 时）：
-   * 症状一模一样 —— 接口 `curl` 是 200、界面却报错。**改完 shared 必须重启**，
-   * 别指望刷新浏览器。
-   */
+       * 恢复：**让 Vite 重新读一遍**。改一下本文件（Vite 会重启 dev server），
+       * 或者直接重启 `pnpm --filter web dev`；只刷新浏览器**没用**（旧模块在
+       * 服务端内存里，服务端对同一个 URL 连 `304` 都照旧回）。
+       *
+       * ── ⚠️ 2026-09-18 补记：**改 `packages/shared` 之后同样会这样** ──────────
+       *
+       * 症状（实测，排查了很久）：eLearning 的作业同步成功、库里 9 条待办都在、
+       * 直接用 curl 打 `/api/v1/tasks` 也是 **200**，但界面上的待办页一直显示
+       * 「刷新失败，下面显示的是本地缓存 … 无法连接服务端」，**刷新浏览器也没用**。
+       *
+       * 真因：`packages/shared/src/contracts` 里给 `RECORD_SOURCES` 加了 `elearning`，
+       * 但 **dev server 发出去的仍是改动前那一份**（`["manual","fudan","feishu"]`）。
+       * 于是客户端拿 zod 校验服务端返回的行时炸在 `source` 上，而那个错**不是**
+       * `ApiRequestError`，被 `toLoadError` 兜底成「无法连接服务端」——
+       * 看起来像「连不上后端」，实际上请求是 200。
+       *
+       * 本 dev server 的 root 是 `apps/web`，**`packages/shared` 在它外面**；
+       * 所以改 shared 的源码不会让这里的模块图失效。判别方法：
+       *   `curl "http://localhost:5173/@fs/<绝对路径>/packages/shared/src/contracts/index.ts"`
+       * 看服务端发出的那份里 `RECORD_SOURCES` 是不是最新取值 —— 跟磁盘上的对一下就知道了。
+       *
+       * 恢复：同样是**重启 dev server**（改本文件或重跑 `pnpm --filter web dev`）。
+       * **改完 shared 就重启一次 web dev server**，这条以后当规矩。
+       *
+       * ⚠️ 同一天又踩了一次（给「当前学期」加 `GET /api/v1/semester/current` 时）：
+       * 症状一模一样 —— 接口 `curl` 是 200、界面却报错。**改完 shared 必须重启**，
+       * 别指望刷新浏览器。
+       */
       ignored: ['**/*.tmpdir/**', '**/.*.tmpdir/**', '**/*.tmp'],
     },
     proxy: {

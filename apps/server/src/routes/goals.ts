@@ -12,13 +12,7 @@ import {
 } from '@tm/shared/contracts'
 import { requireAuth } from '../middleware/auth.js'
 import { GoalsService } from '../services/goals.js'
-import {
-  checkValidation,
-  currentUserId,
-  handleServiceError,
-  ok,
-  serializeRow,
-} from './_shared.js'
+import { checkValidation, currentUserId, handleServiceError, ok, serializeRow } from './_shared.js'
 import type { AppVariables } from '../types.js'
 
 /** 长期目标路由。无查询参数 —— 目标数量天然很少，不做分页 */

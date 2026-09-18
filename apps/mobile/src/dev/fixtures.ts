@@ -340,8 +340,18 @@ export const FIXTURE_GOALS: GoalRow[] = [
 
 export const FIXTURE_MARKERS: CalendarMarker[] = [
   { id: 'c1111111-1111-4111-8111-111111111111', date: '2026-03-07', kind: 'custom', label: '校庆' },
-  { id: 'c2222222-2222-4222-8222-222222222222', date: '2026-04-05', kind: 'holiday', label: '清明节' },
-  { id: 'c3333333-3333-4333-8333-333333333333', date: '2026-04-06', kind: 'holiday', label: '清明节' },
+  {
+    id: 'c2222222-2222-4222-8222-222222222222',
+    date: '2026-04-05',
+    kind: 'holiday',
+    label: '清明节',
+  },
+  {
+    id: 'c3333333-3333-4333-8333-333333333333',
+    date: '2026-04-06',
+    kind: 'holiday',
+    label: '清明节',
+  },
   {
     id: 'c4444444-4444-4444-8444-444444444444',
     date: '2026-04-26',
@@ -416,7 +426,11 @@ export const FIXTURE_SYNC_STATUS: SyncStatusResponse = {
  * 所以 `recurrenceAt === startAt`、`exceptionId === null`。
  * 本文件不造假例外行（理由见 `eventRow()` 里那段说明）。
  */
-function expandFixtureRrule(event: EventRow, windowStart: Date, windowEnd: Date): EventOccurrence[] {
+function expandFixtureRrule(
+  event: EventRow,
+  windowStart: Date,
+  windowEnd: Date,
+): EventOccurrence[] {
   const base = event.startAt
   const duration = event.durationMin
   if (base === null || duration === null) return []

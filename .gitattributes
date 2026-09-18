@@ -1,21 +1,23 @@
-# 行尾统一为 LF
+# 统一行尾与文本属性
 #
-# 为什么必须显式声明：本仓库的 `core.autocrlf` 在本机为 true，
-# 于是「提交里存 CRLF、检出转 LF」，而 AI 的文件工具写的是 LF ——
-# 两边表示不同但内容相同，`git status` 会**永远**把这批文件显示成「已修改」，
-# 而 `git diff` 是空的。每次编辑都重现一次，既干扰复核也容易误判成真改动。
+# 起因（2026-09-18 整理）：`.prettierrc.json` 要求 LF，而本机 `core.autocrlf=true`
+# 让检出全变成 CRLF → `pnpm format:check` 对 **169 个文件**报错，每次提交还伴随
+# 一串 "CRLF will be replaced by LF" 警告 —— 一个纯噪音的假报警。
 #
-# `eol=lf` 让工作区与仓库**都用 LF**，表示与内容一致，假修改随之消失。
-# 这与四端的运行时无关：JS/TS/JSON/CSS/Markdown 都能正常处理 LF；
-# Windows 上的编辑器（VS Code 等）也不受影响。
+# 这里明确：**仓库里存 LF，检出也用 LF**。配合 `.prettierrc.json` 的
+# `endOfLine: "auto"`（让已经检出的 CRLF 工作区也能通过检查），
+# 换机器、换系统都不再出现这类假报警。
 * text=auto eol=lf
 
-# 二进制文件不做任何行尾转换
+# 二进制：`text=auto` 通常能认出来，这里显式写死，免得将来被当文本转换
 *.png binary
 *.jpg binary
 *.jpeg binary
+*.gif binary
 *.ico binary
-*.icns binary
+*.ttf binary
+*.woff binary
+*.woff2 binary
 *.jar binary
-*.aar binary
-*.wasm binary
+*.jks binary
+*.keystore binary

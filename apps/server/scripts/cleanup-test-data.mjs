@@ -23,7 +23,17 @@
 import { neon } from '@neondatabase/serverless'
 
 const APPLY = process.argv.includes('--apply')
-const PREFIXES = ['demo', 'seed', 'probe', 'pwprobe', 'smoke', 'e2euser', 'cred-tester', 'devcheck', 'tmp']
+const PREFIXES = [
+  'demo',
+  'seed',
+  'probe',
+  'pwprobe',
+  'smoke',
+  'e2euser',
+  'cred-tester',
+  'devcheck',
+  'tmp',
+]
 
 const sql = neon(process.env.DATABASE_URL)
 

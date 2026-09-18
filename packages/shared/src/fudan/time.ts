@@ -1,6 +1,11 @@
 import { createBusinessTimeZone } from '../time/index.js'
 import { FudanValidationError } from './errors.js'
-import { FUDAN_TZID, type FudanCourseActivity, type FudanPeriod, type FudanSemester } from './types.js'
+import {
+  FUDAN_TZID,
+  type FudanCourseActivity,
+  type FudanPeriod,
+  type FudanSemester,
+} from './types.js'
 
 /**
  * 复旦侧的**纯时间换算与重复规则生成**。
@@ -74,10 +79,10 @@ function parseIsoDate(value: string, context: string): number {
 function parseWallClock(value: string, context: string): number {
   const match = /^(\d{1,2}):(\d{2})$/.exec(value.trim())
   if (match === null) {
-    throw new FudanValidationError(
-      `${context} 不是 \`HH:MM\` 形式：${JSON.stringify(value)}`,
-      { expected: 'HH:MM', actual: value },
-    )
+    throw new FudanValidationError(`${context} 不是 \`HH:MM\` 形式：${JSON.stringify(value)}`, {
+      expected: 'HH:MM',
+      actual: value,
+    })
   }
   const hours = Number(match[1])
   const minutes = Number(match[2])
@@ -136,7 +141,10 @@ export function weekStartDate(semesterStartIso: string, week: number): string {
     throw new FudanValidationError(
       `学期起始日 ${semesterStartIso} 不是周日。复旦的周次从周日算起（见 types.ts 的 FudanSemester），` +
         `按周一起算会让整学期的课错位一天。所以这里整轮失败，等确认周历后再抓。`,
-      { expected: '周日', actual: `${semesterStartIso}（星期${'日一二三四五六'[new Date(base).getUTCDay()]}）` },
+      {
+        expected: '周日',
+        actual: `${semesterStartIso}（星期${'日一二三四五六'[new Date(base).getUTCDay()]}）`,
+      },
     )
   }
   const ms = base + (week - 1) * 7 * MS_PER_DAY
@@ -263,7 +271,10 @@ export function scheduleActivity(
     throw new FudanValidationError(
       `${context}：教务只给了半个时间（开始 ${String(activityStart)}、结束 ${String(activityEnd)}），` +
         `不拿节次表补另一半 —— 那就等于替它编一个时刻。`,
-      { expected: '开始与结束都给，或都不给', actual: `start=${String(activityStart)} end=${String(activityEnd)}` },
+      {
+        expected: '开始与结束都给，或都不给',
+        actual: `start=${String(activityStart)} end=${String(activityEnd)}`,
+      },
     )
   }
 

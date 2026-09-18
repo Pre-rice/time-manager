@@ -115,11 +115,7 @@ export function useFudanCredential(): FudanCredentialController {
 }
 
 /** 那一行的**值列**：状态 + 一个按钮（展开时按钮收起来，交给下面的「取消」） */
-export function FudanCredentialStatus({
-  credential,
-}: {
-  credential: FudanCredentialController
-}) {
+export function FudanCredentialStatus({ credential }: { credential: FudanCredentialController }) {
   const { clock } = useRuntime()
   const { state } = credential
 
@@ -206,11 +202,7 @@ export function FudanCredentialStatus({
  * **绝不在提交前先抹掉它**：那样用户连点两次保存，提示会「消失几毫秒再出现」，
  * 看起来像在闪（`LoginPage` 上真的踩到过这个 bug，改动记录在那里）。
  */
-export function FudanCredentialForm({
-  credential,
-}: {
-  credential: FudanCredentialController
-}) {
+export function FudanCredentialForm({ credential }: { credential: FudanCredentialController }) {
   // 两个框**永远是空的**（只进不出：契约不回显任何凭据字段）。
   // 刻意不接受任何初值 —— 没有「已存的值」这回事，也就没有回填的入口。
   const [username, setUsername] = useState('')

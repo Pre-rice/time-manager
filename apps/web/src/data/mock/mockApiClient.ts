@@ -58,12 +58,7 @@ import {
 } from '@tm/shared/contracts'
 import { addDays, type Clock } from '../../domain/time.js'
 import { applyExceptions, expandOccurrences, type OccurrenceException } from '@tm/shared/recurrence'
-import type {
-  CallOptions,
-  ConflictDetail,
-  DataSource,
-  EventMutationResult,
-} from '../types.js'
+import type { CallOptions, ConflictDetail, DataSource, EventMutationResult } from '../types.js'
 import { ApiRequestError } from '../http/errors.js'
 import { buildFixture, fakeUuid, type FixtureEvent } from './fixtures.js'
 
@@ -530,10 +525,7 @@ export class MockApiClient implements DataSource {
     })
   }
 
-  async listMarkers(
-    query: ListMarkersQuery,
-    options?: CallOptions,
-  ): Promise<ListMarkersResponse> {
+  async listMarkers(query: ListMarkersQuery, options?: CallOptions): Promise<ListMarkersResponse> {
     await this.tick(options)
     const year = query.year ?? Number(this.clock.businessDate(new Date()).slice(0, 4))
     return listMarkersResponseSchema.parse({
@@ -727,9 +719,7 @@ export class MockApiClient implements DataSource {
             { status: 409, code: 'state_conflict' },
           )
         }
-        const exceptions = this.events.filter(
-          (e) => !this.deleted.has(e.id) && e.seriesId === id,
-        )
+        const exceptions = this.events.filter((e) => !this.deleted.has(e.id) && e.seriesId === id)
         if (exceptions.length > 0) {
           throw new ApiRequestError(
             `这条系列还有 ${String(exceptions.length)} 条单次修改，不能改成「准备」` +
@@ -786,7 +776,12 @@ export class MockApiClient implements DataSource {
     if (new Date(current.updatedAt).getTime() > new Date(clientUpdatedAt).getTime()) {
       return {
         kind: 'conflict',
-        conflict: { ok: false, server: this.toEventRow(current), client: clientUpdatedAt, fields: [] },
+        conflict: {
+          ok: false,
+          server: this.toEventRow(current),
+          client: clientUpdatedAt,
+          fields: [],
+        },
       }
     }
 
@@ -890,9 +885,10 @@ export class MockApiClient implements DataSource {
     if (cancelled) this.cancelledOccurrences.add(merged.id)
     else this.cancelledOccurrences.delete(merged.id)
 
-    this.events = existing === undefined
-      ? [...this.events, merged]
-      : this.events.map((e) => (e.id === merged.id ? merged : e))
+    this.events =
+      existing === undefined
+        ? [...this.events, merged]
+        : this.events.map((e) => (e.id === merged.id ? merged : e))
 
     return { kind: 'ok', event: this.toEventRow(merged) }
   }
@@ -1269,8 +1265,7 @@ const UNAUTHORIZED_MESSAGE = '用户名或密码不正确'
  */
 function assertTimePair(startAt: string | null, durationMin: number | null): void {
   const bad =
-    (startAt === null) !== (durationMin === null) ||
-    (durationMin !== null && durationMin <= 0)
+    (startAt === null) !== (durationMin === null) || (durationMin !== null && durationMin <= 0)
   if (!bad) return
   throw new ApiRequestError('开始时间与时长必须同时给出或同时不给出，且时长要大于 0', {
     status: 400,

@@ -5,7 +5,12 @@ import {
   eventRowSchema,
   taskRowSchema,
 } from '@tm/shared/contracts'
-import { FIXTURE_EVENTS, FIXTURE_TASKS, FIXTURE_SYNC_STATUS, queryFixtureEvents } from './fixtures.js'
+import {
+  FIXTURE_EVENTS,
+  FIXTURE_TASKS,
+  FIXTURE_SYNC_STATUS,
+  queryFixtureEvents,
+} from './fixtures.js'
 
 /**
  * 假数据必须**真的符合契约**。
@@ -30,7 +35,9 @@ import { FIXTURE_EVENTS, FIXTURE_TASKS, FIXTURE_SYNC_STATUS, queryFixtureEvents 
 
 /** 把 zod 的校验结果变成可读的失败信息（保留原始 issue，不吞） */
 function assertParses<T>(
-  schema: { safeParse: (v: unknown) => { success: true; data: T } | { success: false; error: unknown } },
+  schema: {
+    safeParse: (v: unknown) => { success: true; data: T } | { success: false; error: unknown }
+  },
   value: unknown,
   what: string,
 ): T {

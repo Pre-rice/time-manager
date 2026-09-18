@@ -210,7 +210,9 @@ export function AiExtractPanel({ clock, rawText, onClose, onConfirm }: AiExtract
                         setPhase({
                           kind: 'ready',
                           items: phase.items.map((i) =>
-                            i.id === item.id ? { ...i, date: e.target.value, timeMissing: false } : i,
+                            i.id === item.id
+                              ? { ...i, date: e.target.value, timeMissing: false }
+                              : i,
                           ),
                         })
                       }
@@ -226,7 +228,9 @@ export function AiExtractPanel({ clock, rawText, onClose, onConfirm }: AiExtract
                         setPhase({
                           kind: 'ready',
                           items: phase.items.map((i) =>
-                            i.id === item.id ? { ...i, time: e.target.value, timeMissing: false } : i,
+                            i.id === item.id
+                              ? { ...i, time: e.target.value, timeMissing: false }
+                              : i,
                           ),
                         })
                       }

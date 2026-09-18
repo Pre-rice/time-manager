@@ -1,8 +1,4 @@
-import {
-  MemoryStorageAdapter,
-  type StorageAdapter,
-  type StorageResolution,
-} from '@tm/shared/data'
+import { MemoryStorageAdapter, type StorageAdapter, type StorageResolution } from '@tm/shared/data'
 
 /**
  * Web / Tauri 的**存储载体实现** —— 接口与策略在 `@tm/shared/data`，这里只有载体。

@@ -214,9 +214,7 @@ describe('currentUser', () => {
 
   it('401：翻译成 null（token 过期不是异常，界面该显示登录页）', async () => {
     const { port, ops } = await setupLoggedIn()
-    port.on('/api/v1/auth/me', () =>
-      jsonResponse(401, errorBody('unauthorized', '会话已过期')),
-    )
+    port.on('/api/v1/auth/me', () => jsonResponse(401, errorBody('unauthorized', '会话已过期')))
 
     await expect(ops.currentUser()).resolves.toBeNull()
   })
@@ -353,13 +351,9 @@ describe('register', () => {
     const { port, ops } = setup()
 
     // 空用户名：建不出「用户名为空」的账号 —— 那种账号既登不进去又占着唯一索引
-    await expect(ops.register({ username: '', password: 'abc' })).rejects.toThrow(
-      /用户名不能为空/,
-    )
+    await expect(ops.register({ username: '', password: 'abc' })).rejects.toThrow(/用户名不能为空/)
     // 空密码同理
-    await expect(ops.register({ username: 'alice', password: '' })).rejects.toThrow(
-      /密码不能为空/,
-    )
+    await expect(ops.register({ username: 'alice', password: '' })).rejects.toThrow(/密码不能为空/)
     // 两个都空
     await expect(ops.register({ username: '', password: '' })).rejects.toThrow()
 
@@ -373,9 +367,9 @@ describe('register', () => {
       jsonResponse(400, errorBody('validation_failed', '这个用户名已经被使用了')),
     )
 
-    await expect(
-      ops.register({ username: 'alice', password: 'password123' }),
-    ).rejects.toThrow(/这个用户名已经被使用了/)
+    await expect(ops.register({ username: 'alice', password: 'password123' })).rejects.toThrow(
+      /这个用户名已经被使用了/,
+    )
     await expect(store.read()).resolves.toEqual({ kind: 'ok', token: null })
   })
 
@@ -386,9 +380,9 @@ describe('register', () => {
       jsonResponse(200, { user: TEST_USER, expiresAt: '2026-10-14T02:00:00.000Z' }),
     )
 
-    await expect(
-      ops.register({ username: 'alice', password: 'password123' }),
-    ).rejects.toThrow(/响应不符合契约/)
+    await expect(ops.register({ username: 'alice', password: 'password123' })).rejects.toThrow(
+      /响应不符合契约/,
+    )
     await expect(store.read()).resolves.toEqual({ kind: 'ok', token: null })
   })
 
@@ -412,9 +406,9 @@ describe('register', () => {
      */
     const ops = createAuthOps(port)
 
-    await expect(
-      ops.register({ username: 'alice', password: 'password123' }),
-    ).rejects.toThrow(SecureStoreUnavailableError)
+    await expect(ops.register({ username: 'alice', password: 'password123' })).rejects.toThrow(
+      SecureStoreUnavailableError,
+    )
     // 失败路径上不许留下半个会话
     await expect(store.read()).resolves.toEqual({ kind: 'ok', token: null })
   })
@@ -428,7 +422,11 @@ describe('login', () => {
   it('成功后同样把 token 存下来', async () => {
     const { store, port, ops } = setup()
     port.on('/api/v1/auth/login', () =>
-      jsonResponse(200, { user: TEST_USER, expiresAt: '2026-10-14T02:00:00.000Z', token: TEST_TOKEN }),
+      jsonResponse(200, {
+        user: TEST_USER,
+        expiresAt: '2026-10-14T02:00:00.000Z',
+        token: TEST_TOKEN,
+      }),
     )
 
     const result = await ops.login({ username: 'alice', password: 'password123' })
@@ -443,9 +441,9 @@ describe('login', () => {
       jsonResponse(401, errorBody('unauthorized', '用户名或密码不正确')),
     )
 
-    await expect(
-      ops.login({ username: 'alic', password: 'password123' }),
-    ).rejects.toThrow(/用户名或密码不正确/)
+    await expect(ops.login({ username: 'alic', password: 'password123' })).rejects.toThrow(
+      /用户名或密码不正确/,
+    )
 
     // 关键：没有落到 register 上，也没有留下任何 token
     expect(port.requests[0]?.path).toBe('/api/v1/auth/login')
@@ -456,7 +454,11 @@ describe('login', () => {
   it('短密码也能登录：注册与登录的长度规则现在**完全一致**（都只有「不能为空」）', async () => {
     const { port, ops } = setup()
     port.on('/api/v1/auth/login', () =>
-      jsonResponse(200, { user: TEST_USER, expiresAt: '2026-10-14T02:00:00.000Z', token: TEST_TOKEN }),
+      jsonResponse(200, {
+        user: TEST_USER,
+        expiresAt: '2026-10-14T02:00:00.000Z',
+        token: TEST_TOKEN,
+      }),
     )
 
     /**
@@ -509,9 +511,7 @@ describe('logout', () => {
 
   it('服务端 401（会话早就没了）：失败照旧抛出，但本地 token 一样要清掉', async () => {
     const { store, port, ops } = await setupLoggedIn()
-    port.on('/api/v1/auth/logout', () =>
-      jsonResponse(401, errorBody('unauthorized', '会话无效')),
-    )
+    port.on('/api/v1/auth/logout', () => jsonResponse(401, errorBody('unauthorized', '会话无效')))
 
     await expect(ops.logout()).rejects.toThrow(/会话无效/)
     await expect(store.read()).resolves.toEqual({ kind: 'ok', token: null })

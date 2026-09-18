@@ -80,7 +80,9 @@ const stamp = new Date().toLocaleString('sv-SE', { timeZone: 'Asia/Shanghai' })
 console.log('\n══════ pnpm verify ══════')
 for (const result of results) {
   const mark = result.code === 0 ? '✅' : '❌'
-  console.log(`${mark} ${result.name.padEnd(10)} exit ${result.code}   ${result.seconds.toFixed(1)}s`)
+  console.log(
+    `${mark} ${result.name.padEnd(10)} exit ${result.code}   ${result.seconds.toFixed(1)}s`,
+  )
 }
 
 if (tests.size > 0) {

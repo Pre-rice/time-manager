@@ -109,9 +109,9 @@ const PRESET_MARKERS: readonly PresetMarker[] = [
 ]
 
 /** 预设覆盖到的年份 —— 从数据本身算出，不手工维护第二份年份列表 */
-export const PRESET_YEARS: readonly number[] = [
-  ...new Set(PRESET_MARKERS.map((m) => m.year)),
-].sort((a, b) => a - b)
+export const PRESET_YEARS: readonly number[] = [...new Set(PRESET_MARKERS.map((m) => m.year))].sort(
+  (a, b) => a - b,
+)
 
 export class MarkersService {
   constructor(private readonly deps: AppDeps) {}

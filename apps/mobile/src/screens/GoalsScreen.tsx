@@ -42,7 +42,13 @@ export function GoalsScreen() {
         </AppText>
       </View>
 
-      <View style={{ paddingHorizontal: theme.space.lg, paddingTop: theme.space.sm, gap: theme.space.xs }}>
+      <View
+        style={{
+          paddingHorizontal: theme.space.lg,
+          paddingTop: theme.space.sm,
+          gap: theme.space.xs,
+        }}
+      >
         {goals.loadError !== null && <Banner tone="danger">目标读取失败：{goals.loadError}</Banner>}
         {goals.refreshError !== null && (
           <Banner tone="warning">更新失败，以下可能不是最新：{goals.refreshError}</Banner>
@@ -75,7 +81,11 @@ export function GoalsScreen() {
           <Card>
             <Tap onPress={() => setShowCompleted((prev) => !prev)}>
               <View
-                style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}
+                style={{
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                }}
               >
                 <AppText variant="caption" weight="medium" muted>
                   已完成 · {completed.length} 个
@@ -104,9 +114,7 @@ function GoalCard({ goal }: { goal: GoalRow }) {
   const theme = useTheme()
 
   const hasTarget = goal.targetValue !== null && goal.targetValue > 0
-  const ratio = hasTarget
-    ? Math.min(goal.currentValue / (goal.targetValue ?? 1), 1)
-    : 0
+  const ratio = hasTarget ? Math.min(goal.currentValue / (goal.targetValue ?? 1), 1) : 0
   const reached = hasTarget && goal.currentValue >= (goal.targetValue ?? 0)
 
   return (

@@ -43,9 +43,7 @@ export const WEEKDAY_LABEL: Record<WeekdayCode, string> = {
 }
 
 /** 结束逻辑 —— **只有两种**（用户定案）。「永不结束」界面上表达不了 */
-export type RepeatEnd =
-  | { kind: 'count'; count: number }
-  | { kind: 'until'; date: string }
+export type RepeatEnd = { kind: 'count'; count: number } | { kind: 'until'; date: string }
 
 export interface RepeatState {
   freq: RepeatFreq
@@ -262,14 +260,7 @@ function businessDateOfIcs(value: string, clock: Clock): string | null {
   ) {
     return null
   }
-  const wall = Date.UTC(
-    Number(y),
-    Number(mo) - 1,
-    Number(d),
-    Number(h),
-    Number(mi),
-    Number(s),
-  )
+  const wall = Date.UTC(Number(y), Number(mo) - 1, Number(d), Number(h), Number(mi), Number(s))
   let ms = wall
   if (zone !== 'Z') {
     const sign = zone.startsWith('-') ? -1 : 1

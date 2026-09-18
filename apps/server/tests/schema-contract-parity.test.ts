@@ -89,12 +89,7 @@ describe('契约 ↔ 表定义一致性', () => {
     // 这几列的取值在数据库侧由 CHECK 约束写死（见 schema.ts 的 ck_events_type /
     // ck_tasks_status / ck_events_source / ck_tasks_source）。
     // 一旦契约与 CHECK 不一致，写入会被数据库拒绝，而客户端还以为是合法取值。
-    expect(eventRowSchema.shape.type.options).toEqual([
-      'event',
-      'class',
-      'exam',
-      'preparation',
-    ])
+    expect(eventRowSchema.shape.type.options).toEqual(['event', 'class', 'exam', 'preparation'])
     expect(taskRowSchema.shape.status.options).toEqual([
       'todo',
       'in_progress',
@@ -132,9 +127,10 @@ describe('契约 ↔ 表定义一致性', () => {
   it('seriesId / recurrenceId / forOccurrenceAt：表可空，契约也可空', () => {
     const columns = getTableColumns(events)
     for (const field of ['seriesId', 'recurrenceId', 'forOccurrenceAt'] as const) {
-      expect(eventRowSchema.shape[field].isNullable(), `契约 eventRowSchema.${field} 必须可空`).toBe(
-        true,
-      )
+      expect(
+        eventRowSchema.shape[field].isNullable(),
+        `契约 eventRowSchema.${field} 必须可空`,
+      ).toBe(true)
       expect(columns[field]?.notNull, `表 events.${field} 必须可空`).toBe(false)
     }
   })

@@ -127,9 +127,7 @@ export function Timeline({
                     borderRadius: theme.radius.block,
                     paddingVertical: theme.space.xs,
                     paddingHorizontal: theme.space.sm,
-                    borderLeftWidth: o.isImportant
-                      ? BLOCK_BAR_WIDTH_IMPORTANT
-                      : BLOCK_BAR_WIDTH,
+                    borderLeftWidth: o.isImportant ? BLOCK_BAR_WIDTH_IMPORTANT : BLOCK_BAR_WIDTH,
                     borderLeftColor: palette.bar,
                   }}
                 >
@@ -248,9 +246,7 @@ export function Timeline({
                             paddingVertical: 2,
                           }}
                         >
-                          <View
-                            style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}
-                          >
+                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
                             {block.occurrence.isImportant && showStar && (
                               <AppText variant="caption" color={palette.bar}>
                                 ★
@@ -301,9 +297,7 @@ export function Timeline({
                     marginLeft: -4,
                   }}
                 />
-                <View
-                  style={{ flex: 1, height: 1.5, backgroundColor: theme.colors.accent }}
-                />
+                <View style={{ flex: 1, height: 1.5, backgroundColor: theme.colors.accent }} />
               </View>
             )}
           </View>

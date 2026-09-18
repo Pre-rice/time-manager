@@ -33,8 +33,16 @@ const names = tables.map((r) => r.table_name)
 console.log(`  共 ${names.length} 张：${names.join(', ')}`)
 
 const expected = [
-  'users', 'sessions', 'events', 'tasks', 'goals', 'calendar_markers',
-  'credentials', 'job_runs', 'ingest_failures', 'pending_items',
+  'users',
+  'sessions',
+  'events',
+  'tasks',
+  'goals',
+  'calendar_markers',
+  'credentials',
+  'job_runs',
+  'ingest_failures',
+  'pending_items',
 ]
 for (const t of expected) {
   if (names.includes(t)) ok(`表存在：${t}`)
@@ -285,7 +293,11 @@ const newChecks = await sql`
   where conrelid = 'public.events'::regclass and conname like 'ck_events_%'
   order by conname
 `
-for (const name of ['ck_events_occurrence_rrule', 'ck_events_prep_anchor', 'ck_events_for_occurrence_task']) {
+for (const name of [
+  'ck_events_occurrence_rrule',
+  'ck_events_prep_anchor',
+  'ck_events_for_occurrence_task',
+]) {
   if (newChecks.some((r) => r.conname === name)) ok(`CHECK 存在：${name}`)
   else fail(`缺 CHECK：${name}`)
 }

@@ -29,7 +29,7 @@
  * 每次跑会新建一个随机账号（`smoke<时间戳>`）和两条日程。
  * 这是**故意**的：假数据源不走 HTTP，那正是 bug 1 能藏那么久的原因。
  */
-async (page) => {
+;async (page) => {
   const BASE = 'http://localhost:5173/?source=http'
   const stamp = Date.now().toString(36)
   const timedTitle = `冒烟定时${stamp}`
@@ -42,10 +42,7 @@ async (page) => {
 
   /** 页面上这段文字出现了几次（用可见文本，不用 DOM 结构 —— 结构会变，用户看到的东西不会） */
   const countText = (text) =>
-    page.evaluate(
-      (t) => (document.body.innerText.match(new RegExp(t, 'g')) || []).length,
-      text,
-    )
+    page.evaluate((t) => (document.body.innerText.match(new RegExp(t, 'g')) || []).length, text)
 
   const goTab = async (name) => {
     await page.getByRole('button', { name, exact: true }).click()
@@ -135,9 +132,12 @@ async (page) => {
 
   // ── 3. 数据里也不许有重复 ─────────────────────────────────────────────
   const dbDup = await page.evaluate(async () => {
-    const r = await fetch('/api/v1/events?from=2020-01-01T00:00:00.000Z&to=2030-01-01T00:00:00.000Z', {
-      credentials: 'include',
-    })
+    const r = await fetch(
+      '/api/v1/events?from=2020-01-01T00:00:00.000Z&to=2030-01-01T00:00:00.000Z',
+      {
+        credentials: 'include',
+      },
+    )
     if (!r.ok) return 'HTTP ' + r.status
     const j = await r.json()
     const list = j.instances || []

@@ -55,7 +55,10 @@ const initialState: ResourceState<never> = {
   cacheNotice: null,
 }
 
-export interface UseResourceOptions<TResponse extends { cachedAt: string; schemaVersion: number }, TData> {
+export interface UseResourceOptions<
+  TResponse extends { cachedAt: string; schemaVersion: number },
+  TData,
+> {
   /** 缓存键；`null` = 这个资源不缓存 */
   cacheKey: string | null
   /** 本地存储适配器 */
@@ -164,8 +167,7 @@ export function useResource<TResponse extends { cachedAt: string; schemaVersion:
       if (outcome.reason === 'version_mismatch') {
         setState((prev) => ({
           ...prev,
-          cacheNotice:
-            '本地缓存来自旧版本，已丢弃并重新拉取（这是正常的，说明契约有过变更）',
+          cacheNotice: '本地缓存来自旧版本，已丢弃并重新拉取（这是正常的，说明契约有过变更）',
         }))
       }
       return

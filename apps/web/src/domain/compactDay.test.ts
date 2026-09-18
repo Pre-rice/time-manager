@@ -71,7 +71,9 @@ function task(id: string, deadlineMinute: number | null): TaskRow {
     description: null,
     location: null,
     deadline:
-      deadlineMinute === null ? null : clock.fromBusinessDateTime(DAY, deadlineMinute).toISOString(),
+      deadlineMinute === null
+        ? null
+        : clock.fromBusinessDateTime(DAY, deadlineMinute).toISOString(),
     isImportant: false,
     status: 'todo',
     source: 'manual',
@@ -145,7 +147,13 @@ describe('重叠：不分层，按开始时刻升序（晚的才能盖住早的�
   })
 
   it('重叠的两条都出现在输出里（不在轴上被丢掉）', () => {
-    const layout = layoutDayBand([occ('a', 16 * 60, 60), occ('b', 16 * 60 + 30, 45)], [], clock, DAY, NOW)
+    const layout = layoutDayBand(
+      [occ('a', 16 * 60, 60), occ('b', 16 * 60 + 30, 45)],
+      [],
+      clock,
+      DAY,
+      NOW,
+    )
     expect(layout.bars).toHaveLength(2)
   })
 

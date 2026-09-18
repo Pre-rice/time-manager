@@ -154,10 +154,7 @@ export interface ConflictView {
  * 服务端可能把客户端基线放在 `client` 或 `clientUpdatedAt` 里
  * （见 `docs/契约基线.md` §2.1 的冲突语义），两种都认。
  */
-export function conflictViewFrom(
-  details: unknown,
-  fallbackClient: string | null,
-): ConflictView {
+export function conflictViewFrom(details: unknown, fallbackClient: string | null): ConflictView {
   if (typeof details !== 'object' || details === null) {
     return { server: null, clientUpdatedAt: fallbackClient, fields: [] }
   }

@@ -85,8 +85,7 @@ export function TodayPage({ onNavigate }: TodayPageProps) {
 
   // ⚠️ 过 `visibleOccurrences()` 滤掉被取消的 —— 契约从 schemaVersion 5 起
   // **照样返回**取消的发生（好让「恢复这一次」做得出来），所以每个视图都要自己滤一次。
-  const events =
-    snapshot.events.kind === 'ready' ? visibleOccurrences(snapshot.events.data) : []
+  const events = snapshot.events.kind === 'ready' ? visibleOccurrences(snapshot.events.data) : []
   const tasks = snapshot.tasks.kind === 'ready' ? snapshot.tasks.data : []
   const markers = snapshot.markers.kind === 'ready' ? snapshot.markers.data : []
   /**
@@ -134,7 +133,8 @@ export function TodayPage({ onNavigate }: TodayPageProps) {
    * 改完日程它不刷新，面板上还显示旧标题/旧时间。
    */
 
-  return (    <div className={styles.page}>
+  return (
+    <div className={styles.page}>
       <div className={styles.mainCol}>
         {/*
           「待确认」放在**最前面**（用户要求），但**不占一整屏**：
@@ -237,7 +237,7 @@ export function TodayPage({ onNavigate }: TodayPageProps) {
                   parentTitleOf={parentTitleOf}
                 />
 
-              {/*
+                {/*
                 横轴下方依次列出今天的事项；点一行**就在那一行下面**展开。
 
                 ⚠️ **全天日程传空数组**（2026-09-17 修「建一条日程出现两条」）。
@@ -253,164 +253,169 @@ export function TodayPage({ onNavigate }: TodayPageProps) {
                 也就是说「**全天只在标签行、不进列表**」是这个项目已经定下的约定，
                 今天页只是没跟上。所以这里不是新规矩，是**向已有的那一边对齐**。
               */}
-              <DayItemList
-                allDay={[]}
-                timed={timed}
-                tasks={todayTasks}
-                clock={clock}
-                today={today}
-                expandedId={selected?.id ?? null}
-                expandedTaskId={selectedTask?.id ?? null}
-                parentTitleOf={parentTitleOf}
-                onToggleEvent={(occ) => {
-                  // 手风琴：展开另一个时，当前这条自动收回
-                  setSelectedTask(null)
-                  setSelected((prev) => (prev?.id === occ.id ? null : occ))
-                }}
-                onToggleTask={(task) => {
-                  setSelected(null)
-                  setSelectedTask((prev) => (prev?.id === task.id ? null : task))
-                }}
-                onToggleDone={(taskId) => {
+                <DayItemList
+                  allDay={[]}
+                  timed={timed}
+                  tasks={todayTasks}
+                  clock={clock}
+                  today={today}
+                  expandedId={selected?.id ?? null}
+                  expandedTaskId={selectedTask?.id ?? null}
+                  parentTitleOf={parentTitleOf}
+                  onToggleEvent={(occ) => {
+                    // 手风琴：展开另一个时，当前这条自动收回
+                    setSelectedTask(null)
+                    setSelected((prev) => (prev?.id === occ.id ? null : occ))
+                  }}
+                  onToggleTask={(task) => {
+                    setSelected(null)
+                    setSelectedTask((prev) => (prev?.id === task.id ? null : task))
+                  }}
+                  onToggleDone={(taskId) => {
+                    /*
+                     * C1：勾上只是「本地记一笔 + 立即落服务端」，**不移除**这一行。
+                     * 再点一次可以取消完成（与移动端一致）。
+                     * 失败要把记录恢复原状，否则界面会撒谎说已经完成了。
+                     */
+                    const wasDone = finishedNow[taskId] === 'done'
+                    setFinishedNow((prev) => {
+                      const next = { ...prev }
+                      if (wasDone) delete next[taskId]
+                      else next[taskId] = 'done'
+                      return next
+                    })
+                    void client.setTaskStatus(taskId, wasDone ? 'todo' : 'done').then((ok) => {
+                      if (!ok) {
+                        setFinishedNow((prev) => {
+                          const next = { ...prev }
+                          if (wasDone) next[taskId] = 'done'
+                          else delete next[taskId]
+                          return next
+                        })
+                      }
+                    })
+                  }}
                   /*
-                   * C1：勾上只是「本地记一笔 + 立即落服务端」，**不移除**这一行。
-                   * 再点一次可以取消完成（与移动端一致）。
-                   * 失败要把记录恢复原状，否则界面会撒谎说已经完成了。
+                   * 「取消」= **该做但没做成**（状态 `missed`），与「删除」不同：
+                   * 删除是完全取消、不计入统计，取消计入统计。见 §8.3.1。
+                   * C1 同样适用：**留在原地划掉**，切回页面才消失 —— 你说
+                   * 「点取消后应该是划去，和完成待办是一样的逻辑」。
                    */
-                  const wasDone = finishedNow[taskId] === 'done'
-                  setFinishedNow((prev) => {
-                    const next = { ...prev }
-                    if (wasDone) delete next[taskId]
-                    else next[taskId] = 'done'
-                    return next
-                  })
-                  void client.setTaskStatus(taskId, wasDone ? 'todo' : 'done').then((ok) => {
-                    if (!ok) {
-                      setFinishedNow((prev) => {
-                        const next = { ...prev }
-                        if (wasDone) next[taskId] = 'done'
-                        else delete next[taskId]
-                        return next
-                      })
-                    }
-                  })
-                }}
-                /*
-                 * 「取消」= **该做但没做成**（状态 `missed`），与「删除」不同：
-                 * 删除是完全取消、不计入统计，取消计入统计。见 §8.3.1。
-                 * C1 同样适用：**留在原地划掉**，切回页面才消失 —— 你说
-                 * 「点取消后应该是划去，和完成待办是一样的逻辑」。
-                 */
-                onCancelTask={(task) => {
-                  setFinishedNow((prev) => ({ ...prev, [task.id]: 'missed' }))
-                  void client.setTaskStatus(task.id, 'missed').then((ok) => {
-                    if (!ok) {
-                      setFinishedNow((prev) => {
-                        const next = { ...prev }
-                        delete next[task.id]
-                        return next
-                      })
-                    }
-                  })
-                }}
-                finishedNow={finishedNow}
-                onEditEvent={(occ) => setEditing(occ)}
-                onEditTask={(task) => setEditingTask(task)}
-                onDeleteEvent={(occ) => {
-                  void client.deleteEvent(occ.sourceEventId).then((ok) => {
-                    if (ok) setSelected(null)
-                  })
-                }}
-                onDeleteTask={(task) => {
-                  void client.deleteTask(task.id).then((ok) => {
-                    if (ok) setSelectedTask(null)
-                  })
-                }}
-                busyIds={snapshot.pendingIds}
-              />
+                  onCancelTask={(task) => {
+                    setFinishedNow((prev) => ({ ...prev, [task.id]: 'missed' }))
+                    void client.setTaskStatus(task.id, 'missed').then((ok) => {
+                      if (!ok) {
+                        setFinishedNow((prev) => {
+                          const next = { ...prev }
+                          delete next[task.id]
+                          return next
+                        })
+                      }
+                    })
+                  }}
+                  finishedNow={finishedNow}
+                  onEditEvent={(occ) => setEditing(occ)}
+                  onEditTask={(task) => setEditingTask(task)}
+                  onDeleteEvent={(occ) => {
+                    void client.deleteEvent(occ.sourceEventId).then((ok) => {
+                      if (ok) setSelected(null)
+                    })
+                  }}
+                  onDeleteTask={(task) => {
+                    void client.deleteTask(task.id).then((ok) => {
+                      if (ok) setSelectedTask(null)
+                    })
+                  }}
+                  busyIds={snapshot.pendingIds}
+                />
               </div>
-          </>
-        )}
-      </DataState>
+            </>
+          )}
+        </DataState>
 
-      {/* ── 接下来：未来 7 天的考试 ──────────────────────────────────────── */}
-      <section className={styles.section}>
-        <h2 className="section-title">接下来</h2>
-        {exams.length === 0 ? (
-          <p className="muted">未来 7 天没有考试。</p>
-        ) : (
-          <ul className={styles.examList}>
-            {exams.map((exam) => (
-              <li key={exam.id}>
-                <button type="button" className={styles.examItem} onClick={() => setSelected(exam)}>
-                  <span className={styles.examDate}>
-                    {clock.formatDateWithWeekday(new Date(exam.startAt))}{' '}
-                    <time className="num">{clock.formatTime(new Date(exam.startAt))}</time>
-                  </span>
-                  <span className={styles.examTitle}>{exam.title}</span>
-                  <span className={styles.examPrep}>
-                    {preparationsOf(events, exam.sourceEventId).length > 0
-                      ? `已排 ${String(preparationsOf(events, exam.sourceEventId).length)} 段准备`
-                      : '还没排准备'}
-                  </span>
-                </button>
-              </li>
-            ))}
-          </ul>
-        )}
-      </section>
+        {/* ── 接下来：未来 7 天的考试 ──────────────────────────────────────── */}
+        <section className={styles.section}>
+          <h2 className="section-title">接下来</h2>
+          {exams.length === 0 ? (
+            <p className="muted">未来 7 天没有考试。</p>
+          ) : (
+            <ul className={styles.examList}>
+              {exams.map((exam) => (
+                <li key={exam.id}>
+                  <button
+                    type="button"
+                    className={styles.examItem}
+                    onClick={() => setSelected(exam)}
+                  >
+                    <span className={styles.examDate}>
+                      {clock.formatDateWithWeekday(new Date(exam.startAt))}{' '}
+                      <time className="num">{clock.formatTime(new Date(exam.startAt))}</time>
+                    </span>
+                    <span className={styles.examTitle}>{exam.title}</span>
+                    <span className={styles.examPrep}>
+                      {preparationsOf(events, exam.sourceEventId).length > 0
+                        ? `已排 ${String(preparationsOf(events, exam.sourceEventId).length)} 段准备`
+                        : '还没排准备'}
+                    </span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
 
-      {/* ── 随时可做（无 DDL 的待办）────────────────────────────────────────
+        {/* ── 随时可做（无 DDL 的待办）────────────────────────────────────────
           用户明确要求：**无 DDL 的待办不进横轴与上方的时间序列**（它们没有时间点，
           混进去会让人以为「今天必须做完」）。但它们仍要能在这里被看到与勾掉，
           所以单独折在底部，不与日程争注意力（原设计 D5）。 */}
-      {somedayTasks.length > 0 && (
+        {somedayTasks.length > 0 && (
+          <section className={styles.section}>
+            <header className={styles.sectionHead}>
+              <h2 className="section-title">随时可做</h2>
+              <button type="button" className="btn-plain" onClick={() => onNavigate('tasks')}>
+                全部待办
+              </button>
+            </header>
+            <div className={styles.someday}>
+              <button type="button" className="btn-plain" onClick={() => setSomedayOpen((v) => !v)}>
+                {somedayOpen ? '收起' : `展开（${String(somedayTasks.length)}）`}
+              </button>
+              {somedayOpen && (
+                <ul className={styles.taskList}>
+                  {somedayTasks.map((task) => (
+                    <li key={task.id} className={styles.taskItem}>
+                      <input
+                        type="checkbox"
+                        checked={false}
+                        onChange={() => void client.setTaskStatus(task.id, 'done')}
+                        aria-label={`完成「${task.title}」`}
+                      />
+                      <span className={styles.taskTitle}>{task.title}</span>
+                      {task.isImportant && <span className={styles.taskStar}>★</span>}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          </section>
+        )}
+
+        {/* ── 早安卡片 ─────────────────────────────────────────────────────── */}
         <section className={styles.section}>
-          <header className={styles.sectionHead}>
-            <h2 className="section-title">随时可做</h2>
-            <button type="button" className="btn-plain" onClick={() => onNavigate('tasks')}>
-              全部待办
-            </button>
-          </header>
-          <div className={styles.someday}>
-            <button type="button" className="btn-plain" onClick={() => setSomedayOpen((v) => !v)}>
-              {somedayOpen ? '收起' : `展开（${String(somedayTasks.length)}）`}
-            </button>
-            {somedayOpen && (
-              <ul className={styles.taskList}>
-                {somedayTasks.map((task) => (
-                  <li key={task.id} className={styles.taskItem}>
-                    <input
-                      type="checkbox"
-                      checked={false}
-                      onChange={() => void client.setTaskStatus(task.id, 'done')}
-                      aria-label={`完成「${task.title}」`}
-                    />
-                    <span className={styles.taskTitle}>{task.title}</span>
-                    {task.isImportant && <span className={styles.taskStar}>★</span>}
-                  </li>
-                ))}
-              </ul>
-            )}
+          <h2 className="section-title">早安</h2>
+          <div className={styles.morningCard}>
+            <p className={styles.morningText}>
+              今天有 {timed.length + allDay.length} 项日程
+              {todayTasks.length > 0 ? `、${String(todayTasks.length)} 件到期的事` : ''}。
+              {exams.length > 0 &&
+                ` 最近一场考试在 ${clock.formatDateWithWeekday(new Date(exams[0]!.startAt))}。`}
+            </p>
+            <p className="muted">
+              这段文案目前是根据数据<strong>本地拼的</strong>；AI 生成的早安文案属于 P2（每天凌晨 4
+              点 服务端生成 + 推送，见 `docs/数据一致性与任务可靠性设计.md` §3.3）。
+            </p>
           </div>
         </section>
-      )}
-
-      {/* ── 早安卡片 ─────────────────────────────────────────────────────── */}
-      <section className={styles.section}>
-        <h2 className="section-title">早安</h2>
-        <div className={styles.morningCard}>
-          <p className={styles.morningText}>
-            今天有 {timed.length + allDay.length} 项日程
-            {todayTasks.length > 0 ? `、${String(todayTasks.length)} 件到期的事` : ''}。
-            {exams.length > 0 && ` 最近一场考试在 ${clock.formatDateWithWeekday(new Date(exams[0]!.startAt))}。`}
-          </p>
-          <p className="muted">
-            这段文案目前是根据数据<strong>本地拼的</strong>；AI 生成的早安文案属于 P2（每天凌晨 4 点
-            服务端生成 + 推送，见 `docs/数据一致性与任务可靠性设计.md` §3.3）。
-          </p>
-        </div>
-      </section>
       </div>
 
       {/* ── 弹层表单（不属于任何一栏，是覆盖在页面上的对话框）──────────────── */}
@@ -429,8 +434,7 @@ export function TodayPage({ onNavigate }: TodayPageProps) {
               : {
                   type: 'preparation',
                   parentEventId: createPrepFor.sourceEventId,
-                  forOccurrenceAt:
-                    createPrepFor.rrule === null ? null : createPrepFor.recurrenceAt,
+                  forOccurrenceAt: createPrepFor.rrule === null ? null : createPrepFor.recurrenceAt,
                 }
           }
           parentTitle={createPrepFor?.title ?? null}

@@ -137,4 +137,3 @@ export const DAY_ROW_HEIGHT_PX = 34
 
 /** 展开后下方那一半的高度（比上面那一行略高一点） */
 export const DAY_DETAIL_HEIGHT_PX = 40
-

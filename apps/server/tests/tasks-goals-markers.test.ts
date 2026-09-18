@@ -152,9 +152,9 @@ describe.skipIf(!hasDatabase)('待办 / 目标 / 日历标识（真实数据库�
     const id = task['id'] as string
     const stale = task['updatedAt'] as string
 
-    expect((await patch(`/api/v1/tasks/${id}`, { title: 'A', clientUpdatedAt: stale })).status).toBe(
-      200,
-    )
+    expect(
+      (await patch(`/api/v1/tasks/${id}`, { title: 'A', clientUpdatedAt: stale })).status,
+    ).toBe(200)
     const conflicted = await patch(`/api/v1/tasks/${id}`, { title: 'B', clientUpdatedAt: stale })
     expect(conflicted.status).toBe(409)
     expect(((await conflicted.json()) as { error: { code: string } }).error.code).toBe('conflict')
@@ -177,11 +177,7 @@ describe.skipIf(!hasDatabase)('待办 / 目标 / 日历标识（真实数据库�
   it('待办：租户隔离 —— 看不到、也改不动别人的待办', async () => {
     const stranger = await createTestActor(testDb)
     try {
-      const theirs = await post(
-        '/api/v1/tasks',
-        { title: '集成测试·别人的待办' },
-        stranger.headers,
-      )
+      const theirs = await post('/api/v1/tasks', { title: '集成测试·别人的待办' }, stranger.headers)
       const theirId = ((await theirs.json()) as { task: { id: string } }).task.id
 
       const mine = await get('/api/v1/tasks?status=all')
@@ -217,7 +213,9 @@ describe.skipIf(!hasDatabase)('待办 / 目标 / 日历标识（真实数据库�
       clientUpdatedAt: goal['updatedAt'] as string,
     })
     expect(updated.status).toBe(200)
-    expect(((await updated.json()) as { goal: { currentValue: number } }).goal.currentValue).toBe(26)
+    expect(((await updated.json()) as { goal: { currentValue: number } }).goal.currentValue).toBe(
+      26,
+    )
   })
 
   it('目标：有单位却没有目标值 → 400（矛盾配置）', async () => {
@@ -313,8 +311,11 @@ describe.skipIf(!hasDatabase)('待办 / 目标 / 日历标识（真实数据库�
       const theirsBody = (await theirs.json()) as { markers: unknown[]; presetVersion: string }
       expect(theirsBody.markers.length).toBe(before.markers.length)
       expect(theirsBody.presetVersion).toBe(
-        ((await (await get('/api/v1/calendar-markers?year=2026')).json()) as { presetVersion: string })
-          .presetVersion,
+        (
+          (await (await get('/api/v1/calendar-markers?year=2026')).json()) as {
+            presetVersion: string
+          }
+        ).presetVersion,
       )
     } finally {
       await deleteTestActor(stranger, testDb)

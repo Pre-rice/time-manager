@@ -192,7 +192,11 @@ function parseActivity(record: Record<string, unknown>, where: string): ParsedAc
   if (startUnit < 1 || endUnit < startUnit) {
     throw new FudanParseError(
       `${where} 的节次区间不合法（startUnit=${startUnit}、endUnit=${endUnit}）`,
-      { expected: '1 ≤ startUnit ≤ endUnit', actual: `${startUnit}-${endUnit}`, itemRef: courseName },
+      {
+        expected: '1 ≤ startUnit ≤ endUnit',
+        actual: `${startUnit}-${endUnit}`,
+        itemRef: courseName,
+      },
     )
   }
 
@@ -283,7 +287,11 @@ function resolveWeeks(
     throw new FudanParseError(
       `${where} 既没有可用的 \`weekIndexes\`，也没有可解析的 \`weeksStr\` —— ` +
         `没有周次就排不出课，不生成一条「无时间的日程」顶替。`,
-      { expected: 'weekIndexes 或 weeksStr', actual: JSON.stringify({ rawStr, rawIndexes }), itemRef: courseName },
+      {
+        expected: 'weekIndexes 或 weeksStr',
+        actual: JSON.stringify({ rawStr, rawIndexes }),
+        itemRef: courseName,
+      },
     )
   }
 

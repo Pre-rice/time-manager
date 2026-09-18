@@ -37,7 +37,10 @@ const page = parseCourseTablePage(fixture('course-table-page.html'))
 const { courses, periods } = parsePrintData(fixture('print-data.json'))
 const semester = { ...page.semesters[0]!, weekCount: 18 }
 
-const WINDOW = { start: new Date('2026-09-01T00:00:00.000Z'), end: new Date('2027-02-01T00:00:00.000Z') }
+const WINDOW = {
+  start: new Date('2026-09-01T00:00:00.000Z'),
+  end: new Date('2027-02-01T00:00:00.000Z'),
+}
 
 /** 把一条时间槽走完整条链，返回展开后的发生次数 */
 function occurrencesOf(courseName: string, activityIndex = 0): number {

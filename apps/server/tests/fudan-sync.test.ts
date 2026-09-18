@@ -115,8 +115,7 @@ function fixtureResult(): FudanFetchResult {
 
 /** fixture 里的学期与「高等数学 A 周一 1-2 节」那条的 external_id（写死是为了「格式变了必须有人看见」） */
 const SEMESTER_ID = '527'
-const MATH_MONDAY_ID =
-  `${SEMESTER_ID}|course|9000014|1-1-2|1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16`
+const MATH_MONDAY_ID = `${SEMESTER_ID}|course|9000014|1-1-2|1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16`
 
 /** fixture 里的课程时间槽有 5 条、考试有 3 场（两个 describe 都要用） */
 const COURSE_ROWS = 5
@@ -138,7 +137,10 @@ const fetchCalls: { username: string; password: string }[] = []
 const ELEARNING_FIXTURE_DIR = '../../../packages/shared/src/elearning/__fixtures__'
 
 function elearningFixture(name: string): string {
-  return readFileSync(fileURLToPath(new URL(`${ELEARNING_FIXTURE_DIR}/${name}`, import.meta.url)), 'utf8')
+  return readFileSync(
+    fileURLToPath(new URL(`${ELEARNING_FIXTURE_DIR}/${name}`, import.meta.url)),
+    'utf8',
+  )
 }
 
 /**
@@ -394,10 +396,7 @@ describe.skipIf(!hasDatabase)('抓取落库（真实数据库 + 真 fixture，�
   }
 
   async function failureRows(jobRunId: string) {
-    return testDb
-      .select()
-      .from(ingestFailures)
-      .where(eq(ingestFailures.jobRunId, jobRunId))
+    return testDb.select().from(ingestFailures).where(eq(ingestFailures.jobRunId, jobRunId))
   }
 
   // ── 全链路 ───────────────────────────────────────────────────────────────
@@ -597,9 +596,7 @@ describe.skipIf(!hasDatabase)('抓取落库（真实数据库 + 真 fixture，�
     ).toHaveLength(0)
 
     // 别的课完全不受影响
-    expect(
-      body.instances.filter((i) => i.title === '数据结构').length,
-    ).toBeGreaterThan(0)
+    expect(body.instances.filter((i) => i.title === '数据结构').length).toBeGreaterThan(0)
 
     const status = await syncStatus()
     expect(status.lastRun?.status).toBe('partial')
@@ -919,7 +916,10 @@ describe.skipIf(!hasDatabase)('eLearning 落库（真实数据库 + 真 fixture�
     const patch = await app.request(`/api/v1/tasks/${target!.id}`, {
       method: 'PATCH',
       headers: actor.headers,
-      body: JSON.stringify({ title: '我自己改的作业名', clientUpdatedAt: target!.updatedAt.toISOString() }),
+      body: JSON.stringify({
+        title: '我自己改的作业名',
+        clientUpdatedAt: target!.updatedAt.toISOString(),
+      }),
     })
     expect(patch.status).toBe(200)
 

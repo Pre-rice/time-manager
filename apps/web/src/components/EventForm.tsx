@@ -1,5 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
-import { EVENT_TYPES, type EventOccurrence, type EventRow, type EventType } from '@tm/shared/contracts'
+import {
+  EVENT_TYPES,
+  type EventOccurrence,
+  type EventRow,
+  type EventType,
+} from '@tm/shared/contracts'
 import type { Clock } from '../domain/time.js'
 import { weekdayShort } from '../domain/time.js'
 import {
@@ -371,7 +376,10 @@ export function EventForm({
     if (startTime !== initial.startTime || endTime !== initial.endTime) changed.push('时间')
     if (location !== initial.location) changed.push('地点')
     if (description !== initial.description) changed.push('说明')
-    if (repeat.freq !== initial.repeat.freq || repeat.bydays.join() !== initial.repeat.bydays.join()) {
+    if (
+      repeat.freq !== initial.repeat.freq ||
+      repeat.bydays.join() !== initial.repeat.bydays.join()
+    ) {
       changed.push('重复')
     } else if (JSON.stringify(repeat.end) !== JSON.stringify(initial.repeat.end)) {
       changed.push('重复')
@@ -656,13 +664,16 @@ export function EventForm({
       </div>
 
       {/* 事实表：标签列 auto 且居左，行高 34px，行间一条发丝线 */}
-      <div className={styles.tbl} onKeyDown={(event) => {
-        // Esc 先收下拉，再轮到关弹窗（否则一按 Esc 整个框就没了）
-        if (event.key === 'Escape' && menu !== null) {
-          event.stopPropagation()
-          setMenu(null)
-        }
-      }}>
+      <div
+        className={styles.tbl}
+        onKeyDown={(event) => {
+          // Esc 先收下拉，再轮到关弹窗（否则一按 Esc 整个框就没了）
+          if (event.key === 'Escape' && menu !== null) {
+            event.stopPropagation()
+            setMenu(null)
+          }
+        }}
+      >
         {isPreparation && (
           <>
             <span className={styles.th}>为谁准备</span>
@@ -724,8 +735,7 @@ export function EventForm({
                       setParent({
                         id: candidate.sourceEventId,
                         // 父重复时**必须**给锚点（契约要求），锚点就是这一次发生的原始时刻
-                        forOccurrenceAt:
-                          candidate.rrule === null ? null : candidate.recurrenceAt,
+                        forOccurrenceAt: candidate.rrule === null ? null : candidate.recurrenceAt,
                       })
                       setParentOpen(false)
                     }}
@@ -751,15 +761,11 @@ export function EventForm({
         <span className={styles.td}>
           {repeating && scope === 'series' ? (
             <span className={styles.ro}>
-              {index === null ? (
-                indexError === null ? (
-                  '这次是第几次发生，正在算…'
-                ) : (
-                  `这次是第几次发生算不出来：${indexError}`
-                )
-              ) : (
-                `第 ${String(index)} 次发生 · `
-              )}
+              {index === null
+                ? indexError === null
+                  ? '这次是第几次发生，正在算…'
+                  : `这次是第几次发生算不出来：${indexError}`
+                : `第 ${String(index)} 次发生 · `}
               {clock.formatDateWithWeekday(clock.fromBusinessDateTime(date, 0))}
             </span>
           ) : (

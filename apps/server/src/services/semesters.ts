@@ -68,11 +68,7 @@ export class SemestersService {
 
   /** 读当前学期；**从没成功同步过就是 `null`**（界面据此显示「未设置学期起始日」） */
   async get(userId: string): Promise<CurrentSemester | null> {
-    const rows = await this.db
-      .select()
-      .from(semesters)
-      .where(eq(semesters.userId, userId))
-      .limit(1)
+    const rows = await this.db.select().from(semesters).where(eq(semesters.userId, userId)).limit(1)
 
     const row = rows[0]
     if (row === undefined) return null

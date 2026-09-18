@@ -101,8 +101,7 @@ export function CalendarPage() {
 
   // ⚠️ 过 `visibleOccurrences()` 滤掉被取消的 —— 契约从 schemaVersion 5 起
   // **照样返回**取消的发生（好让「恢复这一次」做得出来），所以每个视图都要自己滤一次。
-  const events =
-    snapshot.events.kind === 'ready' ? visibleOccurrences(snapshot.events.data) : []
+  const events = snapshot.events.kind === 'ready' ? visibleOccurrences(snapshot.events.data) : []
   const markers = snapshot.markers.kind === 'ready' ? snapshot.markers.data : []
 
   /** 按月取所需窗口 —— 只请求看得见的那 6 周，不整年拉 */
@@ -131,10 +130,12 @@ export function CalendarPage() {
    */
   const selectedDayTasks = useMemo(() => {
     const allTasks = snapshot.tasks.kind === 'ready' ? snapshot.tasks.data : []
-    return allTasks
-      .filter((t) => segmentOf(t, clock, selectedDate) === 'today')
-      // C1：刚结束的（完成或取消）要继续留在列表里，否则一点就消失
-      .filter((t) => isOpen(t) || finishedNow[t.id] !== undefined)
+    return (
+      allTasks
+        .filter((t) => segmentOf(t, clock, selectedDate) === 'today')
+        // C1：刚结束的（完成或取消）要继续留在列表里，否则一点就消失
+        .filter((t) => isOpen(t) || finishedNow[t.id] !== undefined)
+    )
   }, [snapshot.tasks, clock, selectedDate, finishedNow])
 
   const parentTitleOf = (parentEventId: string): string | null =>
@@ -490,8 +491,7 @@ export function CalendarPage() {
                   type: 'preparation',
                   parentEventId: createPrepFor.sourceEventId,
                   // 父重复时**必须**给锚点（契约要求）：为它的**哪一次**准备
-                  forOccurrenceAt:
-                    createPrepFor.rrule === null ? null : createPrepFor.recurrenceAt,
+                  forOccurrenceAt: createPrepFor.rrule === null ? null : createPrepFor.recurrenceAt,
                 }
           }
           parentTitle={createPrepFor?.title ?? null}
@@ -689,10 +689,7 @@ function groupByDay(
 }
 
 /** 放假 / 调休的整格底色 */
-function markerTintClass(
-  marker: CalendarMarker | undefined,
-  css: Record<string, string>,
-): string {
+function markerTintClass(marker: CalendarMarker | undefined, css: Record<string, string>): string {
   if (marker === undefined) return ''
   if (marker.kind === 'holiday') return css['cellHoliday'] ?? ''
   if (marker.kind === 'adjusted_workday') return css['cellWorkday'] ?? ''

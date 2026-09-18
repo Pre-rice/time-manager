@@ -166,7 +166,9 @@ export function TodayScreen({ onOpenSettings }: { onOpenSettings: () => void }) 
           {events.source === 'cache' && events.cachedAt !== null
             ? ` · 缓存于 ${humanizeSince(events.cachedAt, session.now)}`
             : ''}
-          {describeMarkers(todayMarkers) === null ? '' : ` · ${describeMarkers(todayMarkers) ?? ''}`}
+          {describeMarkers(todayMarkers) === null
+            ? ''
+            : ` · ${describeMarkers(todayMarkers) ?? ''}`}
         </AppText>
       </View>
 

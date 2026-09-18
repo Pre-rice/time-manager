@@ -253,7 +253,14 @@ export class FudanSyncService {
       // 单独一处 try/catch：**eLearning 挂了不该让刚抓到的课表与考试白抓**
       // （否则会变成「教务明明成功了、却一条都没落库」）。失败照旧记成失败条目、
       // 整轮按既有规则降级为 `partial` —— 这正是「部分失败必须显式建模」的用法。
-      stats['markedMissing'] += await this.syncElearning(userId, runId, payload, semester, stats, redact)
+      stats['markedMissing'] += await this.syncElearning(
+        userId,
+        runId,
+        payload,
+        semester,
+        stats,
+        redact,
+      )
 
       stats['failures'] = await this.jobs.countFailures(runId)
       const options: { stats: RunStats; errorSummary?: string } = { stats }
@@ -337,8 +344,7 @@ export class FudanSyncService {
   ): Promise<void> {
     for (const course of courses) {
       for (const activity of course.activities) {
-        const context =
-          `${course.courseName}（周${activity.weekday} 第 ${activity.startUnit}-${activity.endUnit} 节）`
+        const context = `${course.courseName}（周${activity.weekday} 第 ${activity.startUnit}-${activity.endUnit} 节）`
 
         let fields: EventFields
         try {
@@ -644,9 +650,7 @@ export class FudanSyncService {
         (row) =>
           // `external_id` 为空说明这条抓取来的记录连标识都没有 —— 认不出它属于
           // 哪个学期，就不动它（宁可漏标，不误标）
-          row.externalId !== null &&
-          row.externalId.startsWith(prefix) &&
-          !seen.has(row.externalId),
+          row.externalId !== null && row.externalId.startsWith(prefix) && !seen.has(row.externalId),
       )
       .map((row) => row.id)
 
@@ -735,7 +739,15 @@ export class FudanSyncService {
     }
 
     const seen = new Set<string>()
-    await this.ingestAssignments(userId, runId, result.assignments, result.term.id, seen, stats, redact)
+    await this.ingestAssignments(
+      userId,
+      runId,
+      result.assignments,
+      result.term.id,
+      seen,
+      stats,
+      redact,
+    )
     return await this.markMissingTasks(userId, result.term.id, seen)
   }
 
@@ -907,9 +919,7 @@ export class FudanSyncService {
     const stale = rows
       .filter(
         (row) =>
-          row.externalId !== null &&
-          row.externalId.startsWith(prefix) &&
-          !seen.has(row.externalId),
+          row.externalId !== null && row.externalId.startsWith(prefix) && !seen.has(row.externalId),
       )
       .map((row) => row.id)
 

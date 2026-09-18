@@ -237,7 +237,11 @@ export function TasksScreen() {
           <Card>
             <Tap onPress={() => setShowDone((prev) => !prev)}>
               <View
-                style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}
+                style={{
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                }}
               >
                 <AppText variant="caption" weight="medium" muted>
                   已完成 · {doneTasks.length} 条

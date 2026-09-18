@@ -54,7 +54,10 @@ describe('segmentOf —— 五个状态到「未完成 / 已结束」的映射',
 
   it('in_progress 未完成：同样按 DDL 分段', () => {
     expect(
-      segmentOf(task({ id: '3', status: 'in_progress', deadline: '2026-03-04T10:00:00.000Z' }), TODAY),
+      segmentOf(
+        task({ id: '3', status: 'in_progress', deadline: '2026-03-04T10:00:00.000Z' }),
+        TODAY,
+      ),
     ).toBe('today')
   })
 
@@ -77,7 +80,10 @@ describe('segmentOf —— 五个状态到「未完成 / 已结束」的映射',
       segmentOf(task({ id: '7', status: 'missed', deadline: '2026-04-01T10:00:00.000Z' }), TODAY),
     ).toBe('done')
     expect(
-      segmentOf(task({ id: '8', status: 'cancelled', deadline: '2026-04-01T10:00:00.000Z' }), TODAY),
+      segmentOf(
+        task({ id: '8', status: 'cancelled', deadline: '2026-04-01T10:00:00.000Z' }),
+        TODAY,
+      ),
     ).toBe('done')
     expect(
       segmentOf(task({ id: '9', status: 'done', deadline: '2026-04-01T10:00:00.000Z' }), TODAY),

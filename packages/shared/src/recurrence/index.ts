@@ -246,7 +246,9 @@ export function applyExceptions(
   if (exceptions.length === 0) {
     // 绝大多数日程没有例外 —— 这条快路径让它们零成本
     return {
-      occurrences: occurrences.map((o) => (o.exceptionId === null ? o : { ...o, exceptionId: null })),
+      occurrences: occurrences.map((o) =>
+        o.exceptionId === null ? o : { ...o, exceptionId: null },
+      ),
       staleExceptionIds: [],
     }
   }
@@ -307,7 +309,6 @@ export function applyExceptions(
 
   return { occurrences: merged, staleExceptionIds }
 }
-
 
 /**
  * 展开一个日程记录在窗口内的全部发生。
@@ -437,10 +438,10 @@ export function expandOccurrences(
   const interval = readInterval(spec.rruleLine)
   const periodMs = FREQ_MAX_GAP_MS[freq] ?? Number.NaN
   if (Number.isNaN(periodMs)) {
-    throw new RecurrenceError(
-      `日程 ${id} 的重复规则频率 ${freq} 无法识别，原始规则：${rrule}`,
-      { eventId: id, rrule },
-    )
+    throw new RecurrenceError(`日程 ${id} 的重复规则频率 ${freq} 无法识别，原始规则：${rrule}`, {
+      eventId: id,
+      rrule,
+    })
   }
   const lookbackMs = Math.max(periodMs * interval, Math.ceil(durationMin) * MS_PER_MINUTE)
   const paddedStartMs = window.start.getTime() - lookbackMs
@@ -639,10 +640,10 @@ function parseRuleString(rrule: string, eventId: string): ParsedRuleString {
   }
 
   if (rruleLine === null) {
-    throw new RecurrenceError(
-      `日程 ${eventId} 的重复规则里没有 RRULE 行。原始规则：${rrule}`,
-      { eventId, rrule },
-    )
+    throw new RecurrenceError(`日程 ${eventId} 的重复规则里没有 RRULE 行。原始规则：${rrule}`, {
+      eventId,
+      rrule,
+    })
   }
 
   const parsed: ParsedRuleString = {
@@ -777,7 +778,7 @@ function readRdateLikeValue(
     // ⚠️ 这里曾写成 `formatInstant(parsed.ms, parsed.offset)` 把它规范化成
     // `YYYYMMDDTHHMMSS±HHMM`，那是**错的**：`RDATE:20260316T010000Z`（UTC 写法，
     // 本意就是北京 09:00）会被重新格式化成 `20260316T010000+0000`，
-    // 而库拿到的是 `+0800` 的时区上下文，于是它把 `01:00` 当成**北京** 01:00 —— 
+    // 而库拿到的是 `+0800` 的时区上下文，于是它把 `01:00` 当成**北京** 01:00 ——
     // 整体错了 8 小时。单测 `RDATE 用 Z 写法` 抓到了这个 bug。
     //
     // 根因：`RDATE` / `EXDATE` 的取值是**绝对时刻**，偏移只是它的书面写法之一。
@@ -798,7 +799,12 @@ function readRdateLikeValue(
 
 /** 把多行 `RDATE` / `EXDATE` 的取值合并成一份扁平列表（见 `ParsedRuleString` 的说明） */
 function splitRdateValues(lines: string[]): string[] {
-  return lines.flatMap((line) => line.split(',').map((v) => v.trim()).filter((v) => v.length > 0))
+  return lines.flatMap((line) =>
+    line
+      .split(',')
+      .map((v) => v.trim())
+      .filter((v) => v.length > 0),
+  )
 }
 
 /**
@@ -808,11 +814,7 @@ function splitRdateValues(lines: string[]): string[] {
  * 这样做的好处是**输入决定输出**：库里存什么、实际跑什么，是同一个字符串
  * 由我们的代码算出来的，不经过库的任何隐式解释。
  */
-function buildRuleString(
-  spec: ParsedRuleString,
-  startAt: Date,
-  offsetSegment: string,
-): string {
+function buildRuleString(spec: ParsedRuleString, startAt: Date, offsetSegment: string): string {
   const lines = [`DTSTART:${formatInstant(startAt.getTime(), offsetSegment)}`, spec.rruleLine]
   if (spec.rdateValues.length > 0) lines.push(`RDATE:${spec.rdateValues.join(',')}`)
   if (spec.exdateValues.length > 0) lines.push(`EXDATE:${spec.exdateValues.join(',')}`)
@@ -855,12 +857,19 @@ function parseInstantValue(
   }
 
   const [, y, mo, d, h, mi, s, zone] = match
-  if (y === undefined || mo === undefined || d === undefined || h === undefined || mi === undefined || s === undefined) {
+  if (
+    y === undefined ||
+    mo === undefined ||
+    d === undefined ||
+    h === undefined ||
+    mi === undefined ||
+    s === undefined
+  ) {
     // noUncheckedIndexedAccess 下需要显式收窄；正则已保证这 6 组一定存在
-    throw new RecurrenceError(
-      `日程 ${eventId} 的重复规则里 ${context} 解析出现内部错误：${raw}`,
-      { eventId, rrule },
-    )
+    throw new RecurrenceError(`日程 ${eventId} 的重复规则里 ${context} 解析出现内部错误：${raw}`, {
+      eventId,
+      rrule,
+    })
   }
 
   const year = Number(y)
@@ -983,7 +992,10 @@ function readFreq(rruleLine: string, eventId: string, rrule: string): string {
     const eq = part.indexOf('=')
     if (eq === -1) continue
     if (part.slice(0, eq).trim().toUpperCase() === 'FREQ') {
-      const value = part.slice(eq + 1).trim().toUpperCase()
+      const value = part
+        .slice(eq + 1)
+        .trim()
+        .toUpperCase()
       if (value.length === 0) break
       return value
     }

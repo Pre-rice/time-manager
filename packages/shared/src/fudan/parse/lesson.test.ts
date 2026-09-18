@@ -60,7 +60,10 @@ describe('parseLessons —— 考试事实源', () => {
   })
 
   it('结束时刻不晚于开始时刻 → 抛错（不生成时长为负的日程）', () => {
-    const broken = raw.replace('"examEndDate": "2026-12-30 10:30:00"', '"examEndDate": "2026-12-30 07:30:00"')
+    const broken = raw.replace(
+      '"examEndDate": "2026-12-30 10:30:00"',
+      '"examEndDate": "2026-12-30 07:30:00"',
+    )
     expect(() => parseLessons(broken)).toThrowError(/不晚于开始时刻/)
   })
 

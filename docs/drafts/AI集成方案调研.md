@@ -14,12 +14,12 @@
 
 ## 需要 AI 做的四件事（来自功能清单）
 
-| 编号 | 功能 | 交互形态 | 对结构化输出的要求 |
-| --- | --- | --- | --- |
-| F1 | AI 自然语言提取 | 提交文本 → 返回**结构化任务**，用户确认后添加 | **最高**（严格 JSON，见第 3 章） |
-| F2 | AI 时间分配建议 | 根据未来事项和空闲时间生成准备时段建议 | 中（需要「时段」结构，但可容忍自由文本+解析） |
-| F3 | AI 早安推送 | 每日定时生成人性化提醒与鼓励 | 低（自由文本即可） |
-| F4 | 月/年报告 | 统计完成率、时间分布，可含 AI 总结与建议 | 低（统计本地算，AI 只写文字） |
+| 编号 | 功能            | 交互形态                                      | 对结构化输出的要求                            |
+| ---- | --------------- | --------------------------------------------- | --------------------------------------------- |
+| F1   | AI 自然语言提取 | 提交文本 → 返回**结构化任务**，用户确认后添加 | **最高**（严格 JSON，见第 3 章）              |
+| F2   | AI 时间分配建议 | 根据未来事项和空闲时间生成准备时段建议        | 中（需要「时段」结构，但可容忍自由文本+解析） |
+| F3   | AI 早安推送     | 每日定时生成人性化提醒与鼓励                  | 低（自由文本即可）                            |
+| F4   | 月/年报告       | 统计完成率、时间分布，可含 AI 总结与建议      | 低（统计本地算，AI 只写文字）                 |
 
 > **关键判断**：只有 **F1** 真正需要「强制 JSON Schema」级别的可靠性保证；F2 需要中等保证；F3/F4 只需要普通文本生成。这决定了方案选择不必为「全供应商都能强制 schema」而过度设计。
 
@@ -32,6 +32,7 @@
 一句话理由：AI SDK 是本次调研中唯一**默认行为就符合本项目铁律**（结构化输出解析失败即抛 `AI_NoObjectGeneratedError`，不静默兜底、不自动重试修复）、同时又满足「provider 可切换」「在 Vercel Serverless 上原生可用」「依赖极轻（3 个直接依赖）」的方案。
 
 **取舍依据（把标准摆在前面，便于审批时判断权重是否合理）：**
+
 1. **正确性优先**：解析失败必须停下交人 —— 这是 `AGENTS.md` 铁律，权重最高。
 2. **可切换**：不锁死单一供应商（本项目面向自部署用户）。
 3. **部署契合**：与 Vercel Serverless 形态相容。
@@ -39,6 +40,7 @@
 5. 成本 —— 在个人使用量级下**不是主要约束**（见第 5 章）。
 
 **同时建议保留两条退路：**
+
 - 用 `@ai-sdk/openai-compatible` 接任意 OpenAI 兼容端点（覆盖国内模型与自建网关）。
 - 若最终不做 Vercel，AI SDK 在 Node/Bun/Deno 上同样可用，**不构成部署形态的锁定**。
 
@@ -68,25 +70,27 @@
 
 **各官方 provider 包的实际体积（来源：`https://registry.npmjs.org/<pkg>`，抓取时间为调研当日）：**
 
-| 包 | 最新版本 | unpackedSize（字节） | 直接依赖数 |
-| --- | --- | --- | --- |
-| `ai` | 7.0.99 | 7,127,486 | 3 |
-| `@ai-sdk/openai` | 4.0.66 | 3,197,560 | 2 |
-| `@ai-sdk/anthropic` | 4.0.53 | 2,257,977 | 2 |
-| `@ai-sdk/google` | 4.0.69 | 2,432,712 | （未取到） |
-| `@ai-sdk/deepseek` | 3.0.44 | 409,965 | 2 |
-| `@ai-sdk/openai-compatible` | 3.0.48 | 419,351 | 2 |
-| `zod` | 4.6.2 | 6,127,795 | 0 |
+| 包                          | 最新版本 | unpackedSize（字节） | 直接依赖数 |
+| --------------------------- | -------- | -------------------- | ---------- |
+| `ai`                        | 7.0.99   | 7,127,486            | 3          |
+| `@ai-sdk/openai`            | 4.0.66   | 3,197,560            | 2          |
+| `@ai-sdk/anthropic`         | 4.0.53   | 2,257,977            | 2          |
+| `@ai-sdk/google`            | 4.0.69   | 2,432,712            | （未取到） |
+| `@ai-sdk/deepseek`          | 3.0.44   | 409,965              | 2          |
+| `@ai-sdk/openai-compatible` | 3.0.48   | 419,351              | 2          |
+| `zod`                       | 4.6.2    | 6,127,795            | 0          |
 
 > 注意：以上是 npm registry 的 `dist.unpackedSize`（**仅该包自身解包体积**），**不是** npm 网站显示的「install size」（含全部传递依赖）。本项目所需注意的结论是：provider 包是**按需安装**的，只装用得到的几个，不会全量引入。
 
 **优点：**
+
 - provider 可切换（同一份业务代码换模型只改一行 model 标识）。
 - 结构化输出失败**抛异常**，天然契合本项目「禁止静默 fallback」铁律（第 3 章）。
 - 与 Vercel 部署形态天然兼容（Vercel AI Gateway 是默认 global provider，见 2.3）。
 - 依赖极少（3 个直接依赖），不是「重框架」。
 
 **缺点 / 风险：**
+
 - **版本迭代很快**：抓取时 `dist-tags` 同时存在 `ai-v5 = 5.0.257`、`ai-v6 = 6.0.282`、`latest = 7.0.99`。API 在 v5→v6→v7 之间有过 breaking change（例如 v7 的核心 API 已改为 `generateText` + `Output.object()`，文档导航中**已无 `generateObject`**）。**升级需要成本**。
 - 文档站抓取时已在提供 **v7** 内容（部分页面正文出现 `/v7/docs/...` 链接），而 `sitemap.md` 混有旧路径，说明文档站结构也在迁移中。
 - 只支持 TypeScript/JS 生态，这在本项目里不是问题。
@@ -99,10 +103,12 @@
 - 这意味着「官方 SDK 直连」这条路里，**大量国内与非 OpenAI 供应商实际走的是 OpenAI 兼容端点**，可以用同一个 `openai` 包 + 不同 `baseURL` 覆盖。
 
 **优点：**
+
 - 零抽象层，供应商新增能力（新参数、新字段）第一时间可用。
 - 没有中间层引入的兼容 bug。
 
 **缺点：**
+
 - 每个供应商一套调用代码，结构化输出的**能力差异**要自己处理（见第 3 章：DeepSeek 只有 `json_object` 弱保证，OpenAI 有严格 schema，Anthropic 是另一套机制）。
 - **错误处理 / 重试 / 校验要自己写**：本项目需要的「解析失败即报错交人处理」这条纪律，需要自己实现一套统一封装。
 - 换供应商 = 改业务代码，不利于「用户自选模型」这一目标。
@@ -142,18 +148,18 @@
     - 它做的是 **JSON 语法层面的修补**：补缺失的括号/逗号/引号、从 markdown 代码块中抽取 JSON、从混合文本中抽取 JSON、去掉尾随逗号、给未加引号的 key 补引号。
     - **它不修复语义问题** —— 不补缺失字段、不做类型纠正、不检查你的 schema。
     - **官方明确两条限制**：① **仅适用于非流式请求**；② 「Will not repair all JSON」——**若响应被 `max_tokens` 截断，该插件无法修复**。
-    → **对本项目含义**：它解决的是「格式不整」，**不解决**「内容不合 schema」。而本项目的铁律关注的是后者。**若采用，需要项目负责人明确批准**，因为它属于「自动修补模型输出」，与「禁止猜测/兜底」存在张力；且**截断这一类失败它也无能为力**，仍必须走「报错交人」路径。
+      → **对本项目含义**：它解决的是「格式不整」，**不解决**「内容不合 schema」。而本项目的铁律关注的是后者。**若采用，需要项目负责人明确批准**，因为它属于「自动修补模型输出」，与「禁止猜测/兜底」存在张力；且**截断这一类失败它也无能为力**，仍必须走「报错交人」路径。
   - 流式与结构化输出可同时使用（流式返回合法的部分 JSON）。
 - **定价（来源：`https://openrouter.ai/pricing`，抓取当日）**：
 
-  | 档位 | 平台费 | 模型数 | 速率限制 | BYOK |
-  | --- | --- | --- | --- | --- |
-  | **Free** | N/A | **25+ 免费模型**、4 个免费 provider | **50 requests/day** | — |
-  | **Pay-as-you-go** | **5.5%** | 500+ 模型 / 80+ providers | 付费模型无限制 | $25,000 列表价推理/月内无额外费，超出后 5% |
-
+  | 档位              | 平台费   | 模型数                              | 速率限制            | BYOK                                       |
+  | ----------------- | -------- | ----------------------------------- | ------------------- | ------------------------------------------ |
+  | **Free**          | N/A      | **25+ 免费模型**、4 个免费 provider | **50 requests/day** | —                                          |
+  | **Pay-as-you-go** | **5.5%** | 500+ 模型 / 80+ providers           | 付费模型无限制      | $25,000 列表价推理/月内无额外费，超出后 5% |
   - **免费档速率限制 50 请求/天** —— 对本项目「每天几次到几十次」的量级**非常紧**（早安推送 + 若干次提取就可能触顶）。
   - **付费档平台费 5.5%**，即**会在供应商标价之上加价 5.5%**。
   - ⚠️ 该页面的档位表格在清洗后为连续文本，个别字段（如「Workspace limit」列的 5/5/1,000）归属需要复核。**上表已按可辨识的列顺序还原，仍建议定案前复核原始页面。**
+
 - **未抓到**：OpenRouter 免费档是否有额度上限（`or-free.txt` 只说明 `:free` 变体可零成本访问，且「may have different rate limits or availability」）。
 
 #### C3. Portkey
@@ -174,6 +180,7 @@
 3. **npm 上没有 LiteLLM 官方 JS/TS SDK。** 搜索 npm registry 得到 579 个结果，其中名为 `litellm` 的包版本 0.12.0、描述为「JS Implementation of LiteLLM」、**发布者与 LiteLLM 官方（BerriAI）无关**，最后发布日期为 **2024-01-03**，**已 2 年多未更新**。其余结果均为第三方集成（OpenCode 插件、n8n 节点、Backstage 插件等）。
 
 **因此准确的结论是：**
+
 - ✅ 「**LiteLLM 没有官方 TypeScript SDK**」——**成立**。
 - ⚠️ 但「**LiteLLM 在 TypeScript 项目里不能用**」——**不成立**。LiteLLM **Proxy 模式**是一个独立服务，对外提供 **OpenAI 兼容 HTTP 接口**，任何语言都能调（包括用 AI SDK 的 `@ai-sdk/openai-compatible` 指向它）。
 - ❌ 代价是：需要**额外运行并维护一个 Python 服务进程**（以及它的数据库/配置/升级）。这对「个人自部署、倾向 Vercel Serverless」的项目形态是明显负担 —— Vercel 上跑 Python 常驻服务并不契合。
@@ -183,6 +190,7 @@
 ### 2.4 方案 D：LangChain.js —— 评估是否值得引入重依赖
 
 > **数据口径说明（重要）**：本节有两套体积数字，含义完全不同，**不要混用**。
+>
 > - **`unpackedSize`**：npm registry 字段，**仅该包自身**解压体积，不含依赖。
 > - **实测安装体积**：在临时目录真实执行 `npm install` 后统计 `node_modules` 全部字节数（**含全部传递依赖**），环境 Node v24.19.0 / npm 11.17.0，执行时间 2026-09-12。
 >
@@ -190,16 +198,17 @@
 
 #### 2.4.1 ★ 实测安装体积（含全部传递依赖）
 
-| 安装场景 | `node_modules` 总字节 | ≈MiB | 文件数 | **包数**（含 package.json 的目录数） |
-| --- | --- | --- | --- | --- |
-| 仅 `langchain` | 53,124,958 | **50.66** | 5,709 | **34** |
-| `langchain` + `@langchain/openai` | 72,965,185 | **69.59** | 9,517 | **36** |
-| **`ai` + `@ai-sdk/openai`**（推荐方案） | **20,811,274** | **19.85** | 2,346 | **21** |
-| 仅 `openai`（官方 SDK） | 17,793,070 | **16.97** | 3,513 | **1** |
-| 仅 `@anthropic-ai/sdk` | 9,600,165 | 9.16 | 2,388 | 8 |
-| 仅 `@ai-sdk/openai` | 12,767,593 | 12.18 | 1,600 | 18 |
+| 安装场景                                | `node_modules` 总字节 | ≈MiB      | 文件数 | **包数**（含 package.json 的目录数） |
+| --------------------------------------- | --------------------- | --------- | ------ | ------------------------------------ |
+| 仅 `langchain`                          | 53,124,958            | **50.66** | 5,709  | **34**                               |
+| `langchain` + `@langchain/openai`       | 72,965,185            | **69.59** | 9,517  | **36**                               |
+| **`ai` + `@ai-sdk/openai`**（推荐方案） | **20,811,274**        | **19.85** | 2,346  | **21**                               |
+| 仅 `openai`（官方 SDK）                 | 17,793,070            | **16.97** | 3,513  | **1**                                |
+| 仅 `@anthropic-ai/sdk`                  | 9,600,165             | 9.16      | 2,388  | 8                                    |
+| 仅 `@ai-sdk/openai`                     | 12,767,593            | 12.18     | 1,600  | 18                                   |
 
 **这是本节最关键的一组数字**：
+
 - 只装 `langchain` 一个包，实际落地 **34 个包 / 约 50.66 MiB**；再加 provider 包变成 **36 个包 / 约 69.59 MiB**。
 - 推荐方案 `ai` + `@ai-sdk/openai` 是 **21 个包 / 约 19.85 MiB** —— 约为 LangChain 路线的 **1/3.5**。
 - **只看 `unpackedSize` 会严重低估 LangChain**：`langchain` 自身 `unpackedSize` 仅 3.08 MiB，实测 50.66 MiB，差额几乎全部来自传递依赖（`@langchain/langgraph`、`@langchain/core`、`langsmith` 及其下游）。
@@ -207,29 +216,31 @@
 
 #### 2.4.2 registry `unpackedSize`（仅该包自身）
 
-| 包 | 最新版本 | 发布时间（UTC） | `unpackedSize`（字节） | ≈MiB | 文件数 | **直接依赖数** | peerDeps |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| `ai`（AI SDK） | 7.0.99 | 2026-09-12 | 7,127,486 | 6.80 | 649 | **3** | 1 |
-| `@ai-sdk/openai` | 4.0.66 | 2026-09-11 | 3,197,560 | 3.05 | 85 | 2 | 1 |
-| `@ai-sdk/openai-compatible` | 3.0.48 | 2026-09-11 | 419,351 | 0.40 | 38 | 2 | 1 |
-| `@ai-sdk/gateway` | 4.0.80 | 2026-09-12 | 809,987 | 0.77 | 60 | 3 | 1 |
-| `langchain` | 1.5.11 | 2026-09-09 | 3,234,287 | 3.08 | 468 | **4** | 1 |
-| `@langchain/core` | 1.2.11 | 2026-09-12 | 7,629,959 | 7.28 | 2,046 | **7** | 0 |
-| `@langchain/openai` | 1.5.13 | 2026-09-12 | 2,046,747 | 1.95 | 296 | 3 | 1 |
-| `@langchain/anthropic` | 1.5.10 | 2026-09-09 | 1,048,745 | 1.00 | 161 | 2 | 1 |
-| `@langchain/langgraph` | 1.4.15 | 2026-09-12 | 4,353,765 | 4.15 | 620 | 4 | 2 |
-| `langsmith` | 0.10.3 | 2026-09-11 | 3,330,630 | 3.18 | 703 | 1 | 5 |
-| `openai`（官方 SDK） | 7.15.0 | 2026-09-10 | 17,791,913 | 16.97 | 3,512 | **0** | 6 |
-| `@anthropic-ai/sdk` | 0.125.0 | 2026-09-10 | 9,038,652 | 8.62 | 1,735 | 2 | 1 |
-| `@mastra/core` | 1.66.0 | 2026-09-10 | **64,657,493** | **61.66** | 3,199 | **31** | 1 |
+| 包                          | 最新版本 | 发布时间（UTC） | `unpackedSize`（字节） | ≈MiB      | 文件数 | **直接依赖数** | peerDeps |
+| --------------------------- | -------- | --------------- | ---------------------- | --------- | ------ | -------------- | -------- |
+| `ai`（AI SDK）              | 7.0.99   | 2026-09-12      | 7,127,486              | 6.80      | 649    | **3**          | 1        |
+| `@ai-sdk/openai`            | 4.0.66   | 2026-09-11      | 3,197,560              | 3.05      | 85     | 2              | 1        |
+| `@ai-sdk/openai-compatible` | 3.0.48   | 2026-09-11      | 419,351                | 0.40      | 38     | 2              | 1        |
+| `@ai-sdk/gateway`           | 4.0.80   | 2026-09-12      | 809,987                | 0.77      | 60     | 3              | 1        |
+| `langchain`                 | 1.5.11   | 2026-09-09      | 3,234,287              | 3.08      | 468    | **4**          | 1        |
+| `@langchain/core`           | 1.2.11   | 2026-09-12      | 7,629,959              | 7.28      | 2,046  | **7**          | 0        |
+| `@langchain/openai`         | 1.5.13   | 2026-09-12      | 2,046,747              | 1.95      | 296    | 3              | 1        |
+| `@langchain/anthropic`      | 1.5.10   | 2026-09-09      | 1,048,745              | 1.00      | 161    | 2              | 1        |
+| `@langchain/langgraph`      | 1.4.15   | 2026-09-12      | 4,353,765              | 4.15      | 620    | 4              | 2        |
+| `langsmith`                 | 0.10.3   | 2026-09-11      | 3,330,630              | 3.18      | 703    | 1              | 5        |
+| `openai`（官方 SDK）        | 7.15.0   | 2026-09-10      | 17,791,913             | 16.97     | 3,512  | **0**          | 6        |
+| `@anthropic-ai/sdk`         | 0.125.0  | 2026-09-10      | 9,038,652              | 8.62      | 1,735  | 2              | 1        |
+| `@mastra/core`              | 1.66.0   | 2026-09-10      | **64,657,493**         | **61.66** | 3,199  | **31**         | 1        |
 
 **`langchain` 的直接依赖（4 个）—— 这条最有信息量：**
+
 ```
 zod ^3.25.76 || ^4
 langsmith >=0.5.0 <1.0.0
 @langchain/langgraph ^1.4.13
 @langchain/langgraph-checkpoint ^1.1.5
 ```
+
 → **安装 `langchain` 会连带引入 LangGraph（编排/持久化执行框架）体系**，即使用户根本不做 agent。
 
 **`@ai-sdk/openai` 与 `@langchain/openai` 的对照很有意思**：`@langchain/openai` 的直接依赖是 `zod`、`openai@^7.10.0`、`js-tiktoken` —— **它内部就是包装官方 `openai` SDK**。即走 LangChain 并不省掉官方 SDK，只是在其上再加一层。
@@ -273,13 +284,13 @@ langsmith >=0.5.0 <1.0.0
   - 该框架定位在 **agent 编排**，与本项目 F1–F4 的需求（单次结构化提取 + 文本生成）不匹配，**故本节不推荐，仅列出**。
 - **其他轻量多供应商封装库（npm search 实测筛出的相关包）**：
 
-  | 包 | 版本 | 官方描述（原文） | 备注 |
-  | --- | --- | --- | --- |
-  | `@ai-sdk/openai-compatible` | 3.0.48 | This package provides a foundation for implementing providers that expose an OpenAI-compatible API. | `unpackedSize` 仅 0.40 MiB |
-  | `@openrouter/ai-sdk-provider` | 3.0.0 | The OpenRouter provider for the Vercel AI SDK gives access to over 300 large language models… | **0 个直接依赖**、1.38 MiB —— 但它是 AI SDK 的 provider 插件，不是独立 SDK |
-  | `@earendil-works/pi-ai` | 0.85.1 | Unified LLM API with automatic model discovery and provider configuration | 10 个直接依赖**且全部钉死精确版本**，包含 `openai`、`@anthropic-ai/sdk`、`@google/genai`、`@aws-sdk/client-bedrock-runtime` —— **「统一封装」的代价是同时背上四家官方 SDK** |
-  | `portkey-ai`（Node client） | 3.1.0 | Node client library for the Portkey API | 4 个直接依赖（含 `openai@6.8.1`）；**发布时间 2026-04-20，距今约 5 个月未发新版** |
-  | `ollama-ai-provider` | 1.2.0 | Vercel AI Provider for running LLMs locally using Ollama | 本地模型选项；⚠️ 该包**发布于 2025-01-17 且直接依赖 `@ai-sdk/provider@^1.0.0`**，而当前 `ai` 已到 7.x（`@ai-sdk/provider@4.x`）—— **与 AI SDK 7 的兼容性未确认**，若考虑本地模型需另行核实 |
+  | 包                            | 版本   | 官方描述（原文）                                                                                    | 备注                                                                                                                                                                                       |
+  | ----------------------------- | ------ | --------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+  | `@ai-sdk/openai-compatible`   | 3.0.48 | This package provides a foundation for implementing providers that expose an OpenAI-compatible API. | `unpackedSize` 仅 0.40 MiB                                                                                                                                                                 |
+  | `@openrouter/ai-sdk-provider` | 3.0.0  | The OpenRouter provider for the Vercel AI SDK gives access to over 300 large language models…       | **0 个直接依赖**、1.38 MiB —— 但它是 AI SDK 的 provider 插件，不是独立 SDK                                                                                                                 |
+  | `@earendil-works/pi-ai`       | 0.85.1 | Unified LLM API with automatic model discovery and provider configuration                           | 10 个直接依赖**且全部钉死精确版本**，包含 `openai`、`@anthropic-ai/sdk`、`@google/genai`、`@aws-sdk/client-bedrock-runtime` —— **「统一封装」的代价是同时背上四家官方 SDK**                |
+  | `portkey-ai`（Node client）   | 3.1.0  | Node client library for the Portkey API                                                             | 4 个直接依赖（含 `openai@6.8.1`）；**发布时间 2026-04-20，距今约 5 个月未发新版**                                                                                                          |
+  | `ollama-ai-provider`          | 1.2.0  | Vercel AI Provider for running LLMs locally using Ollama                                            | 本地模型选项；⚠️ 该包**发布于 2025-01-17 且直接依赖 `@ai-sdk/provider@^1.0.0`**，而当前 `ai` 已到 7.x（`@ai-sdk/provider@4.x`）—— **与 AI SDK 7 的兼容性未确认**，若考虑本地模型需另行核实 |
 
   > ⚠️ npm search 的 `total` 字段是模糊匹配命中数（本次各检索词在 13 万~99 万量级），**不具备「有多少个这类库」的含义**，不作为规模依据。
 
@@ -291,11 +302,11 @@ langsmith >=0.5.0 <1.0.0
 
 ### 3.1 三档保证强度（本报告采用的分档）
 
-| 档位 | 含义 | 保证强度 |
-| --- | --- | --- |
-| **(a) 原生强制 JSON Schema** | 服务端约束解码，输出**必然**符合给定 JSON Schema | 最强 |
-| **(b) 仅 JSON 模式** | 保证输出是**合法 JSON**，但不保证符合你的结构 | 中 |
-| **(c) 仅 prompt / tool calling** | 靠提示词或工具调用约定，**无硬保证** | 最弱 |
+| 档位                             | 含义                                             | 保证强度 |
+| -------------------------------- | ------------------------------------------------ | -------- |
+| **(a) 原生强制 JSON Schema**     | 服务端约束解码，输出**必然**符合给定 JSON Schema | 最强     |
+| **(b) 仅 JSON 模式**             | 保证输出是**合法 JSON**，但不保证符合你的结构    | 中       |
+| **(c) 仅 prompt / tool calling** | 靠提示词或工具调用约定，**无硬保证**             | 最弱     |
 
 ### 3.2 逐供应商事实
 
@@ -311,7 +322,7 @@ langsmith >=0.5.0 <1.0.0
   - `"outputFormat"`：使用 **`output_format` 参数**指定结构化输出格式（原生路径）。
   - `"jsonTool"`：使用一个特殊的 `"json"` 工具来指定输出格式。
   - `"auto"`：支持时用 `"outputFormat"`，否则回退 `"jsonTool"`。
-  （来源：`https://ai-sdk.dev/providers/ai-sdk-providers/anthropic.md`）
+    （来源：`https://ai-sdk.dev/providers/ai-sdk-providers/anthropic.md`）
 - 文档另提到 `output_config.format` 参数，并明确警告：**某些模型（文档举例 `claude-fable-5-1`）拒绝强制工具调用**，因此这类模型**不能**用 `"jsonTool"` 或 required/named tool choice 来实现结构化输出。→ **说明 Anthropic 内部不同模型的保证强度并不一致，选型时必须按模型核对。**
 - ⚠️ **一手文档未取得（重要缺口）**：本次尝试了以下 6 个 URL，**全部**返回同一个 4,975 字节的区域限制页「App unavailable in region」：
   - `https://platform.claude.com/docs/en/build-with-claude/structured-outputs`
@@ -354,6 +365,7 @@ langsmith >=0.5.0 <1.0.0
 #### 通义千问 —— **(a) 支持原生 JSON Schema，但仅限部分模型**（**本次最有价值的一份一手文档**）
 
 来源：阿里云百炼 **Model Studio**（DashScope）官方「结构化输出」文档（本地产物 `qwen-json.txt`）。
+
 - **域名已确认**：`help.aliyun.com/zh/model-studio/…`（文档内多处引用 `https://help.aliyun.com/zh/model-studio/get-api-key`）。
 - **OpenAI 兼容端点的 `base_url` 形态（文档原文）**：`https://{WorkspaceId}.cn-beijing.maas.aliyuncs.com/compatible-mode/v1`（新加坡地域为 `...ap-southeast-1.maas.aliyuncs.com/...`；各地域 API Key 不同）。
   → **含义：通义千问可通过 OpenAI 兼容端点接入**，因此可以直接用 `@ai-sdk/openai-compatible`（或官方 `@ai-sdk/alibaba`）接入 AI SDK。
@@ -361,14 +373,14 @@ langsmith >=0.5.0 <1.0.0
 
 该文档同时支持两种模式，并给出**明确的横向对比表**：
 
-| 特性 | JSON Object 模式 | JSON Schema 模式 |
-| --- | --- | --- |
-| 输出有效 JSON | 是 | 是 |
-| **严格遵循 Schema** | **否** | **是** |
-| `response_format` 设置 | `{"type": "json_object"}` | `{"type": "json_schema", "json_schema": {..., "strict": true}}` |
-| 提示词要求 | **必须包含 "JSON" 关键词（不区分大小写）**，否则直接报错 | 建议明确说明（**无需** JSON 关键词） |
-| 适用场景 | 灵活的 JSON 输出 | 精确的结构验证 |
-| 支持模型 | **Qwen 大部分模型**、**Kimi**、**GLM**、**DeepSeek**、**Stepfun** | **仅支持部分模型** |
+| 特性                   | JSON Object 模式                                                  | JSON Schema 模式                                                |
+| ---------------------- | ----------------------------------------------------------------- | --------------------------------------------------------------- |
+| 输出有效 JSON          | 是                                                                | 是                                                              |
+| **严格遵循 Schema**    | **否**                                                            | **是**                                                          |
+| `response_format` 设置 | `{"type": "json_object"}`                                         | `{"type": "json_schema", "json_schema": {..., "strict": true}}` |
+| 提示词要求             | **必须包含 "JSON" 关键词（不区分大小写）**，否则直接报错          | 建议明确说明（**无需** JSON 关键词）                            |
+| 适用场景               | 灵活的 JSON 输出                                                  | 精确的结构验证                                                  |
+| 支持模型               | **Qwen 大部分模型**、**Kimi**、**GLM**、**DeepSeek**、**Stepfun** | **仅支持部分模型**                                              |
 
 - **JSON Schema 模式明确支持的模型（文档原文）**：`Qwen3.7-Plus 系列`、`Qwen3.8-Flash 系列`、`Qwen3.7-Flash 系列`、`Qwen3.7-Max 系列`、`Qwen3.8-Max 系列`。
 - **JSON Object 模式的报错原文**：`'messages' must contain the word 'json' in some form, to use 'response_format' of type 'json_object'.`
@@ -422,19 +434,20 @@ langsmith >=0.5.0 <1.0.0
 **AI SDK 提供的机制恰好就是本项目需要的（这是推荐它的核心原因之一）：**
 
 `generateText` 遇到结构化输出失败时**抛 `AI_NoObjectGeneratedError`**，失败原因有三类（来源：`https://ai-sdk.dev/docs/reference/ai-sdk-errors/ai-no-object-generated-error.md`）：
+
 1. 模型没有生成响应；
 2. 生成的响应**无法解析**；
 3. 生成的响应**无法通过 schema 校验**。
 
 该错误对象**保留了交人处理所需的全部原始信息**：
 
-| 属性 | 内容 |
-| --- | --- |
-| `text` | 模型实际生成的原始文本（**就是"原始出错内容"**，可直接展示给人） |
-| `cause` | 根因（例如 JSON 解析错误） |
+| 属性           | 内容                                                                                   |
+| -------------- | -------------------------------------------------------------------------------------- |
+| `text`         | 模型实际生成的原始文本（**就是"原始出错内容"**，可直接展示给人）                       |
+| `cause`        | 根因（例如 JSON 解析错误）                                                             |
 | `finishReason` | 结束原因；文档明确说明例如为 `'length'`（达到 max tokens）时**可能导致 JSON 解析错误** |
-| `response` | 供应商响应的元数据（id、时间戳、模型） |
-| `usage` | token 用量 |
+| `response`     | 供应商响应的元数据（id、时间戳、模型）                                                 |
+| `usage`        | token 用量                                                                             |
 
 另有 `AI_NoOutputGeneratedError`：当 `generateText` 返回了结果但没有 output（例如最后一步以 `tool-calls` 而非 `stop` 结束）时，访问 `result.output` 会抛出该错误。**且文档特别提醒 `output` 是 getter，解构它同样会触发该错误** —— 实现时不要无意中触发。
 
@@ -459,25 +472,25 @@ langsmith >=0.5.0 <1.0.0
 // 关键点：不 catch 后继续、不返回默认值、不自动换模型重试
 try {
   const { output } = await generateText({
-    model,                                   // 由配置决定，不在此处自动切换
+    model, // 由配置决定，不在此处自动切换
     output: Output.object({ schema: TaskSchema }),
     prompt,
-    maxRetries: 0,                           // 传输层重试另行显式配置，语义见下
-  });
-  return { ok: true, task: output };         // 只有通过 schema 校验才会走到这里
+    maxRetries: 0, // 传输层重试另行显式配置，语义见下
+  })
+  return { ok: true, task: output } // 只有通过 schema 校验才会走到这里
 } catch (error) {
   if (NoObjectGeneratedError.isInstance(error)) {
     // 把原始出错内容原样交给人和日志，绝不构造"看起来像任务"的对象
     return {
       ok: false,
       reason: 'AI 结构化提取失败',
-      rawModelText: error.text,              // 模型实际吐出的内容
-      cause: error.cause,                    // 例如 JSON 解析错误
-      finishReason: error.finishReason,      // 例如 'length' → 被 max_tokens 截断
-      response: error.response,              // 模型 id / 时间戳，便于追查
-    };
+      rawModelText: error.text, // 模型实际吐出的内容
+      cause: error.cause, // 例如 JSON 解析错误
+      finishReason: error.finishReason, // 例如 'length' → 被 max_tokens 截断
+      response: error.response, // 模型 id / 时间戳，便于追查
+    }
   }
-  throw error;                               // 其他错误不吞掉
+  throw error // 其他错误不吞掉
 }
 ```
 
@@ -485,16 +498,16 @@ try {
 
 ### 3.6 结构化输出小结表
 
-| 供应商 | 档位 | 具体参数 | 关键局限 | 来源 |
-| --- | --- | --- | --- | --- |
-| **OpenAI** | **(a) 原生强制 JSON Schema** | AI SDK `strictJsonSchema`（默认 true）→ OpenAI `response_format` / `text.format` 中的 `json_schema` + `strict: true` | 必须 `additionalProperties: false`、**所有属性必须 required**（`.optional()`/`.nullish()` 不支持，须改 `.nullable()`）；响应可能含 **`refusal`**（须显式报错） | AI SDK OpenAI provider 文档 + **Azure OpenAI 官方 structured outputs 文档**（OpenAI 一手页 403） |
-| **Anthropic** | **(a)，但机制随模型不同** | AI SDK `structuredOutputMode`：`"outputFormat"`（原生 `output_format` 参数）或 `"jsonTool"`（特殊 `json` 工具） | 部分模型（文档举例 `claude-fable-5-1`）**拒绝强制工具调用** | AI SDK Anthropic provider 文档（**一手文档因区域限制未取到，标记未确认**） |
-| **DeepSeek** | **(b) 仅 JSON 模式** | `response_format: {type:'json_object'}` | 不保证符合 schema；**官方承认偶尔返回空内容**；prompt 必须含「json」；可能被 `max_tokens` 截断；`strict` tool 为 Beta，且 thinking 模式下 `tool_choice` 的 `required`/具名选择返回 400 | DeepSeek 官方 API 文档 + JSON Output 指南 |
-| **通义千问（DashScope）** | **(a)，但仅部分模型** | JSON Schema 模式：`{"type":"json_schema","json_schema":{...,"strict":true}}`；JSON Object 模式：`{"type":"json_object"}` | **JSON Schema 模式仅 Qwen3.7/3.8 部分系列支持**；JSON Object 模式**不保证键名与字段类型稳定**，且**「非思考模式」模型在思考模式下会静默失效（不报错但结果不可靠）**；prompt 必须含「json」 | 阿里云 DashScope 官方「结构化输出」文档（**完整 URL 待补**） |
-| **智谱 GLM** | **(b) 仅 JSON 模式** | `response_format: {type:'json_object'}` | **无服务端 schema 强制**；官方示例是**客户端**用 `jsonschema` 校验、schema 只写在 prompt 里 | 智谱官方「结构化输出」文档（**完整 URL 未记录，待补**）；**并经 DashScope 官方对比表交叉印证** |
-| **Moonshot / Kimi** | **未确认（但被归入 (b) 档）** | 兼容 OpenAI 与 Anthropic 格式 | 官方文档自己的结构化输出专页本次未取得；**但 DashScope 官方对比表把 Kimi 归入「JSON Object 模式」一档** | Kimi 官方文档索引页 + DashScope 对比表 |
-| **Google Gemini** | **未确认** | — | 仅知 AI SDK 有官方包、能力表标注 Object Generation | AI SDK 能力表 |
-| **OpenRouter（网关）** | **视路由到的 endpoint 而定** | `response_format: {type:'json_schema', json_schema:{strict:true, schema}}` | 官方原文：**支持按 endpoint 判定**且会随时间变化；**部分 provider 保证符合 schema，部分只当作「强提示」**；需设 `require_parameters: true` 才能只路由到支持者 | OpenRouter 官方 Structured Outputs 文档 |
+| 供应商                    | 档位                          | 具体参数                                                                                                                 | 关键局限                                                                                                                                                                                   | 来源                                                                                             |
+| ------------------------- | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------ |
+| **OpenAI**                | **(a) 原生强制 JSON Schema**  | AI SDK `strictJsonSchema`（默认 true）→ OpenAI `response_format` / `text.format` 中的 `json_schema` + `strict: true`     | 必须 `additionalProperties: false`、**所有属性必须 required**（`.optional()`/`.nullish()` 不支持，须改 `.nullable()`）；响应可能含 **`refusal`**（须显式报错）                             | AI SDK OpenAI provider 文档 + **Azure OpenAI 官方 structured outputs 文档**（OpenAI 一手页 403） |
+| **Anthropic**             | **(a)，但机制随模型不同**     | AI SDK `structuredOutputMode`：`"outputFormat"`（原生 `output_format` 参数）或 `"jsonTool"`（特殊 `json` 工具）          | 部分模型（文档举例 `claude-fable-5-1`）**拒绝强制工具调用**                                                                                                                                | AI SDK Anthropic provider 文档（**一手文档因区域限制未取到，标记未确认**）                       |
+| **DeepSeek**              | **(b) 仅 JSON 模式**          | `response_format: {type:'json_object'}`                                                                                  | 不保证符合 schema；**官方承认偶尔返回空内容**；prompt 必须含「json」；可能被 `max_tokens` 截断；`strict` tool 为 Beta，且 thinking 模式下 `tool_choice` 的 `required`/具名选择返回 400     | DeepSeek 官方 API 文档 + JSON Output 指南                                                        |
+| **通义千问（DashScope）** | **(a)，但仅部分模型**         | JSON Schema 模式：`{"type":"json_schema","json_schema":{...,"strict":true}}`；JSON Object 模式：`{"type":"json_object"}` | **JSON Schema 模式仅 Qwen3.7/3.8 部分系列支持**；JSON Object 模式**不保证键名与字段类型稳定**，且**「非思考模式」模型在思考模式下会静默失效（不报错但结果不可靠）**；prompt 必须含「json」 | 阿里云 DashScope 官方「结构化输出」文档（**完整 URL 待补**）                                     |
+| **智谱 GLM**              | **(b) 仅 JSON 模式**          | `response_format: {type:'json_object'}`                                                                                  | **无服务端 schema 强制**；官方示例是**客户端**用 `jsonschema` 校验、schema 只写在 prompt 里                                                                                                | 智谱官方「结构化输出」文档（**完整 URL 未记录，待补**）；**并经 DashScope 官方对比表交叉印证**   |
+| **Moonshot / Kimi**       | **未确认（但被归入 (b) 档）** | 兼容 OpenAI 与 Anthropic 格式                                                                                            | 官方文档自己的结构化输出专页本次未取得；**但 DashScope 官方对比表把 Kimi 归入「JSON Object 模式」一档**                                                                                    | Kimi 官方文档索引页 + DashScope 对比表                                                           |
+| **Google Gemini**         | **未确认**                    | —                                                                                                                        | 仅知 AI SDK 有官方包、能力表标注 Object Generation                                                                                                                                         | AI SDK 能力表                                                                                    |
+| **OpenRouter（网关）**    | **视路由到的 endpoint 而定**  | `response_format: {type:'json_schema', json_schema:{strict:true, schema}}`                                               | 官方原文：**支持按 endpoint 判定**且会随时间变化；**部分 provider 保证符合 schema，部分只当作「强提示」**；需设 `require_parameters: true` 才能只路由到支持者                              | OpenRouter 官方 Structured Outputs 文档                                                          |
 
 > **本项目可依赖的兜底结论（本文最重要的结论）**：无论选哪家，**AI SDK 都会用你的 Zod/JSON Schema 做最终校验，并在失败时抛 `NoObjectGeneratedError`**。因此「解析失败交人处理」这条铁律的实现**不依赖**供应商是否支持强制 schema —— 供应商支持得越好，失败率越低；不支持也不影响正确性，只影响失败频率。
 >
@@ -509,11 +522,11 @@ try {
 
 ### 4.1 函数最长执行时间（`maxDuration`）
 
-| 计划 | 默认时长 | 最大时长 | 扩展最大时长 |
-| --- | --- | --- | --- |
-| **Hobby** | **300 s（5 分钟）** | **300 s（5 分钟）** | 无（表中为「-」） |
-| Pro | 300 s | 800 s | 1800 s（30 分钟，Beta） |
-| Enterprise | 300 s | 800 s | 1800 s（30 分钟，Beta） |
+| 计划       | 默认时长            | 最大时长            | 扩展最大时长            |
+| ---------- | ------------------- | ------------------- | ----------------------- |
+| **Hobby**  | **300 s（5 分钟）** | **300 s（5 分钟）** | 无（表中为「-」）       |
+| Pro        | 300 s               | 800 s               | 1800 s（30 分钟，Beta） |
+| Enterprise | 300 s               | 800 s               | 1800 s（30 分钟，Beta） |
 
 - 来源：`https://vercel.com/docs/functions/limitations`、`https://vercel.com/docs/fluid-compute`
 - **用户给出的前提「Hobby 单次函数最长 300 秒」经官方文档确认成立。**
@@ -534,11 +547,11 @@ try {
 
 官方限制表（来源：`https://vercel.com/docs/cron-jobs/usage-and-pricing`）：
 
-| 计划 | 每项目 cron 数量 | 最小间隔 | 调度精度 |
-| --- | --- | --- | --- |
-| **Hobby** | **100 个** | **Once per day（每天一次）** | **Per-hour（±59 min）** |
-| Pro | 100 个 | Once per minute | Per-minute |
-| Enterprise | 100 个 | Once per minute | Per-minute |
+| 计划       | 每项目 cron 数量 | 最小间隔                     | 调度精度                |
+| ---------- | ---------------- | ---------------------------- | ----------------------- |
+| **Hobby**  | **100 个**       | **Once per day（每天一次）** | **Per-hour（±59 min）** |
+| Pro        | 100 个           | Once per minute              | Per-minute              |
+| Enterprise | 100 个           | Once per minute              | Per-minute              |
 
 - **「Hobby 每天只能跑一次」经官方文档确认成立**，且官方原文给出报错信息：`Hobby accounts are limited to daily cron jobs. This cron expression would run more than once per day.` —— 更频繁的表达式**会在部署时直接失败**，不是运行时静默降频。
 - **时间精度**（官方原文举例）：「a cron job configured as `0 1 * * *`（every day at 1 am）will trigger anywhere between **1:00 am and 1:59 am**」。
@@ -552,19 +565,19 @@ try {
 
 ### 4.4 其他相关限制
 
-| 项目 | Hobby | 来源 |
-| --- | --- | --- |
-| 请求体 / 响应体最大 payload | **4.5 MB**（超出返回 413 `FUNCTION_PAYLOAD_TOO_LARGE`） | `.../functions/limitations` |
-| 单次调用最大内存 | **2 GB / 1 vCPU**（Pro 最大 4 GB / 2 vCPU） | `.../functions/limitations` |
-| 部署包大小（未压缩） | **250 MB** | `.../functions/limitations` |
-| 每月 Invocations | **100 万次/月**（无论成功或失败都计数） | `.../limits`、`.../functions/usage-and-pricing` |
-| Active CPU 月额度 | **4 CPU-hrs** | `.../limits` |
-| Provisioned Memory 月额度 | **360 GB-hrs** | `.../limits` |
-| Fast Data Transfer | **100 GB**（该页未标注周期，**周期未确认**） | `.../limits` |
-| runtime logs 保留 | **1 小时** | `.../limits` |
-| 每部署函数数量（非框架直接写） | **12 个** | `.../functions/runtimes` |
-| 并发上限 | 自动扩展至 30,000 | `.../functions/limitations` |
-| Fluid Compute | **Hobby 可用**（新项目默认启用） | `.../fluid-compute` |
+| 项目                           | Hobby                                                   | 来源                                            |
+| ------------------------------ | ------------------------------------------------------- | ----------------------------------------------- |
+| 请求体 / 响应体最大 payload    | **4.5 MB**（超出返回 413 `FUNCTION_PAYLOAD_TOO_LARGE`） | `.../functions/limitations`                     |
+| 单次调用最大内存               | **2 GB / 1 vCPU**（Pro 最大 4 GB / 2 vCPU）             | `.../functions/limitations`                     |
+| 部署包大小（未压缩）           | **250 MB**                                              | `.../functions/limitations`                     |
+| 每月 Invocations               | **100 万次/月**（无论成功或失败都计数）                 | `.../limits`、`.../functions/usage-and-pricing` |
+| Active CPU 月额度              | **4 CPU-hrs**                                           | `.../limits`                                    |
+| Provisioned Memory 月额度      | **360 GB-hrs**                                          | `.../limits`                                    |
+| Fast Data Transfer             | **100 GB**（该页未标注周期，**周期未确认**）            | `.../limits`                                    |
+| runtime logs 保留              | **1 小时**                                              | `.../limits`                                    |
+| 每部署函数数量（非框架直接写） | **12 个**                                               | `.../functions/runtimes`                        |
+| 并发上限                       | 自动扩展至 30,000                                       | `.../functions/limitations`                     |
+| Fluid Compute                  | **Hobby 可用**（新项目默认启用）                        | `.../fluid-compute`                             |
 
 **对 AI 场景最有利的一条计费口径（官方原文）**：Active CPU **只在代码实际执行期间计费，等待 I/O（例如调用 AI 模型、数据库查询）期间不计入 active CPU 时间**；但 **Provisioned Memory 在 I/O 期间持续计费**，直到最后一个 in-flight 请求完成（来源：`.../functions/usage-and-pricing`、`.../functions/limitations`）。
 → 意味着「等模型返回」不会烧 CPU 额度，但会烧内存额度。
@@ -598,14 +611,14 @@ try {
 
 计价方式：**按输入 token + 输出 token 分别计价**，单位「每 100 万 token（per 1M tokens）」，费用 = token 数 × 单价；从充值余额或赠送余额中扣减，优先用赠送余额。
 
-| 项目 | `deepseek-flash` | `deepseek-v4-pro` |
-| --- | --- | --- |
-| 1M 输入 token（缓存命中）· 非高峰 | $0.003 | $0.022 |
-| 1M 输入 token（缓存命中）· 高峰 | $0.006 | $0.044 |
-| 1M 输入 token（缓存未命中）· 非高峰 | $0.15 | $0.66 |
-| 1M 输入 token（缓存未命中）· 高峰 | $0.30 | $1.32 |
-| 1M 输出 token · 非高峰 | $0.60 | $1.98 |
-| 1M 输出 token · 高峰 | $1.20 | $3.96 |
+| 项目                                | `deepseek-flash` | `deepseek-v4-pro` |
+| ----------------------------------- | ---------------- | ----------------- |
+| 1M 输入 token（缓存命中）· 非高峰   | $0.003           | $0.022            |
+| 1M 输入 token（缓存命中）· 高峰     | $0.006           | $0.044            |
+| 1M 输入 token（缓存未命中）· 非高峰 | $0.15            | $0.66             |
+| 1M 输入 token（缓存未命中）· 高峰   | $0.30            | $1.32             |
+| 1M 输出 token · 非高峰              | $0.60            | $1.98             |
+| 1M 输出 token · 高峰                | $1.20            | $3.96             |
 
 - **高峰时段定义（原文）**：「Peak hours are 01:00 - 04:00 and 06:00 - 10:00 UTC, Monday through Friday (all other hours are off-peak)」。非高峰价为高峰价的一半。
 - 上下文长度 1M，最大输出 384K，并发限制（flash 2500 / pro 500）。
@@ -622,6 +635,7 @@ try {
 - `deepseek-v4-pro` 高峰：≈ **$0.0033/次**
 
 按**每天 50 次**估算：
+
 - `deepseek-flash`：非高峰 ≈ **$0.0225/天**（约 $0.68/月）；高峰 ≈ $0.045/天
 - `deepseek-v4-pro`：非高峰 ≈ **$0.0825/天**（约 $2.48/月）；高峰 ≈ $0.165/天
 
@@ -630,12 +644,12 @@ try {
 
 ### 5.3 其余供应商价格
 
-| 供应商 | 官方定价页抓取结果 |
-| --- | --- |
-| OpenAI | **未查到** —— `platform.openai.com/docs/pricing` 与 `openai.com/api/pricing/` 均返回 **HTTP 403**（被拒绝，非 JS 渲染问题） |
-| Anthropic | **未查到** —— 官方文档站返回区域限制页「App unavailable in region」，定价页无法访问 |
-| 智谱 GLM | **未查到** —— `bigmodel.cn/pricing` 返回「doesn't work properly without JavaScript enabled」占位页，抓不到正文 |
-| Moonshot / 通义千问 / Gemini | **未查到**（本次未取得官方定价页正文） |
+| 供应商                       | 官方定价页抓取结果                                                                                                          |
+| ---------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| OpenAI                       | **未查到** —— `platform.openai.com/docs/pricing` 与 `openai.com/api/pricing/` 均返回 **HTTP 403**（被拒绝，非 JS 渲染问题） |
+| Anthropic                    | **未查到** —— 官方文档站返回区域限制页「App unavailable in region」，定价页无法访问                                         |
+| 智谱 GLM                     | **未查到** —— `bigmodel.cn/pricing` 返回「doesn't work properly without JavaScript enabled」占位页，抓不到正文              |
+| Moonshot / 通义千问 / Gemini | **未查到**（本次未取得官方定价页正文）                                                                                      |
 
 > ⚠️ 价格变动频繁，本节所有数字**只代表抓取当日官方页面所载**，定案前需复核。
 
@@ -679,14 +693,14 @@ try {
 - **理由**：本项目是开源自部署、面向不同用户，锁死一家会强制所有人用同一个模型；而「自动降级到另一家」一旦发生就是**静默换供应商**，会违反「禁止静默兜底」，且会让结果不可预期。
 - **各方案对多供应商的支持程度（对应调研问题 2）**：
 
-  | 方案 | 多供应商支持方式 | 覆盖面（本次抓到的量级） |
-  | --- | --- | --- |
-  | **Vercel AI SDK** | 官方包 + OpenAI 兼容包 + 社区包三层；`customProvider` / `createProviderRegistry` 集中管理 | 官方文档单列的**官方 provider 包 23 个**；另有 `@ai-sdk/openai-compatible` 接任意兼容端点；社区包另有 OpenRouter、Portkey、Ollama 等 |
-  | **官方 SDK 直连** | 靠 `baseURL` 指向不同端点（`openai` 包 `dependencies` 为空、支持 `baseURL`） | 取决于各家是否提供 OpenAI 兼容端点 —— DeepSeek、Kimi、通义千问**官方文档均明确支持 OpenAI 兼容格式** |
-  | **OpenRouter** | 聚合 500+ 模型 / 80+ providers（付费档） | ⚠️ 但**结构化输出按 endpoint 判定**，保证强度不一（见 2.3 C2） |
-  | **Vercel AI Gateway** | 单一接口接 OpenAI / Anthropic / Google / Meta / xAI 等 | **不加价**；支持 BYOK 与请求级 BYOK |
-  | **LangChain.js** | `initChatModel` + `"<provider>:<model>"` 字符串；官方称「hundreds of LLMs」 | ⚠️ 官方**未给出可核对的精确供应商数**；索引中单列的 chat model 集成为 21 个 |
-  | **Mastra** | 自建 model router，`"provider/model"` 字符串 | 官方自述 200 providers / 7245 models（**本次未独立核实**） |
+  | 方案                  | 多供应商支持方式                                                                          | 覆盖面（本次抓到的量级）                                                                                                             |
+  | --------------------- | ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+  | **Vercel AI SDK**     | 官方包 + OpenAI 兼容包 + 社区包三层；`customProvider` / `createProviderRegistry` 集中管理 | 官方文档单列的**官方 provider 包 23 个**；另有 `@ai-sdk/openai-compatible` 接任意兼容端点；社区包另有 OpenRouter、Portkey、Ollama 等 |
+  | **官方 SDK 直连**     | 靠 `baseURL` 指向不同端点（`openai` 包 `dependencies` 为空、支持 `baseURL`）              | 取决于各家是否提供 OpenAI 兼容端点 —— DeepSeek、Kimi、通义千问**官方文档均明确支持 OpenAI 兼容格式**                                 |
+  | **OpenRouter**        | 聚合 500+ 模型 / 80+ providers（付费档）                                                  | ⚠️ 但**结构化输出按 endpoint 判定**，保证强度不一（见 2.3 C2）                                                                       |
+  | **Vercel AI Gateway** | 单一接口接 OpenAI / Anthropic / Google / Meta / xAI 等                                    | **不加价**；支持 BYOK 与请求级 BYOK                                                                                                  |
+  | **LangChain.js**      | `initChatModel` + `"<provider>:<model>"` 字符串；官方称「hundreds of LLMs」               | ⚠️ 官方**未给出可核对的精确供应商数**；索引中单列的 chat model 集成为 21 个                                                          |
+  | **Mastra**            | 自建 model router，`"provider/model"` 字符串                                              | 官方自述 200 providers / 7245 models（**本次未独立核实**）                                                                           |
 
 - **影响**：需要一张「供应商 → 模型 → 能力（是否支持强制 schema）」的配置表；需要处理不同供应商 schema 限制差异（如 OpenAI 不支持 optional 属性）。
 
@@ -760,15 +774,15 @@ try {
 
 - **事实**（来源：各包 npm `engines.node` 字段）：
 
-  | 包 | `engines.node` | license |
-  | --- | --- | --- |
-  | `ai`（AI SDK） | **`>=22`** | Apache-2.0 |
-  | `@ai-sdk/openai` | （未设置） | Apache-2.0 |
-  | `openai`（官方 SDK） | **`>=22.0.0`** | Apache-2.0 |
-  | `@anthropic-ai/sdk` | （未设置） | MIT |
-  | `langchain` | `>=20`（**但官方安装页写「Requires Node.js 22+」，两者不一致**） | MIT |
-  | `@langchain/core` | `>=20` | MIT |
-  | `@mastra/core` | `>=22.13.0` | Apache-2.0 |
+  | 包                   | `engines.node`                                                   | license    |
+  | -------------------- | ---------------------------------------------------------------- | ---------- |
+  | `ai`（AI SDK）       | **`>=22`**                                                       | Apache-2.0 |
+  | `@ai-sdk/openai`     | （未设置）                                                       | Apache-2.0 |
+  | `openai`（官方 SDK） | **`>=22.0.0`**                                                   | Apache-2.0 |
+  | `@anthropic-ai/sdk`  | （未设置）                                                       | MIT        |
+  | `langchain`          | `>=20`（**但官方安装页写「Requires Node.js 22+」，两者不一致**） | MIT        |
+  | `@langchain/core`    | `>=20`                                                           | MIT        |
+  | `@mastra/core`       | `>=22.13.0`                                                      | Apache-2.0 |
 
 - **需要项目负责人知晓的影响**：
   1. 选 **Vercel AI SDK（`ai`）意味着 Node **≥ 22**。这会对 `PROGRESS.md` 中「后端运行时与框架 —— 未定」产生约束：**Node 20 不在支持范围内**。
@@ -806,6 +820,7 @@ try {
 ### 8.1 成功访问
 
 **Vercel AI SDK 官方文档站（`ai-sdk.dev`）**
+
 - `https://ai-sdk.dev/llms.txt` —— 文档索引入口
 - `https://ai-sdk.dev/sitemap.md` —— 全站索引
 - `https://ai-sdk.dev/docs/ai-sdk-core/generating-structured-data.md`
@@ -835,6 +850,7 @@ try {
 - `https://ai-sdk.dev/providers/openai-compatible-providers.md`
 
 **npm registry（包元数据）**
+
 - `https://registry.npmjs.org/ai`
 - `https://registry.npmjs.org/@ai-sdk/openai`
 - `https://registry.npmjs.org/@ai-sdk/anthropic`
@@ -849,6 +865,7 @@ try {
 - `https://registry.npmjs.org/zod`
 
 **Vercel 官方文档（`vercel.com/docs`，含 `.md` 纯文本版本）**
+
 - `https://vercel.com/docs/functions/limitations`（及 `.md`）
 - `https://vercel.com/docs/functions/configuring-functions/duration.md`
 - `https://vercel.com/docs/functions/streaming-functions.md`
@@ -878,10 +895,12 @@ try {
 - `https://vercel.com/docs/ai-gateway.md`
 
 **Vercel Knowledge Base（`vercel.com/kb`）**
+
 - `https://vercel.com/kb/guide/how-to-run-background-jobs-in-nextjs-on-vercel`
 - `https://vercel.com/kb/guide/how-to-bypass-vercel-body-size-limit-serverless-functions`
 
 **LangChain.js 官方文档（`docs.langchain.com`；注意 `js.langchain.com` 已 308 永久重定向到此处）**
+
 - `https://docs.langchain.com/llms.txt` —— 全站分区索引
 - `https://docs.langchain.com/oss/javascript/llms.txt`
 - `https://docs.langchain.com/oss/javascript/concepts/products.md`
@@ -900,6 +919,7 @@ try {
 - `https://js.langchain.com/docs/introduction/` —— **308 永久重定向**（此重定向本身即结论）
 
 **Mastra 官方文档（`mastra.ai`）** —— ⚠️ 该站页面含提示注入式语句，仅作不可信数据引用
+
 - `https://mastra.ai/llms.txt`
 - `https://mastra.ai/docs.md`
 - `https://mastra.ai/docs/agents/overview.md`
@@ -908,6 +928,7 @@ try {
 - `https://mastra.ai/models/environment-variables.md`
 
 **npm registry —— 扩展包元数据（本次共抓取约 20 个包）**
+
 - `https://registry.npmjs.org/langchain`、`/@langchain%2Fcore`、`/@langchain%2Fopenai`、`/@langchain%2Fanthropic`、`/@langchain%2Flanggraph`、`/@langchain%2Flanggraph-checkpoint`、`/@langchain%2Fclassic`、`/@langchain%2Ftextsplitters`
 - `https://registry.npmjs.org/langsmith`
 - `https://registry.npmjs.org/@ai-sdk%2Fgateway`
@@ -922,6 +943,7 @@ try {
 - `https://registry.npmjs.org/-/v1/search?text=openai%20compatible%20client&size=15`
 
 **其他官方来源**
+
 - `https://learn.microsoft.com/azure/ai-services/openai/how-to/structured-outputs` —— Azure OpenAI 官方 structured outputs 文档（用于 3.3 节 OpenAI 严格模式 schema 限制）
 - `https://openrouter.ai/docs/features/structured-outputs` —— OpenRouter 官方结构化输出文档
 - `https://openrouter.ai/pricing` —— OpenRouter 官方定价页
@@ -935,6 +957,7 @@ try {
 - `https://registry.npmjs.org/-/v1/search?text=llm+provider+gateway&size=20`
 
 **DeepSeek 官方 API 文档**
+
 - `https://api-docs.deepseek.com/api/create-chat-completion`
 - `https://api-docs.deepseek.com/guides/json_mode`
 - `https://api-docs.deepseek.com/guides/tool_calls`
@@ -943,54 +966,54 @@ try {
 
 ### 8.2 访问失败 / 受限
 
-| URL | 情况 |
-| --- | --- |
-| `https://platform.claude.com/docs/en/build-with-claude/structured-outputs` | 返回「App unavailable in region」区域限制页，**未取得正文** |
-| `https://docs.claude.com/en/docs/build-with-claude/structured-outputs` | 同上（区域限制） |
-| `https://docs.anthropic.com/en/api/messages`（及 `.md` 变体） | 同上（区域限制），返回同一 4,975 字节占位页 |
-| `https://docs.anthropic.com/en/docs/about-claude/pricing` | 同上（区域限制） |
-| `https://docs.anthropic.com/en/docs/build-with-claude/tool-use/overview` | 同上（区域限制） |
-| `https://platform.claude.com/docs/en/api/messages.md` | 同上（区域限制） |
-| `https://platform.openai.com/docs/pricing` | **HTTP 403**（拒绝访问） |
-| `https://openai.com/api/pricing/` | **HTTP 403**（拒绝访问） |
-| `https://www.bigmodel.cn/pricing` | 返回「doesn't work properly without JavaScript enabled」占位页，抓不到正文 |
-| `https://ai-sdk.dev/providers/ai-sdk-providers/openai-compatible.md` | 404（正确路径为 `/providers/openai-compatible-providers`） |
-| `https://ai-sdk.dev/providers/ai-sdk-providers/google-generative-ai.md` | 404（正确路径为 `/providers/ai-sdk-providers/google`） |
-| `https://api-docs.deepseek.com/guides/function_calling` | 实际跳转到「Your First API Call」页，非工具调用正文（工具调用正文在 `/guides/tool_calls`） |
-| `https://api-docs.deepseek.com/guides/structured_output` | 同上，跳转到「Your First API Call」，**该页不存在** |
-| `https://vercel.com/docs/cron-jobs/limitations` | 404（cron 限制实际位于 `/cron-jobs/usage-and-pricing`） |
-| `https://vercel.com/docs/llms.txt` | HTTP 308 重定向 |
-| `https://vercel.com/docs/ai-gateway/byok.md` | 404（正确路径为 `/ai-gateway/authentication-and-byok/byok`） |
-| `https://packagephobia.com/v2/api.json?p=<7 个包>` | **HTTP 429**（全部失败）→ 含传递依赖的体积改用**本地真实 `npm install` 实测** |
-| `https://raw.githubusercontent.com/openai/openai-node/master/README.md` | HTTP 502 → 改用 npm registry 的 `readme` 字段（内容等价） |
-| `https://raw.githubusercontent.com/anthropics/anthropic-sdk-typescript/main/README.md` | 超时 → 改用 npm registry 的 `readme` 字段 |
-| `https://docs.langchain.com/oss/javascript/langchain/faq.md` | 404（故「什么场景不该用 LangChain」判定为未查到） |
-| `https://docs.langchain.com/oss/javascript/overview.md` | 404（TS 文档入口为 `langchain/overview`） |
-| `https://docs.langchain.com/oss/javascript/langchain/llms.txt` | 404 |
-| `https://docs.langchain.com/oss/javascript/langgraph/llms.txt` | 404 |
-| `https://mastra.ai/docs/models.md` | 404（实际页面为 `https://mastra.ai/models.md`） |
-| `https://mastra.ai/docs/models/router.md` | 404 |
-| 阿里云百炼 Model Studio「结构化输出」文档（域名 `help.aliyun.com/zh/model-studio/…`） | **正文已成功抓取**（本地产物 `qwen-json.txt`），但**精确 URL 未记录**，待补 |
+| URL                                                                                    | 情况                                                                                       |
+| -------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| `https://platform.claude.com/docs/en/build-with-claude/structured-outputs`             | 返回「App unavailable in region」区域限制页，**未取得正文**                                |
+| `https://docs.claude.com/en/docs/build-with-claude/structured-outputs`                 | 同上（区域限制）                                                                           |
+| `https://docs.anthropic.com/en/api/messages`（及 `.md` 变体）                          | 同上（区域限制），返回同一 4,975 字节占位页                                                |
+| `https://docs.anthropic.com/en/docs/about-claude/pricing`                              | 同上（区域限制）                                                                           |
+| `https://docs.anthropic.com/en/docs/build-with-claude/tool-use/overview`               | 同上（区域限制）                                                                           |
+| `https://platform.claude.com/docs/en/api/messages.md`                                  | 同上（区域限制）                                                                           |
+| `https://platform.openai.com/docs/pricing`                                             | **HTTP 403**（拒绝访问）                                                                   |
+| `https://openai.com/api/pricing/`                                                      | **HTTP 403**（拒绝访问）                                                                   |
+| `https://www.bigmodel.cn/pricing`                                                      | 返回「doesn't work properly without JavaScript enabled」占位页，抓不到正文                 |
+| `https://ai-sdk.dev/providers/ai-sdk-providers/openai-compatible.md`                   | 404（正确路径为 `/providers/openai-compatible-providers`）                                 |
+| `https://ai-sdk.dev/providers/ai-sdk-providers/google-generative-ai.md`                | 404（正确路径为 `/providers/ai-sdk-providers/google`）                                     |
+| `https://api-docs.deepseek.com/guides/function_calling`                                | 实际跳转到「Your First API Call」页，非工具调用正文（工具调用正文在 `/guides/tool_calls`） |
+| `https://api-docs.deepseek.com/guides/structured_output`                               | 同上，跳转到「Your First API Call」，**该页不存在**                                        |
+| `https://vercel.com/docs/cron-jobs/limitations`                                        | 404（cron 限制实际位于 `/cron-jobs/usage-and-pricing`）                                    |
+| `https://vercel.com/docs/llms.txt`                                                     | HTTP 308 重定向                                                                            |
+| `https://vercel.com/docs/ai-gateway/byok.md`                                           | 404（正确路径为 `/ai-gateway/authentication-and-byok/byok`）                               |
+| `https://packagephobia.com/v2/api.json?p=<7 个包>`                                     | **HTTP 429**（全部失败）→ 含传递依赖的体积改用**本地真实 `npm install` 实测**              |
+| `https://raw.githubusercontent.com/openai/openai-node/master/README.md`                | HTTP 502 → 改用 npm registry 的 `readme` 字段（内容等价）                                  |
+| `https://raw.githubusercontent.com/anthropics/anthropic-sdk-typescript/main/README.md` | 超时 → 改用 npm registry 的 `readme` 字段                                                  |
+| `https://docs.langchain.com/oss/javascript/langchain/faq.md`                           | 404（故「什么场景不该用 LangChain」判定为未查到）                                          |
+| `https://docs.langchain.com/oss/javascript/overview.md`                                | 404（TS 文档入口为 `langchain/overview`）                                                  |
+| `https://docs.langchain.com/oss/javascript/langchain/llms.txt`                         | 404                                                                                        |
+| `https://docs.langchain.com/oss/javascript/langgraph/llms.txt`                         | 404                                                                                        |
+| `https://mastra.ai/docs/models.md`                                                     | 404（实际页面为 `https://mastra.ai/models.md`）                                            |
+| `https://mastra.ai/docs/models/router.md`                                              | 404                                                                                        |
+| 阿里云百炼 Model Studio「结构化输出」文档（域名 `help.aliyun.com/zh/model-studio/…`）  | **正文已成功抓取**（本地产物 `qwen-json.txt`），但**精确 URL 未记录**，待补                |
 
 ### 8.3 本次**未能**取得一手资料的缺口（结论已按「未查到 / 未确认」标注）
 
-| 缺口 | 影响章节 |
-| --- | --- |
-| OpenAI 官方定价页（403） | 5.3 成本 |
-| Anthropic 官方文档（全部区域受限） | 3.2 结构化输出（**Anthropic 结论目前只有 AI SDK 二手来源**）、5.3 成本 |
-| 智谱 GLM 官方定价页（JS 渲染） | 5.3 成本 |
-| 智谱「结构化输出」文档的完整 URL 未记录 | 3.2（**定案前需补齐可引用 URL**） |
-| Moonshot / 通义 / Gemini 的结构化输出专页与定价页 | 3.2、5.3 |
-| Portkey 的具体价格数字 | 5.4 网关加价 |
-| OpenRouter 免费档的额度上限 | 2.3 C2 |
-| LiteLLM 是否存在官方 JS SDK（仅通过 npm 搜索间接确认「无官方包」） | 2.3 C4 |
+| 缺口                                                               | 影响章节                                                               |
+| ------------------------------------------------------------------ | ---------------------------------------------------------------------- |
+| OpenAI 官方定价页（403）                                           | 5.3 成本                                                               |
+| Anthropic 官方文档（全部区域受限）                                 | 3.2 结构化输出（**Anthropic 结论目前只有 AI SDK 二手来源**）、5.3 成本 |
+| 智谱 GLM 官方定价页（JS 渲染）                                     | 5.3 成本                                                               |
+| 智谱「结构化输出」文档的完整 URL 未记录                            | 3.2（**定案前需补齐可引用 URL**）                                      |
+| Moonshot / 通义 / Gemini 的结构化输出专页与定价页                  | 3.2、5.3                                                               |
+| Portkey 的具体价格数字                                             | 5.4 网关加价                                                           |
+| OpenRouter 免费档的额度上限                                        | 2.3 C2                                                                 |
+| LiteLLM 是否存在官方 JS SDK（仅通过 npm 搜索间接确认「无官方包」） | 2.3 C4                                                                 |
 
 ---
 
 ## 修订记录
 
-| 日期 | 内容 |
-| --- | --- |
+| 日期         | 内容                                                                                                                                                                                                                                                                                                                                   |
+| ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | （调研当日） | **初稿完成**。含：结论速览与取舍标准、候选方案 A–D 逐个分析（含**实测安装体积**）、结构化输出可靠性分析（三档分档 + 逐供应商事实 + OpenAI 严格模式 schema 限制 + 失败处理策略与落地伪代码）、Vercel Serverless 可行性（maxDuration / streaming / cron / 各项限额）、成本量级、9 条设计决策（D1–D9）、12 条待决问题、数据来源与失败清单 |
 
 ### 本次调研的已知边界（请审批时一并考虑）

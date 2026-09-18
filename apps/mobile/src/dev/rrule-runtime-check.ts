@@ -65,7 +65,8 @@ function describe(value: unknown): string {
 function detectEnvironment(): string {
   // `HermesInternal` 是 Hermes 引擎的全局标记（RN 独有）
   const g = globalThis as Record<string, unknown>
-  if (typeof g['HermesInternal'] === 'object' && g['HermesInternal'] !== null) return 'Hermes (React Native)'
+  if (typeof g['HermesInternal'] === 'object' && g['HermesInternal'] !== null)
+    return 'Hermes (React Native)'
   if (typeof g['window'] !== 'undefined' && typeof g['document'] !== 'undefined') return '浏览器'
   if (typeof g['process'] !== 'undefined') return 'Node.js'
   return '未知'
@@ -202,8 +203,7 @@ export function runRecurrenceRuntimeCheck(): RuntimeCheckReport {
       label: 'RDATE 是否生效（4 次规则 + 1 次补充）',
       actual: `${String(rdateAll.length)} 条：${rdateAll.map(describe).join(' | ')}`,
       expected: '5 条，最后一条是 2026-05-01',
-      pass:
-        rdateAll.length === 5 && describe(rdateAll[4]).startsWith('2026-05-01'),
+      pass: rdateAll.length === 5 && describe(rdateAll[4]).startsWith('2026-05-01'),
     })
 
     /** 无穷规则 + 窗口查询：真实用法（课程通常没有 COUNT，按学期窗口查） */

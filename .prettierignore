@@ -1,0 +1,27 @@
+# prettier 不碰的文件
+#
+# `pnpm-lock.yaml` 归 **pnpm** 管：它有自己的排布，每次 `pnpm install` 都会按自己的
+# 格式重写。让 prettier 也管它 → 两边来回改、diff 里永远躺着几千行噪音
+# （2026-09-18 实测：prettier 一次性重排了 4267 行）。
+pnpm-lock.yaml
+
+# 生成物 / 与项目无关的目录
+.worktrees/
+node_modules/
+dist/
+build/
+target/
+coverage/
+.expo/
+apps/mobile/android/
+apps/mobile/ios/
+
+# 桌面端 Rust 的锁文件也归 cargo 管
+apps/desktop/src-tauri/Cargo.lock
+
+# ⚠️ 抓取的 fixture **本身就是被测对象** —— 它们要保留真实响应的原始格式
+#    （转义写法、缺省属性、缩进都算被测内容）。
+#    2026-09-18 实测踩到：prettier 把 course-table-page.html 重排之后，
+#    解析器再也找不到 `var semesters = JSON.parse(…)`，6 个测试当场变红。
+packages/shared/src/fudan/__fixtures__/
+packages/shared/src/elearning/__fixtures__/

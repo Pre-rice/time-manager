@@ -43,7 +43,11 @@ export function SettingsScreen() {
 
   return (
     <ScrollView
-      contentContainerStyle={{ padding: theme.space.lg, paddingBottom: theme.space.xxl, gap: theme.space.md }}
+      contentContainerStyle={{
+        padding: theme.space.lg,
+        paddingBottom: theme.space.xxl,
+        gap: theme.space.md,
+      }}
     >
       <AppText variant="heading" weight="semibold">
         设置
@@ -115,8 +119,8 @@ export function SettingsScreen() {
       {/* ── 账号与安全 ─────────────────────────────────────────────────── */}
       <Section title="账号与安全">
         <AppText variant="caption" muted>
-          登录与注册在 P4 实现（当前契约已冻结：会话 30 天 + 滑动续期，
-          移动端用 Bearer + expo-secure-store 存储）。
+          登录与注册在 P4 实现（当前契约已冻结：会话 30 天 + 滑动续期， 移动端用 Bearer +
+          expo-secure-store 存储）。
         </AppText>
       </Section>
 
@@ -144,8 +148,7 @@ export function SettingsScreen() {
           })}
         </View>
         <AppText variant="micro" muted style={{ marginTop: theme.space.sm }}>
-          暗色模式第一版就做（B2）—— 晚上看明天的安排是真实高频场景，
-          以后补的代价是双倍。
+          暗色模式第一版就做（B2）—— 晚上看明天的安排是真实高频场景， 以后补的代价是双倍。
         </AppText>
       </Section>
 
@@ -154,8 +157,8 @@ export function SettingsScreen() {
         <Section title="开发期工具">
           <AppText variant="caption" muted style={{ marginBottom: theme.space.sm }}>
             当前为**假数据模式**（{DEFAULT_TZID}，固定时刻 {session.now.toISOString()}）。
-            服务端接口由 B 线并行实现，接上后把 `src/data/config.ts` 的
-            `USE_FIXTURES` 改成 false 并删除 `src/dev/fixtures.ts`。
+            服务端接口由 B 线并行实现，接上后把 `src/data/config.ts` 的 `USE_FIXTURES` 改成 false
+            并删除 `src/dev/fixtures.ts`。
           </AppText>
 
           <View style={{ flexDirection: 'row', gap: theme.space.sm, flexWrap: 'wrap' }}>

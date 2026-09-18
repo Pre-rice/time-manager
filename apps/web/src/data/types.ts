@@ -86,8 +86,7 @@ export type EventMutationResult =
    * `event` 为 `null` 只发生在**删除**上：删除没有「新版本」可言。
    * 刻意不在删除时合成一份假的行返回 —— 那等于伪造数据。
    */
-  | { kind: 'ok'; event: EventRow | null }
-  | { kind: 'conflict'; conflict: ConflictDetail }
+  { kind: 'ok'; event: EventRow | null } | { kind: 'conflict'; conflict: ConflictDetail }
 
 export interface DataSource {
   // ── 读 ───────────────────────────────────────────────────────────────────

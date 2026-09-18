@@ -457,7 +457,10 @@ describe('单次修改：只改这一次', () => {
     expect(siblings.length).toBeGreaterThan(0)
 
     const before = new Map(
-      siblings.map((o) => [o.id, { title: o.title, startAt: o.startAt, exceptionId: o.exceptionId }]),
+      siblings.map((o) => [
+        o.id,
+        { title: o.title, startAt: o.startAt, exceptionId: o.exceptionId },
+      ]),
     )
 
     // 这一次挪后两小时、换个地点

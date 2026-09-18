@@ -129,13 +129,7 @@ function StaleNotice({ error, cachedAt }: { error: LoadError; cachedAt: string |
  * 数据新鲜度提示 —— `docs/数据一致性与任务可靠性设计.md` §3.4 要求：
  * 数据超过 N 小时未更新时显示「数据可能不是最新」，**不静默**。
  */
-export function FreshnessNotice({
-  cachedAt,
-  now,
-}: {
-  cachedAt: string | null
-  now: Date
-}) {
+export function FreshnessNotice({ cachedAt, now }: { cachedAt: string | null; now: Date }) {
   if (cachedAt === null) return null
   const age = now.getTime() - new Date(cachedAt).getTime()
   if (age < STALE_AFTER_MS) return null

@@ -223,11 +223,19 @@ export async function authenticate(options: FudanSessionOptions): Promise<FudanS
   // ── 第 1 步：把 service 交给 CAS 入口 ────────────────────────────────────
   const entry = new URL(idp.casLogin)
   entry.searchParams.set('service', target.serviceUrl)
-  const entryResponse = await request(entry.toString(), { method: 'GET' }, '认证第 1 步（CAS 入口）')
+  const entryResponse = await request(
+    entry.toString(),
+    { method: 'GET' },
+    '认证第 1 步（CAS 入口）',
+  )
   const contextUrl = await locationOf(entryResponse, '认证第 1 步（CAS 入口）')
 
   // ── 第 2 步：拿这次登录的上下文（lck / entityId）──────────────────────────
-  const contextResponse = await request(contextUrl, { method: 'GET' }, '认证第 2 步（取登录上下文）')
+  const contextResponse = await request(
+    contextUrl,
+    { method: 'GET' },
+    '认证第 2 步（取登录上下文）',
+  )
   const appUrl = await locationOf(contextResponse, '认证第 2 步（取登录上下文）')
 
   const hashAt = appUrl.indexOf('#')
@@ -264,7 +272,10 @@ export async function authenticate(options: FudanSessionOptions): Promise<FudanS
     throw new FudanAuthError(
       `统一身份认证没有提供「账号密码」登录方式（它给的是：${available || '（空）'}）。` +
         `本实现只做账号密码，不做扫码登录。`,
-      { expected: '含 moduleCode=userAndPwd 的登录方式', actual: JSON.stringify(methods).slice(0, 1_000) },
+      {
+        expected: '含 moduleCode=userAndPwd 的登录方式',
+        actual: JSON.stringify(methods).slice(0, 1_000),
+      },
     )
   }
 
@@ -291,7 +302,11 @@ export async function authenticate(options: FudanSessionOptions): Promise<FudanS
     throw new FudanAuthError(
       '这次登录需要**图形验证码** —— 自动抓取无法完成（本项目不打码、不绕过，见决策 D2）。' +
         '可能是学校对这个账号启用了验证码策略。请先确认账号状态，或由人登录一次后再说。',
-      { expected: '不需要图形验证码', actual: JSON.stringify(codeCheck).slice(0, 1_000), itemRef: options.username },
+      {
+        expected: '不需要图形验证码',
+        actual: JSON.stringify(codeCheck).slice(0, 1_000),
+        itemRef: options.username,
+      },
     )
   }
 
@@ -341,14 +356,11 @@ export async function authenticate(options: FudanSessionOptions): Promise<FudanS
       )
     }
 
-    throw new FudanAuthError(
-      `统一身份认证拒绝了这个凭据：${message ?? '（没有给出原因）'}`,
-      {
-        expected: '含 loginToken 的成功响应',
-        actual: JSON.stringify(executed).slice(0, 1_000),
-        itemRef: options.username,
-      },
-    )
+    throw new FudanAuthError(`统一身份认证拒绝了这个凭据：${message ?? '（没有给出原因）'}`, {
+      expected: '含 loginToken 的成功响应',
+      actual: JSON.stringify(executed).slice(0, 1_000),
+      itemRef: options.username,
+    })
   }
 
   // ── 第 8 步：用 loginToken 换票据（前端是「自动提交表单」，这里等价地 POST）──

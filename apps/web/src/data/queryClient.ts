@@ -178,8 +178,7 @@ export function createQueryClient(options: CreateQueryClientOptions): QueryClien
     }
     if (syncPollTimer !== null) return
 
-    const delay =
-      syncPollAttempts < SYNC_POLL_FAST_ATTEMPTS ? SYNC_POLL_FAST_MS : SYNC_POLL_SLOW_MS
+    const delay = syncPollAttempts < SYNC_POLL_FAST_ATTEMPTS ? SYNC_POLL_FAST_MS : SYNC_POLL_SLOW_MS
     syncPollTimer = setTimeout(() => {
       syncPollTimer = null
       void pollSyncOnce()
@@ -240,8 +239,7 @@ export function createQueryClient(options: CreateQueryClientOptions): QueryClien
 
   function eventsState(): LoadState<EventOccurrence[]> {
     const { list, cachedAt } = mergedOccurrences()
-    const firstError =
-      [...windowMeta.values()].find((m) => m.error !== null)?.error ?? null
+    const firstError = [...windowMeta.values()].find((m) => m.error !== null)?.error ?? null
 
     if (list.length === 0) {
       if (firstError !== null) return { kind: 'failed', error: firstError }
@@ -256,7 +254,10 @@ export function createQueryClient(options: CreateQueryClientOptions): QueryClien
     return `${CACHE_PREFIX}${name}${suffix}`
   }
 
-  async function readCache<T>(key: string, parse: (raw: unknown) => T | null): Promise<CacheRead<T>> {
+  async function readCache<T>(
+    key: string,
+    parse: (raw: unknown) => T | null,
+  ): Promise<CacheRead<T>> {
     // ⚠️ `string | null`，不是 `string | undefined` —— 共享层的 `StorageAdapter`
     // 把「键不存在」统一定义为 `null`（IndexedDB 天然给 `undefined`、
     // AsyncStorage 天然给 `null`，两者都真实存在，所以必须选一个并让另一端适配）。
@@ -454,9 +455,19 @@ export function createQueryClient(options: CreateQueryClientOptions): QueryClien
     if (typeof details !== 'object' || details === null) {
       return { server: null, clientUpdatedAt: fallbackClient, fields: [] }
     }
-    const d = details as { server?: unknown; client?: unknown; clientUpdatedAt?: unknown; fields?: unknown }
+    const d = details as {
+      server?: unknown
+      client?: unknown
+      clientUpdatedAt?: unknown
+      fields?: unknown
+    }
     const server = isEventRow(d.server) ? d.server : null
-    const client = typeof d.client === 'string' ? d.client : typeof d.clientUpdatedAt === 'string' ? d.clientUpdatedAt : fallbackClient
+    const client =
+      typeof d.client === 'string'
+        ? d.client
+        : typeof d.clientUpdatedAt === 'string'
+          ? d.clientUpdatedAt
+          : fallbackClient
     const fields = Array.isArray(d.fields)
       ? d.fields.filter((f): f is string => typeof f === 'string')
       : []
@@ -466,7 +477,9 @@ export function createQueryClient(options: CreateQueryClientOptions): QueryClien
   function isEventRow(value: unknown): value is EventRow {
     if (typeof value !== 'object' || value === null) return false
     const v = value as Partial<EventRow>
-    return typeof v.id === 'string' && typeof v.title === 'string' && typeof v.updatedAt === 'string'
+    return (
+      typeof v.id === 'string' && typeof v.title === 'string' && typeof v.updatedAt === 'string'
+    )
   }
 
   // ── 加载 ────────────────────────────────────────────────────────────────
@@ -772,7 +785,10 @@ export function createQueryClient(options: CreateQueryClientOptions): QueryClien
     return null
   }
 
-  function applyToOccurrence(id: string, transform: (occ: EventOccurrence) => EventOccurrence): void {
+  function applyToOccurrence(
+    id: string,
+    transform: (occ: EventOccurrence) => EventOccurrence,
+  ): void {
     for (const [key, list] of eventWindows) {
       eventWindows.set(
         key,
@@ -985,13 +1001,14 @@ export function createQueryClient(options: CreateQueryClientOptions): QueryClien
       const year = Number(today.slice(0, 4))
 
       // ① 先渲染缓存（不等网络）
-      const [cachedEvents, cachedTasks, cachedGoals, cachedMarkers, cachedSemester] = await Promise.all([
-        readCachedArray(keyFor('events', `:${from}_${to}`), parseOccurrence, '日程'),
-        readCachedArray(keyFor('tasks'), parseTaskRow, '待办'),
-        readCachedArray(keyFor('goals'), parseGoalRow, '目标'),
-        readCachedArray(keyFor('markers', `:${String(year)}`), parseMarker, '日历标识'),
-        readCache<CurrentSemester>(keyFor('semester'), parseSemester),
-      ])
+      const [cachedEvents, cachedTasks, cachedGoals, cachedMarkers, cachedSemester] =
+        await Promise.all([
+          readCachedArray(keyFor('events', `:${from}_${to}`), parseOccurrence, '日程'),
+          readCachedArray(keyFor('tasks'), parseTaskRow, '待办'),
+          readCachedArray(keyFor('goals'), parseGoalRow, '目标'),
+          readCachedArray(keyFor('markers', `:${String(year)}`), parseMarker, '日历标识'),
+          readCache<CurrentSemester>(keyFor('semester'), parseSemester),
+        ])
       noteDiscard(cachedSemester, '学期')
 
       if (cachedEvents.kind === 'hit') {
@@ -999,13 +1016,28 @@ export function createQueryClient(options: CreateQueryClientOptions): QueryClien
         windowMeta.set(`${from}_${to}`, { cachedAt: cachedEvents.cachedAt, error: null })
       }
       if (cachedTasks.kind === 'hit') {
-        taskState = { kind: 'ready', data: cachedTasks.data, cachedAt: cachedTasks.cachedAt, error: null }
+        taskState = {
+          kind: 'ready',
+          data: cachedTasks.data,
+          cachedAt: cachedTasks.cachedAt,
+          error: null,
+        }
       }
       if (cachedGoals.kind === 'hit') {
-        goalState = { kind: 'ready', data: cachedGoals.data, cachedAt: cachedGoals.cachedAt, error: null }
+        goalState = {
+          kind: 'ready',
+          data: cachedGoals.data,
+          cachedAt: cachedGoals.cachedAt,
+          error: null,
+        }
       }
       if (cachedMarkers.kind === 'hit') {
-        markerState = { kind: 'ready', data: cachedMarkers.data, cachedAt: cachedMarkers.cachedAt, error: null }
+        markerState = {
+          kind: 'ready',
+          data: cachedMarkers.data,
+          cachedAt: cachedMarkers.cachedAt,
+          error: null,
+        }
       }
       if (cachedSemester.kind === 'hit') {
         semesterState = {
@@ -1305,7 +1337,9 @@ export function createQueryClient(options: CreateQueryClientOptions): QueryClien
             ...(body.description === undefined ? {} : { description: body.description }),
             ...(body.isAllDay === undefined ? {} : { isAllDay: body.isAllDay }),
             ...(body.isImportant === undefined ? {} : { isImportant: body.isImportant }),
-            ...(body.startAt === undefined || body.startAt === null ? {} : { startAt: body.startAt }),
+            ...(body.startAt === undefined || body.startAt === null
+              ? {}
+              : { startAt: body.startAt }),
             ...(body.durationMin === undefined || body.durationMin === null
               ? {}
               : { durationMin: body.durationMin }),
@@ -1488,7 +1522,9 @@ export function createQueryClient(options: CreateQueryClientOptions): QueryClien
             ...(body.location === undefined ? {} : { location: body.location }),
             ...(body.isAllDay === undefined ? {} : { isAllDay: body.isAllDay }),
             ...(body.isImportant === undefined ? {} : { isImportant: body.isImportant }),
-            ...(body.startAt === undefined || body.startAt === null ? {} : { startAt: body.startAt }),
+            ...(body.startAt === undefined || body.startAt === null
+              ? {}
+              : { startAt: body.startAt }),
             ...(body.durationMin === undefined || body.durationMin === null
               ? {}
               : { durationMin: body.durationMin }),
@@ -1589,7 +1625,11 @@ export function createQueryClient(options: CreateQueryClientOptions): QueryClien
         conflicts.push({
           entity: 'event',
           label: `撤销「${target?.title ?? '这一次'}」的单次修改`,
-          detail: { server, clientUpdatedAt: outcome.conflict.client, fields: outcome.conflict.fields },
+          detail: {
+            server,
+            clientUpdatedAt: outcome.conflict.client,
+            fields: outcome.conflict.fields,
+          },
           retry: () => {
             void source
               .deleteOccurrence(sourceEventId, { recurrenceAt, clientUpdatedAt: server.updatedAt })
@@ -1922,7 +1962,9 @@ export function createQueryClient(options: CreateQueryClientOptions): QueryClien
           if (key.startsWith(CACHE_PREFIX)) await storage.remove(key)
         }
       } catch (cause) {
-        anomalies.push(`清空本地缓存失败：${cause instanceof Error ? cause.message : String(cause)}`)
+        anomalies.push(
+          `清空本地缓存失败：${cause instanceof Error ? cause.message : String(cause)}`,
+        )
       }
       eventWindows.clear()
       windowMeta.clear()

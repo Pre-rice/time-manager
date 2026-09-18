@@ -63,7 +63,8 @@ function makeServer(options: StubOptions = {}): {
     new Response('', { status, headers: { location } })
 
   const fetchImpl: typeof fetch = async (input, init) => {
-    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+    const url =
+      typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
     const method = init?.method ?? 'GET'
     const headers = new Headers(init?.headers)
     calls.push({

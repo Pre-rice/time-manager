@@ -134,9 +134,15 @@ describe('format / formatBusinessDate', () => {
 
 describe('compareBusinessDate', () => {
   it('按年、月、日依次比较', () => {
-    expect(compareBusinessDate({ year: 2026, month: 1, day: 1 }, { year: 2026, month: 1, day: 2 })).toBe(-1)
-    expect(compareBusinessDate({ year: 2026, month: 2, day: 1 }, { year: 2026, month: 1, day: 9 })).toBe(1)
-    expect(compareBusinessDate({ year: 2026, month: 1, day: 1 }, { year: 2026, month: 1, day: 1 })).toBe(0)
+    expect(
+      compareBusinessDate({ year: 2026, month: 1, day: 1 }, { year: 2026, month: 1, day: 2 }),
+    ).toBe(-1)
+    expect(
+      compareBusinessDate({ year: 2026, month: 2, day: 1 }, { year: 2026, month: 1, day: 9 }),
+    ).toBe(1)
+    expect(
+      compareBusinessDate({ year: 2026, month: 1, day: 1 }, { year: 2026, month: 1, day: 1 }),
+    ).toBe(0)
   })
 })
 

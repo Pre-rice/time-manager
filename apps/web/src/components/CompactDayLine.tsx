@@ -75,7 +75,8 @@ export interface CompactDayLineProps {
  * 半径给小了里面那层看着就是直角（用户原话：「里面的浅蓝还是直角」）。
  * 路径按 `stroke-width/2 = 0.25` 内缩、半径同步减 0.25，所以**外轮廓尺寸不变**。
  */
-const NOW_PATH = 'M1.5 0.25 H5.5 A1.25 1.25 0 0 1 6.75 1.5 A1.25 1.25 0 0 1 5.5 2.75 H4.75 V10.5 A1.25 1.25 0 0 1 3.5 11.75 A1.25 1.25 0 0 1 2.25 10.5 V2.75 H1.5 A1.25 1.25 0 0 1 0.25 1.5 A1.25 1.25 0 0 1 1.5 0.25 Z'
+const NOW_PATH =
+  'M1.5 0.25 H5.5 A1.25 1.25 0 0 1 6.75 1.5 A1.25 1.25 0 0 1 5.5 2.75 H4.75 V10.5 A1.25 1.25 0 0 1 3.5 11.75 A1.25 1.25 0 0 1 2.25 10.5 V2.75 H1.5 A1.25 1.25 0 0 1 0.25 1.5 A1.25 1.25 0 0 1 1.5 0.25 Z'
 
 /** 横条的可访问名。横条上没有文字，屏幕阅读器只能靠这里。 */
 function barLabel(
@@ -145,12 +146,7 @@ export function CompactDayLine({
           key={n.hour}
           className={styles.notch}
           style={{
-            left:
-              n.hour === 0
-                ? '0'
-                : n.hour === 24
-                  ? 'calc(100% - 1px)'
-                  : `${String(n.leftPct)}%`,
+            left: n.hour === 0 ? '0' : n.hour === 24 ? 'calc(100% - 1px)' : `${String(n.leftPct)}%`,
           }}
           aria-hidden="true"
         />

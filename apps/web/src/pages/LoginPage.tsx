@@ -94,7 +94,8 @@ export function LoginPage() {
    */
   const hasPassword = password.length > 0
   /** 数据层记下的鉴权失败原因。**只读 `AUTH_ERROR_ID` 这一条** */
-  const authError = snapshot.writeErrors.find((error) => error.id === AUTH_ERROR_ID)?.message ?? null
+  const authError =
+    snapshot.writeErrors.find((error) => error.id === AUTH_ERROR_ID)?.message ?? null
 
   /**
    * 改模式就清掉上一次那条服务端错误。
@@ -190,15 +191,15 @@ export function LoginPage() {
         <label className="fld">
           <span className={styles.label}>密码</span>
           {/*
-            * 「显示 / 隐藏密码」是自绘的（2026-09-14 用户要求）。
-            *
-            * 为什么必须自绘：**Chrome 根本不给 `input[type=password]` 加显示按钮**
-            * （那是 Edge 的 `::-ms-reveal`）。所以同一个页面在 Edge 里能看到一个眼睛图标、
-            * 在 Chrome 里没有 —— 用户记的「之前有」是浏览器自带的那个，换了浏览器就没了。
-            * 自绘之后两端一致，也不依赖浏览器行为。
-            *
-            * 用的是 `type="button"`：它在一个 `<form>` 里，不写就会变成提交按钮。
-            */}
+           * 「显示 / 隐藏密码」是自绘的（2026-09-14 用户要求）。
+           *
+           * 为什么必须自绘：**Chrome 根本不给 `input[type=password]` 加显示按钮**
+           * （那是 Edge 的 `::-ms-reveal`）。所以同一个页面在 Edge 里能看到一个眼睛图标、
+           * 在 Chrome 里没有 —— 用户记的「之前有」是浏览器自带的那个，换了浏览器就没了。
+           * 自绘之后两端一致，也不依赖浏览器行为。
+           *
+           * 用的是 `type="button"`：它在一个 `<form>` 里，不写就会变成提交按钮。
+           */}
           <span className={styles.passwordWrap} data-has-button={hasPassword}>
             <input
               className={`field ${styles.input}`}
@@ -220,36 +221,41 @@ export function LoginPage() {
                 aria-pressed={showPassword}
                 disabled={busy}
               >
-              {/*
-               * ⚠️ **用图标，不用文字**（2026-09-14 用户要求：「不要用文字啊，很丑，要用那个通常的图标」）。
-               *
-               * 用的是**内联 SVG**，不引图标库 —— 与项目里「现在时刻线」那个 T 形同一个做法
-               * （`global.css` 的注释明确写着不引 UI 组件库）。`stroke="currentColor"`
-               * 让它跟着按钮的文字色走，浅色 / 暗色自动各取各的令牌。
-               *
-               * 两个图形：**明文时画带斜杠的眼睛**（点它回到隐藏），**隐藏时画普通的眼睛**。
-               * 这是各家浏览器的通行画法，用户不用学。
-               */}
-              {showPassword ? (
-                <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                  <path
-                    d="M2 8s2.4-4 6-4 6 4 6 4-2.4 4-6 4-6-4-6-4Z"
-                    stroke="currentColor"
-                    strokeWidth="1.4"
-                  />
-                  <circle cx="8" cy="8" r="1.8" stroke="currentColor" strokeWidth="1.4" />
-                  <path d="M3 13 13 3" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
-                </svg>
-              ) : (
-                <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                  <path
-                    d="M2 8s2.4-4 6-4 6 4 6 4-2.4 4-6 4-6-4-6-4Z"
-                    stroke="currentColor"
-                    strokeWidth="1.4"
-                  />
-                  <circle cx="8" cy="8" r="1.8" stroke="currentColor" strokeWidth="1.4" />
-                </svg>
-              )}
+                {/*
+                 * ⚠️ **用图标，不用文字**（2026-09-14 用户要求：「不要用文字啊，很丑，要用那个通常的图标」）。
+                 *
+                 * 用的是**内联 SVG**，不引图标库 —— 与项目里「现在时刻线」那个 T 形同一个做法
+                 * （`global.css` 的注释明确写着不引 UI 组件库）。`stroke="currentColor"`
+                 * 让它跟着按钮的文字色走，浅色 / 暗色自动各取各的令牌。
+                 *
+                 * 两个图形：**明文时画带斜杠的眼睛**（点它回到隐藏），**隐藏时画普通的眼睛**。
+                 * 这是各家浏览器的通行画法，用户不用学。
+                 */}
+                {showPassword ? (
+                  <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                    <path
+                      d="M2 8s2.4-4 6-4 6 4 6 4-2.4 4-6 4-6-4-6-4Z"
+                      stroke="currentColor"
+                      strokeWidth="1.4"
+                    />
+                    <circle cx="8" cy="8" r="1.8" stroke="currentColor" strokeWidth="1.4" />
+                    <path
+                      d="M3 13 13 3"
+                      stroke="currentColor"
+                      strokeWidth="1.4"
+                      strokeLinecap="round"
+                    />
+                  </svg>
+                ) : (
+                  <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                    <path
+                      d="M2 8s2.4-4 6-4 6 4 6 4-2.4 4-6 4-6-4-6-4Z"
+                      stroke="currentColor"
+                      strokeWidth="1.4"
+                    />
+                    <circle cx="8" cy="8" r="1.8" stroke="currentColor" strokeWidth="1.4" />
+                  </svg>
+                )}
               </button>
             )}
           </span>

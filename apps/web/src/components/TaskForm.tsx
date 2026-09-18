@@ -43,9 +43,7 @@ export function TaskForm({ clock, mode, editing, onSubmit, onClose }: TaskFormPr
       : clock.businessDate(new Date()),
   )
   const [deadlineTime, setDeadlineTime] = useState(() =>
-    editing?.deadline != null
-      ? clock.formatTime(new Date(editing.deadline))
-      : '18:00',
+    editing?.deadline != null ? clock.formatTime(new Date(editing.deadline)) : '18:00',
   )
   const [location, setLocation] = useState(editing?.location ?? '')
   const [error, setError] = useState<string | null>(null)
@@ -125,7 +123,9 @@ export function TaskForm({ clock, mode, editing, onSubmit, onClose }: TaskFormPr
           onChange={(e) => setHasDeadline(e.target.checked)}
         />
         <label htmlFor="has-deadline">加截止时间</label>
-        {!hasDeadline && <span className="muted">（没有截止时间的待办不进日历，只出现在列表里）</span>}
+        {!hasDeadline && (
+          <span className="muted">（没有截止时间的待办不进日历，只出现在列表里）</span>
+        )}
       </div>
 
       {hasDeadline && (

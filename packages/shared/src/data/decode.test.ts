@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import { z } from 'zod'
-import { ApiCallError, callApi, decodeResponse, describeApiError, expectNoContent } from './decode.js'
+import {
+  ApiCallError,
+  callApi,
+  decodeResponse,
+  describeApiError,
+  expectNoContent,
+} from './decode.js'
 import type { MinimalResponse } from './decode.js'
 
 /**
@@ -140,9 +146,9 @@ describe('decodeResponse：非 2xx → 带上服务端的错误码与 details', 
 
 describe('callApi：网络层失败与 HTTP 失败要能区分', () => {
   it('请求根本没发出去 → status 为 null、retriable 为 true', async () => {
-    const error = (await callApi(schema, () =>
-      Promise.reject(new Error('断网了')),
-    ).catch((e: unknown) => e)) as ApiCallError
+    const error = (await callApi(schema, () => Promise.reject(new Error('断网了'))).catch(
+      (e: unknown) => e,
+    )) as ApiCallError
     expect(error.status).toBeNull()
     expect(error.code).toBeNull()
     expect(error.retriable).toBe(true)

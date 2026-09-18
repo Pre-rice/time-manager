@@ -1,10 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { EventOccurrence } from '@tm/shared/contracts'
-import {
-  preparationParentCandidates,
-  preparationsForOccurrence,
-  preparationsOf,
-} from './events.js'
+import { preparationParentCandidates, preparationsForOccurrence, preparationsOf } from './events.js'
 
 /**
  * 准备时段的两个筛选函数。
@@ -68,9 +64,7 @@ describe('某一次发生的准备时段', () => {
   })
 
   it('不重复的日程（锚点传 null）只取系列共用的那些', () => {
-    expect(preparationsForOccurrence(list, 'P', null).map((o) => o.title)).toEqual([
-      '整条系列共用',
-    ])
+    expect(preparationsForOccurrence(list, 'P', null).map((o) => o.title)).toEqual(['整条系列共用'])
   })
 
   it('父引用不同的不混进来', () => {

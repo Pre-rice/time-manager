@@ -53,17 +53,14 @@ function findDrizzleKitBin(startDir) {
 
 const binPath = findDrizzleKitBin(serverDir)
 if (binPath === null) {
-  console.error(
-    '找不到 drizzle-kit 的可执行入口。请确认已安装依赖：pnpm install',
-  )
+  console.error('找不到 drizzle-kit 的可执行入口。请确认已安装依赖：pnpm install')
   process.exit(1)
 }
 
 // ── 4. 执行 ────────────────────────────────────────────────────────────────
-const result = spawnSync(
-  process.execPath,
-  [`--env-file=${envFile}`, binPath, ...args],
-  { stdio: 'inherit', cwd: serverDir },
-)
+const result = spawnSync(process.execPath, [`--env-file=${envFile}`, binPath, ...args], {
+  stdio: 'inherit',
+  cwd: serverDir,
+})
 
 process.exit(result.status ?? 1)

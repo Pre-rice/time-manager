@@ -153,9 +153,7 @@ const nullableIsoDateTime = isoDateTime.nullable()
  * 但**接口上暴露为纯日期**：它是「哪一天」而不是「哪一刻」，
  * 给它包一层时刻只会让客户端有机会算错日期。
  */
-export const businessDateSchema = z
-  .string()
-  .regex(/^\d{4}-\d{2}-\d{2}$/, '日期须为 YYYY-MM-DD')
+export const businessDateSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, '日期须为 YYYY-MM-DD')
 export type BusinessDateString = z.infer<typeof businessDateSchema>
 
 // ─────────────────────────────────────────────────────────────────────────────

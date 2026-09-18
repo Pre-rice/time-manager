@@ -90,15 +90,21 @@ export async function fetchWithElearningSession(
   const base = session.target.baseUrl
 
   const courses = parseCourses(
-    await fetchAllPages(session, `${base}/api/v1/courses?include[]=term&per_page=100`, '取课程列表'),
+    await fetchAllPages(
+      session,
+      `${base}/api/v1/courses?include[]=term&per_page=100`,
+      '取课程列表',
+    ),
   )
 
-  const availableTerms = [...new Map(
-    courses
-      .map((course) => course.term)
-      .filter((term): term is ElearningTerm => term !== null)
-      .map((term) => [term.id, term] as const),
-  ).values()]
+  const availableTerms = [
+    ...new Map(
+      courses
+        .map((course) => course.term)
+        .filter((term): term is ElearningTerm => term !== null)
+        .map((term) => [term.id, term] as const),
+    ).values(),
+  ]
 
   const term = matchCurrentTerm(courses, semester)
   if (term === null) return { term: null, availableTerms, courses: [], assignments: [] }

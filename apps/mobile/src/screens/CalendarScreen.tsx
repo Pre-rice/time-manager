@@ -113,9 +113,7 @@ export function CalendarScreen() {
             <Banner tone="danger">日程读取失败：{events.loadError}</Banner>
           )}
           {events.refreshError !== null && (
-            <Banner tone="warning">
-              更新失败，月视图可能不是最新：{events.refreshError}
-            </Banner>
+            <Banner tone="warning">更新失败，月视图可能不是最新：{events.refreshError}</Banner>
           )}
         </View>
 

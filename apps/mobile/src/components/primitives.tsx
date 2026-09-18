@@ -126,10 +126,7 @@ export function Divider({ style }: { style?: StyleProp<ViewStyle> }) {
   const theme = useTheme()
   return (
     <View
-      style={[
-        { height: StyleSheet.hairlineWidth, backgroundColor: theme.colors.hairline },
-        style,
-      ]}
+      style={[{ height: StyleSheet.hairlineWidth, backgroundColor: theme.colors.hairline }, style]}
     />
   )
 }

@@ -107,8 +107,7 @@ export async function fetchWithSession(session: FudanSession): Promise<FudanFetc
   const { exams, unscheduled, enrichments } = parseLessons(JSON.stringify(lessonRaw))
 
   // ── 合并：学分与教师来自考试那个接口，学期名来自课表页的学期列表 ──────────
-  const semesterName =
-    page.semesters.find((semester) => semester.id === semesterId)?.name ?? null
+  const semesterName = page.semesters.find((semester) => semester.id === semesterId)?.name ?? null
 
   for (const course of courses) {
     course.semesterName = semesterName

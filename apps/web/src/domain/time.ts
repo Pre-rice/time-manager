@@ -79,9 +79,7 @@ export function daysBetween(a: string, b: string): number {
  * 都比「第 -3 教学周」或「未设置学期起始日」诚实。
  */
 export type SemesterPosition =
-  | { kind: 'before' }
-  | { kind: 'during'; week: number }
-  | { kind: 'after' }
+  { kind: 'before' } | { kind: 'during'; week: number } | { kind: 'after' }
 
 export function semesterPosition(
   todayIso: string,

@@ -264,13 +264,7 @@ describe('readCachedRowArray：逐行校验，一行不合格就整份丢弃', (
   })
 
   it('没有缓存 → absent（沿用 readCacheOrDiscard 的分类）', async () => {
-    const result = await readCachedRowArray(
-      new MemoryStorageAdapter(),
-      key,
-      extract,
-      parseRow,
-      1,
-    )
+    const result = await readCachedRowArray(new MemoryStorageAdapter(), key, extract, parseRow, 1)
     expect(result.kind).toBe('absent')
   })
 })

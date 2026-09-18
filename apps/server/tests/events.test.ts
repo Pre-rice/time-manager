@@ -76,7 +76,11 @@ describe.skipIf(!hasDatabase)('日程 API（真实数据库）', () => {
     return app.request(path, { method: 'POST', headers, body: JSON.stringify(body) })
   }
   async function patch(path: string, body: unknown) {
-    return app.request(path, { method: 'PATCH', headers: actor.headers, body: JSON.stringify(body) })
+    return app.request(path, {
+      method: 'PATCH',
+      headers: actor.headers,
+      body: JSON.stringify(body),
+    })
   }
   async function get(path: string, headers = actor.headers) {
     return app.request(path, { method: 'GET', headers })
@@ -150,9 +154,9 @@ describe.skipIf(!hasDatabase)('日程 API（真实数据库）', () => {
     const updatedBody = (await updated.json()) as { event: Record<string, unknown> }
     expect(updatedBody.event['title']).toBe('集成测试·改过标题')
     // updated_at 由数据库触发器维护，改过之后必须变新
-    expect(
-      new Date(updatedBody.event['updatedAt'] as string).getTime(),
-    ).toBeGreaterThan(new Date(baseline).getTime())
+    expect(new Date(updatedBody.event['updatedAt'] as string).getTime()).toBeGreaterThan(
+      new Date(baseline).getTime(),
+    )
 
     // 软删除
     const deleted = await del(`/api/v1/events/${eventId}`, {
@@ -217,7 +221,10 @@ describe.skipIf(!hasDatabase)('日程 API（真实数据库）', () => {
     expect(clearedBody.event['location']).toBeNull()
 
     // **不传 = 不改** —— 只改标题，地点必须还是 null 而不是被清成别的
-    await patch(`/api/v1/events/${id}`, { location: '三教 108', clientUpdatedAt: clearedBody.event['updatedAt'] })
+    await patch(`/api/v1/events/${id}`, {
+      location: '三教 108',
+      clientUpdatedAt: clearedBody.event['updatedAt'],
+    })
     const again = await get(`/api/v1/events/${id}`)
     const againBody = (await again.json()) as { event: Record<string, unknown> }
     const onlyTitle = await patch(`/api/v1/events/${id}`, {
@@ -284,7 +291,10 @@ describe.skipIf(!hasDatabase)('日程 API（真实数据库）', () => {
     })
     expect(conflicted.status).toBe(409)
     const conflictBody = (await conflicted.json()) as {
-      error: { code: string; details: { clientUpdatedAt: string; serverUpdatedAt: string; current: { title: string } } }
+      error: {
+        code: string
+        details: { clientUpdatedAt: string; serverUpdatedAt: string; current: { title: string } }
+      }
     }
     expect(conflictBody.error.code).toBe('conflict')
     expect(conflictBody.error.details.clientUpdatedAt).toBe(staleBaseline)
@@ -413,11 +423,15 @@ describe.skipIf(!hasDatabase)('日程 API（真实数据库）', () => {
     // 别人的日程不能当我的父
     const stranger = await createTestActor(testDb)
     try {
-      const theirs = await post('/api/v1/events', {
-        title: '集成测试·别人的日程',
-        startAt: '2026-03-15T01:00:00.000Z',
-        durationMin: 60,
-      }, stranger.headers)
+      const theirs = await post(
+        '/api/v1/events',
+        {
+          title: '集成测试·别人的日程',
+          startAt: '2026-03-15T01:00:00.000Z',
+          durationMin: 60,
+        },
+        stranger.headers,
+      )
       const theirsId = ((await theirs.json()) as { event: { id: string } }).event.id
 
       const res = await post('/api/v1/events', {
@@ -482,9 +496,9 @@ describe.skipIf(!hasDatabase)('日程 API（真实数据库）', () => {
       startAt: '2026-03-21T01:00:00.000Z',
     })
     expect(noDuration.status).toBe(400)
-    expect(
-      ((await noDuration.json()) as { error: { message: string } }).error.message,
-    ).toContain('必须成对出现')
+    expect(((await noDuration.json()) as { error: { message: string } }).error.message).toContain(
+      '必须成对出现',
+    )
 
     const noStart = await post('/api/v1/events', {
       title: '集成测试·缺开始',
@@ -572,10 +586,7 @@ describe.skipIf(!hasDatabase)('日程 API（真实数据库）', () => {
       instances: { sourceEventId: string; startAt: string; durationMin: number; id: string }[]
     }
     const mine = body.instances.filter((i) => i.sourceEventId === id)
-    expect(
-      mine.length,
-      '第 3 周查不到这次发生 —— 服务端没有展开 RRULE（旧项目就是这样）',
-    ).toBe(1)
+    expect(mine.length, '第 3 周查不到这次发生 —— 服务端没有展开 RRULE（旧项目就是这样）').toBe(1)
     expect(mine[0]?.startAt).toBe('2026-03-16T01:00:00.000Z')
     // 每次发生的 id 由源 id + 时刻共同决定，服务端与客户端用同一份实现
     expect(mine[0]?.id).toBe(`${id}@2026-03-16T01:00:00.000Z`)
@@ -1115,9 +1126,9 @@ describe.skipIf(!hasDatabase)('日程 API（真实数据库）', () => {
       forOccurrenceAt: '2026-03-18T02:00:00.000Z',
     })
     expect(taskAnchored.status).toBe(400)
-    expect(
-      ((await taskAnchored.json()) as { error: { message: string } }).error.message,
-    ).toContain('待办没有「发生」')
+    expect(((await taskAnchored.json()) as { error: { message: string } }).error.message).toContain(
+      '待办没有「发生」',
+    )
 
     const taskPrep = await post('/api/v1/events', {
       title: '集成测试·锚点·给待办准备',
@@ -1266,9 +1277,18 @@ describe.skipIf(!hasDatabase)('日程 API（真实数据库）', () => {
     expect(deleted.status, `删系列应 200，实际 ${deleted.status}`).toBe(200)
 
     const after = await listWindow()
-    expect(after.some((i) => i.sourceEventId === series.id), '系列本身不该再出现').toBe(false)
-    expect(after.some((i) => i.sourceEventId === exceptionId), '例外行不该再出现').toBe(false)
-    expect(after.some((i) => i.sourceEventId === prepId), '准备时段不该再出现').toBe(false)
+    expect(
+      after.some((i) => i.sourceEventId === series.id),
+      '系列本身不该再出现',
+    ).toBe(false)
+    expect(
+      after.some((i) => i.sourceEventId === exceptionId),
+      '例外行不该再出现',
+    ).toBe(false)
+    expect(
+      after.some((i) => i.sourceEventId === prepId),
+      '准备时段不该再出现',
+    ).toBe(false)
 
     // 而且是**软删**：单条读也读不到了（软删的记录一律 404），但没被真删掉
     expect((await get(`/api/v1/events/${exceptionId}`)).status).toBe(404)

@@ -2,7 +2,12 @@ import type { EventOccurrence, TaskRow } from '@tm/shared/contracts'
 import type { Clock } from '../domain/time.js'
 import { endAtOf } from '../domain/events.js'
 import { segmentOf } from '../domain/tasks.js'
-import { DAY_DETAIL_HEIGHT_PX, DAY_ROW_HEIGHT_PX, TYPE_COLOR_VAR, TYPE_LABEL } from '../styles/tokens.js'
+import {
+  DAY_DETAIL_HEIGHT_PX,
+  DAY_ROW_HEIGHT_PX,
+  TYPE_COLOR_VAR,
+  TYPE_LABEL,
+} from '../styles/tokens.js'
 import styles from './DayItemList.module.css'
 
 /**
@@ -94,7 +99,9 @@ export type FinishKind = 'done' | 'missed'
 export function overdueLabel(clock: Clock, today: string, deadline: string): string {
   const DAY_MS = 24 * 60 * 60 * 1000
   const diff = Math.round(
-    (new Date(`${today}T00:00:00`).getTime() - new Date(`${clock.businessDate(new Date(deadline))}T00:00:00`).getTime()) / DAY_MS,
+    (new Date(`${today}T00:00:00`).getTime() -
+      new Date(`${clock.businessDate(new Date(deadline))}T00:00:00`).getTime()) /
+      DAY_MS,
   )
   if (diff <= 1) return '昨天'
   if (diff === 2) return '前天'
@@ -131,26 +138,22 @@ export function DayItemList({
   const todayTasks = dated.filter((t) => segmentOf(t, clock, today) === 'today')
 
   const rows: Row[] = [
-    ...overdueTasks.map(
-      (task): Row => ({
-        kind: 'task',
-        at: '',
-        task,
-        overdue: true,
-        relDay: overdueLabel(clock, today, task.deadline as string),
-      }),
-    ),
+    ...overdueTasks.map((task): Row => ({
+      kind: 'task',
+      at: '',
+      task,
+      overdue: true,
+      relDay: overdueLabel(clock, today, task.deadline as string),
+    })),
     ...allDay.map((occ): Row => ({ kind: 'event', at: null, occurrence: occ })),
     ...timed.map((occ): Row => ({ kind: 'event', at: occ.startAt, occurrence: occ })),
-    ...todayTasks.map(
-      (task): Row => ({
-        kind: 'task',
-        at: task.deadline as string,
-        task,
-        overdue: false,
-        relDay: null,
-      }),
-    ),
+    ...todayTasks.map((task): Row => ({
+      kind: 'task',
+      at: task.deadline as string,
+      task,
+      overdue: false,
+      relDay: null,
+    })),
   ].sort((a, b) => {
     // 逾期的整组在最前，组内保持传入顺序（已按 DDL 从早到晚排过）
     const ao = a.kind === 'task' && a.overdue ? 0 : 1
@@ -321,7 +324,11 @@ function RowButton({
     >
       <time className={`num ${styles.time}`}>{time}</time>
       {mark === 'dot' ? (
-        <span className={styles.dot} style={{ background: color ?? undefined }} aria-hidden="true" />
+        <span
+          className={styles.dot}
+          style={{ background: color ?? undefined }}
+          aria-hidden="true"
+        />
       ) : (
         <span className={styles.checkCell} aria-hidden="true" />
       )}

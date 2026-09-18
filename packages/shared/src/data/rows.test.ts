@@ -107,9 +107,8 @@ describe('parseEventOccurrence：只钉「没有它就没法渲染」的字段',
 
   it('带 updatedAt 时把源记录版本记下来（这是提交写操作时的冲突基线）', () => {
     const seen: [string, string][] = []
-    parseEventOccurrence(
-      { ...occurrence, updatedAt: '2026-02-02T00:00:00.000Z' },
-      (id, at) => seen.push([id, at]),
+    parseEventOccurrence({ ...occurrence, updatedAt: '2026-02-02T00:00:00.000Z' }, (id, at) =>
+      seen.push([id, at]),
     )
     expect(seen).toEqual([[occurrence.sourceEventId, '2026-02-02T00:00:00.000Z']])
   })
@@ -149,7 +148,12 @@ describe('looksLikeEventRow：宽松判断（用于冲突响应里的服务端�
 })
 
 describe('conflictViewFrom：拿不到就如实说，不编一份差异', () => {
-  const serverRow = { ...taskRow, id: 'srv', title: '服务端版', updatedAt: '2026-03-01T00:00:00.000Z' }
+  const serverRow = {
+    ...taskRow,
+    id: 'srv',
+    title: '服务端版',
+    updatedAt: '2026-03-01T00:00:00.000Z',
+  }
   const fallback = '2026-01-01T00:00:00.000Z'
 
   it('标准形状：server / client / fields 都取出来', () => {

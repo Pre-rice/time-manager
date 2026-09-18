@@ -41,7 +41,9 @@ const createdAt = timestamp('created_at', { withTimezone: true, mode: 'date' })
 export const users = pgTable(
   'users',
   {
-    id: uuid('id').primaryKey().default(sql`gen_random_uuid()`),
+    id: uuid('id')
+      .primaryKey()
+      .default(sql`gen_random_uuid()`),
     username: text('username').notNull(),
     passwordHash: text('password_hash').notNull(),
     createdAt,
@@ -58,7 +60,9 @@ export const users = pgTable(
 export const sessions = pgTable(
   'sessions',
   {
-    id: uuid('id').primaryKey().default(sql`gen_random_uuid()`),
+    id: uuid('id')
+      .primaryKey()
+      .default(sql`gen_random_uuid()`),
     userId: uuid('user_id')
       .notNull()
       .references(() => users.id, { onDelete: 'cascade' }),
@@ -89,7 +93,9 @@ export const sessions = pgTable(
 export const events = pgTable(
   'events',
   {
-    id: uuid('id').primaryKey().default(sql`gen_random_uuid()`),
+    id: uuid('id')
+      .primaryKey()
+      .default(sql`gen_random_uuid()`),
     userId: uuid('user_id')
       .notNull()
       .references(() => users.id, { onDelete: 'cascade' }),
@@ -210,10 +216,7 @@ export const events = pgTable(
     check('ck_events_source', sql`${t.source} in ('manual','fudan','elearning','feishu')`),
 
     // ① 互斥：不得同时挂两个父（旧项目只有这一条）
-    check(
-      'ck_events_parent_mutex',
-      sql`${t.parentEventId} is null or ${t.parentTaskId} is null`,
-    ),
+    check('ck_events_parent_mutex', sql`${t.parentEventId} is null or ${t.parentTaskId} is null`),
     // ② 双向存在性：是准备时段就必有父；不是准备时段就必无父。
     //    旧项目缺这一条，于是「标记为准备却没有父」的孤儿记录可以写进库。
     check(
@@ -267,7 +270,9 @@ export const events = pgTable(
     //   and start_at + duration_min * interval '1 minute' > windowStart  -- 堆上过滤
     // 个人级数据量（几年几千条）下这是标准做法。
     index('idx_events_user_start').on(t.userId, t.startAt, t.durationMin),
-    index('idx_events_user_alive').on(t.userId).where(sql`${t.deletedAt} is null`),
+    index('idx_events_user_alive')
+      .on(t.userId)
+      .where(sql`${t.deletedAt} is null`),
     // 父列必须建索引：PG 外键不自动建索引，缺了会让级联删除全表扫描
     index('idx_events_parent_event').on(t.parentEventId),
     index('idx_events_parent_task').on(t.parentTaskId),
@@ -321,7 +326,9 @@ export const endAtExpr: SQL = sql`${events.startAt} + ${events.durationMin} * in
 export const tasks = pgTable(
   'tasks',
   {
-    id: uuid('id').primaryKey().default(sql`gen_random_uuid()`),
+    id: uuid('id')
+      .primaryKey()
+      .default(sql`gen_random_uuid()`),
     userId: uuid('user_id')
       .notNull()
       .references(() => users.id, { onDelete: 'cascade' }),
@@ -373,7 +380,9 @@ export const tasks = pgTable(
 export const goals = pgTable(
   'goals',
   {
-    id: uuid('id').primaryKey().default(sql`gen_random_uuid()`),
+    id: uuid('id')
+      .primaryKey()
+      .default(sql`gen_random_uuid()`),
     userId: uuid('user_id')
       .notNull()
       .references(() => users.id, { onDelete: 'cascade' }),
@@ -389,7 +398,11 @@ export const goals = pgTable(
     createdAt,
     updatedAt,
   },
-  (t) => [index('idx_goals_user_alive').on(t.userId).where(sql`${t.deletedAt} is null`)],
+  (t) => [
+    index('idx_goals_user_alive')
+      .on(t.userId)
+      .where(sql`${t.deletedAt} is null`),
+  ],
 )
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -422,7 +435,9 @@ export const goals = pgTable(
 export const semesters = pgTable(
   'semesters',
   {
-    id: uuid('id').primaryKey().default(sql`gen_random_uuid()`),
+    id: uuid('id')
+      .primaryKey()
+      .default(sql`gen_random_uuid()`),
     userId: uuid('user_id')
       .notNull()
       .references(() => users.id, { onDelete: 'cascade' }),
@@ -460,7 +475,9 @@ export const semesters = pgTable(
 export const calendarMarkers = pgTable(
   'calendar_markers',
   {
-    id: uuid('id').primaryKey().default(sql`gen_random_uuid()`),
+    id: uuid('id')
+      .primaryKey()
+      .default(sql`gen_random_uuid()`),
     /** null = 系统预设 */
     userId: uuid('user_id').references(() => users.id, { onDelete: 'cascade' }),
 
@@ -477,10 +494,7 @@ export const calendarMarkers = pgTable(
     updatedAt,
   },
   (t) => [
-    check(
-      'ck_markers_kind',
-      sql`${t.kind} in ('holiday','adjusted_workday','custom')`,
-    ),
+    check('ck_markers_kind', sql`${t.kind} in ('holiday','adjusted_workday','custom')`),
     // 预设：全局唯一（同一天同类型只有一条）
     uniqueIndex('uq_markers_preset')
       .on(t.date, t.kind)
@@ -509,7 +523,9 @@ export const calendarMarkers = pgTable(
 export const credentials = pgTable(
   'credentials',
   {
-    id: uuid('id').primaryKey().default(sql`gen_random_uuid()`),
+    id: uuid('id')
+      .primaryKey()
+      .default(sql`gen_random_uuid()`),
     userId: uuid('user_id')
       .notNull()
       .references(() => users.id, { onDelete: 'cascade' }),
@@ -539,7 +555,9 @@ export const credentials = pgTable(
 export const jobRuns = pgTable(
   'job_runs',
   {
-    id: uuid('id').primaryKey().default(sql`gen_random_uuid()`),
+    id: uuid('id')
+      .primaryKey()
+      .default(sql`gen_random_uuid()`),
     /** null = 全局任务（如每日 cron）；非空 = 针对某用户的任务（如抓取） */
     userId: uuid('user_id').references(() => users.id, { onDelete: 'cascade' }),
 
@@ -582,7 +600,9 @@ export const jobRuns = pgTable(
 export const ingestFailures = pgTable(
   'ingest_failures',
   {
-    id: uuid('id').primaryKey().default(sql`gen_random_uuid()`),
+    id: uuid('id')
+      .primaryKey()
+      .default(sql`gen_random_uuid()`),
     jobRunId: uuid('job_run_id').references(() => jobRuns.id, { onDelete: 'cascade' }),
 
     /** fudan_course | fudan_exam | fudan_elearning | ai_extract | feishu */
@@ -603,7 +623,10 @@ export const ingestFailures = pgTable(
     createdAt,
   },
   (t) => [
-    check('ck_failures_stage', sql`${t.stage} in ('fetch','auth','parse','validate','ai_generate')`),
+    check(
+      'ck_failures_stage',
+      sql`${t.stage} in ('fetch','auth','parse','validate','ai_generate')`,
+    ),
     index('idx_failures_job_run').on(t.jobRunId),
     index('idx_failures_source_created').on(t.source, t.createdAt),
     // 截断标注必须是「要么没截断、要么标了长度」，不允许悄悄截断
@@ -621,7 +644,9 @@ export const ingestFailures = pgTable(
 export const pendingItems = pgTable(
   'pending_items',
   {
-    id: uuid('id').primaryKey().default(sql`gen_random_uuid()`),
+    id: uuid('id')
+      .primaryKey()
+      .default(sql`gen_random_uuid()`),
     userId: uuid('user_id')
       .notNull()
       .references(() => users.id, { onDelete: 'cascade' }),

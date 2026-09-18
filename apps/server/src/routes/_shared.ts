@@ -134,9 +134,7 @@ export function handleServiceError(c: Context, cause: unknown): ServiceErrorResp
 export function currentUserId(c: Context): string {
   const userId = c.get('userId') as string | undefined
   if (userId === undefined || userId.length === 0) {
-    throw new Error(
-      '路由没有挂 requireAuth，或者中间件没设 userId —— 这是编码错误，不兜底',
-    )
+    throw new Error('路由没有挂 requireAuth，或者中间件没设 userId —— 这是编码错误，不兜底')
   }
   return userId
 }

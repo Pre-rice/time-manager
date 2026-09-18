@@ -162,9 +162,7 @@ export async function scheduleMorningNotification(
 
   // 幂等：当天已经排过就不再排
   const existing = await Notifications.getAllScheduledNotificationsAsync()
-  const already = existing.find(
-    (request) => request.content.data?.['morningDate'] === payload.date,
-  )
+  const already = existing.find((request) => request.content.data?.['morningDate'] === payload.date)
   if (already !== undefined) {
     return {
       scheduled: true,

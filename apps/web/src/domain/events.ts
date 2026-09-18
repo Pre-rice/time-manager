@@ -18,9 +18,7 @@ import { daysBetween } from './time.js'
  * **凡是要"给用户看"的地方都从这里过。** 唯一不该过的是"恢复这一次"的入口 ——
  * 它要的正是那条被取消的。
  */
-export function visibleOccurrences(
-  occurrences: readonly EventOccurrence[],
-): EventOccurrence[] {
+export function visibleOccurrences(occurrences: readonly EventOccurrence[]): EventOccurrence[] {
   return occurrences.filter((occ) => !occ.cancelled)
 }
 

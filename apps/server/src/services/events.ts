@@ -302,7 +302,8 @@ export class EventsService {
           }
 
           // 合并之后这一次可能已经不在本窗口了（被挪走）—— 那不属这个窗口的日历
-          if (!occurrenceOverlapsWindow(occurrence.startAt, occurrence.durationMin, window)) continue
+          if (!occurrenceOverlapsWindow(occurrence.startAt, occurrence.durationMin, window))
+            continue
 
           // ⚠️ 两行各有分工（内容取例外行、系列级属性取系列），
           // 详见 `toOccurrence` 的注释 —— 这里最容易写错的是把 `rrule` 取成例外行的
@@ -513,10 +514,7 @@ export class EventsService {
    * 这里刻意**不关心** `staleExceptionIds`：冲突检测只问「这段时间被占了吗」，
    * 而失配的例外行不会改变任何一次发生是否占用时间（它本来就没匹配上）。
    */
-  async listBusyWindows(
-    userId: string,
-    window: { from: Date; to: Date },
-  ): Promise<BusyWindow[]> {
+  async listBusyWindows(userId: string, window: { from: Date; to: Date }): Promise<BusyWindow[]> {
     const instances = await this.listInstances(userId, window)
     return instances.map((i) => ({
       sourceEventId: i.sourceEventId,
@@ -662,10 +660,10 @@ export class EventsService {
       }
       const exceptions = await this.countRelated(userId, eq(events.seriesId, id))
       if (exceptions > 0) {
-        throw new ValidationError(
-          `这条系列有 ${exceptions} 处单独修改，改成准备类型会让它们失效`,
-          { eventId: id, exceptions },
-        )
+        throw new ValidationError(`这条系列有 ${exceptions} 处单独修改，改成准备类型会让它们失效`, {
+          eventId: id,
+          exceptions,
+        })
       }
     }
 
@@ -817,9 +815,7 @@ export class EventsService {
       this.db
         .select({ id: events.id })
         .from(events)
-        .where(
-          and(eq(events.id, id), eq(events.userId, userId), eq(events.deletedAt, deletedAt)),
-        )
+        .where(and(eq(events.id, id), eq(events.userId, userId), eq(events.deletedAt, deletedAt)))
 
     const results = await this.db.batch([
       // ① 父本身：版本基线只在它身上（见方法注释「特权写」一段）
@@ -1490,10 +1486,10 @@ function assertTimePair(
   const hasDuration = durationMin !== null
 
   if (hasStart !== hasDuration) {
-    throw new ValidationError(
-      '开始时间与时长必须成对出现（结束时刻由两者算出，缺一就算不出来）',
-      { startAt: startAt?.toISOString() ?? null, durationMin },
-    )
+    throw new ValidationError('开始时间与时长必须成对出现（结束时刻由两者算出，缺一就算不出来）', {
+      startAt: startAt?.toISOString() ?? null,
+      durationMin,
+    })
   }
   if (hasDuration && durationMin !== null && durationMin <= 0) {
     throw new ValidationError('时长必须大于 0 分钟', { durationMin })

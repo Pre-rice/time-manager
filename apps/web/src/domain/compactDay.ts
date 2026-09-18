@@ -83,10 +83,7 @@ export function layoutDayBand(
     const rawWidth = pctOfMinute(endMinute - startMinute)
     // 最小宽度可能把右端顶出 24:00 之外，所以要**再夹一次**：
     // 宁可这条看起来短一点，也不能让横条溢出容器。
-    const widthPct = Math.min(
-      Math.max(rawWidth, DAY_MIN_BAR_WIDTH_PCT),
-      100 - leftPct,
-    )
+    const widthPct = Math.min(Math.max(rawWidth, DAY_MIN_BAR_WIDTH_PCT), 100 - leftPct)
     return { occurrence: occ, leftPct, widthPct }
   })
 

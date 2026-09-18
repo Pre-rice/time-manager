@@ -81,7 +81,12 @@ describe.skipIf(!hasDatabase)('同步 / 任务运行记录（真实数据库）'
     expect(res.status).toBe(200)
     const body = (await res.json()) as {
       lastRun: { startedAt: string; status: string; errorSummary: string | null } | null
-      failures: { stage: string; message: string; actual: string | null; actualFullLength: number | null }[]
+      failures: {
+        stage: string
+        message: string
+        actual: string | null
+        actualFullLength: number | null
+      }[]
       running: boolean
       cachedAt: string
       schemaVersion: number

@@ -61,7 +61,11 @@ export function RuntimeProvider({ children }: { children: ReactNode }) {
         // B 线就绪后这里改成「先健康检查、用返回的 timezone 建时钟」。
         const clock = createClock(DEFAULT_TZID)
         const storage = await createStorage()
-        const { kind, client: dataSource, limitations } = createDataSource(resolveDataSourceKind(), clock)
+        const {
+          kind,
+          client: dataSource,
+          limitations,
+        } = createDataSource(resolveDataSourceKind(), clock)
         const client = createQueryClient({ source: dataSource, storage: storage.storage, clock })
         if (cancelled) return
         setRuntime({

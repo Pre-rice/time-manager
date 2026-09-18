@@ -16,11 +16,7 @@
  */
 import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm'
 import { tasks } from '../db/schema.js'
-import {
-  type CreateTaskRequest,
-  type TaskRow,
-  type UpdateTaskRequest,
-} from '@tm/shared/contracts'
+import { type CreateTaskRequest, type TaskRow, type UpdateTaskRequest } from '@tm/shared/contracts'
 import { ConflictError, NotFoundError, ValidationError } from '../lib/errors.js'
 import { versionMatches } from '../lib/version.js'
 import { toTaskRow } from './mappers.js'
@@ -29,13 +25,7 @@ import type { Database } from '../db/client.js'
 
 /** `GET /tasks?status=` 的取值。`open` = 未结束的（`todo` + `in_progress`） */
 export type TaskListFilter =
-  | 'todo'
-  | 'in_progress'
-  | 'done'
-  | 'cancelled'
-  | 'missed'
-  | 'all'
-  | 'open'
+  'todo' | 'in_progress' | 'done' | 'cancelled' | 'missed' | 'all' | 'open'
 
 /** 未结束的状态 —— `open` 与契约里的默认值用它 */
 const OPEN_STATUSES = ['todo', 'in_progress'] as const

@@ -62,8 +62,7 @@ export function TaskRowItem({
    * 「逾期」是比较**业务日期**，不是比较时刻 —— 今天 23:00 的 DDL
    * 在今晚 20:00 不该显示「逾期」。
    */
-  const overdue =
-    !isDone && deadlineDate !== null && deadlineDate < today
+  const overdue = !isDone && deadlineDate !== null && deadlineDate < today
   const dueToday = !isDone && deadlineDate !== null && deadlineDate === today
 
   const deadlineTone = overdue
@@ -127,9 +126,7 @@ export function TaskRowItem({
 
       <Tap
         onPress={() => onToggleDone(task)}
-        onLongPress={
-          onToggleImportant === undefined ? undefined : () => onToggleImportant(task)
-        }
+        onLongPress={onToggleImportant === undefined ? undefined : () => onToggleImportant(task)}
         style={{ flex: 1 }}
       >
         <View style={{ gap: 1 }}>
@@ -144,7 +141,11 @@ export function TaskRowItem({
           </AppText>
 
           {showDeadline && deadlineText !== null && (
-            <AppText variant="caption" color={isDone ? theme.colors.textMuted : deadlineTone} numeric>
+            <AppText
+              variant="caption"
+              color={isDone ? theme.colors.textMuted : deadlineTone}
+              numeric
+            >
               {deadlineText}
               {task.status === 'in_progress' ? ' · 进行中' : ''}
             </AppText>

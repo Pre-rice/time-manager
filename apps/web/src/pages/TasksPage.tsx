@@ -154,7 +154,8 @@ export function TasksPage() {
 
             {completedThisVisit.length > 0 && (
               <p className={styles.visitHint}>
-                刚勾掉的 {completedThisVisit.length} 条仍留在原地。<strong>离开这个页面再回来</strong>
+                刚勾掉的 {completedThisVisit.length} 条仍留在原地。
+                <strong>离开这个页面再回来</strong>
                 它们才会消失 —— 这样你可以继续看、继续改，不会因为来不及撤销而误操作。
               </p>
             )}
@@ -181,9 +182,7 @@ export function TasksPage() {
                           aria-label={`切换「${task.title}」的完成状态`}
                         />
                         <span className={styles.titleDone}>{task.title}</span>
-                        <span className="tag">
-                          {task.status === 'done' ? '已完成' : '已取消'}
-                        </span>
+                        <span className="tag">{task.status === 'done' ? '已完成' : '已取消'}</span>
                         <button
                           type="button"
                           className="btn-plain"

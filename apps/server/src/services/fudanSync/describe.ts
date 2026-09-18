@@ -21,7 +21,10 @@ import type { FudanCourse, FudanCourseActivity, FudanExam } from '@tm/shared/fud
  * 为什么连**周次原文**也存：RRULE 是它的等价表达，但「原文」是将来重新推算的
  * 依据（节次 → 时刻的对照表哪天改了，只有原文还在才能重算）。
  */
-export function courseDescription(course: FudanCourse, activity: FudanCourseActivity): string | null {
+export function courseDescription(
+  course: FudanCourse,
+  activity: FudanCourseActivity,
+): string | null {
   const lines: string[] = []
 
   const teachers = activity.teachers.length > 0 ? activity.teachers : course.teachers

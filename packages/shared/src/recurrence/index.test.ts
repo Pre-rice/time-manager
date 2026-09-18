@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest'
-import { applyExceptions, expandOccurrences, fixedOffsetSegmentFor, RecurrenceError } from './index.js'
+import {
+  applyExceptions,
+  expandOccurrences,
+  fixedOffsetSegmentFor,
+  RecurrenceError,
+} from './index.js'
 import type { ExpansionWindow, OccurrenceException } from './index.js'
 import type { EventRow } from '../contracts/index.js'
 
@@ -148,7 +153,11 @@ describe('expandOccurrences —— ④ 周次连续', () => {
       event({ rrule: 'RRULE:FREQ=WEEKLY;BYDAY=MO;COUNT=16' }),
       window('2026-03-16T00:00:00.000Z', '2026-03-31T00:00:00.000Z'),
     )
-    expect(starts(result)).toEqual(['2026-03-16T01:00:00.000Z', '2026-03-23T01:00:00.000Z', '2026-03-30T01:00:00.000Z'])
+    expect(starts(result)).toEqual([
+      '2026-03-16T01:00:00.000Z',
+      '2026-03-23T01:00:00.000Z',
+      '2026-03-30T01:00:00.000Z',
+    ])
   })
 
   it('INTERVAL=2（每两周）相位正确', () => {
@@ -188,8 +197,11 @@ describe('expandOccurrences —— ⑤ 周次不连续（**次数绝不能丢**�
   it('完全不规律的周次用 RDATE 显式列出，一次不少', () => {
     // 第 1、3、7、11 周 = 3/2、3/16、4/13、5/11
     const result = expandOccurrences(
-      event({ rrule: 'RRULE:FREQ=WEEKLY;BYDAY=MO;COUNT=1\n' +
-          'RDATE:20260316T090000+0800,20260413T090000+0800,20260511T090000+0800' }),
+      event({
+        rrule:
+          'RRULE:FREQ=WEEKLY;BYDAY=MO;COUNT=1\n' +
+          'RDATE:20260316T090000+0800,20260413T090000+0800,20260511T090000+0800',
+      }),
       window('2026-02-01T00:00:00.000Z', '2026-07-01T00:00:00.000Z'),
     )
     expect(starts(result)).toEqual([
@@ -304,7 +316,8 @@ describe('expandOccurrences —— ⑦ 非法规则一律抛错（不返回 []�
     expect(() =>
       expandOccurrences(
         event({
-          rrule: 'DTSTART:20260302T090000+0800\nDTSTART:20260309T090000+0800\nRRULE:FREQ=WEEKLY;COUNT=3',
+          rrule:
+            'DTSTART:20260302T090000+0800\nDTSTART:20260309T090000+0800\nRRULE:FREQ=WEEKLY;COUNT=3',
         }),
         window('2026-03-01T00:00:00.000Z', '2026-04-01T00:00:00.000Z'),
       ),

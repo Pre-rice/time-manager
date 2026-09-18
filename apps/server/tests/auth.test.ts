@@ -73,9 +73,7 @@ const TEST_PREFIXES = ['__authtest_', '__e2e_'] as const
  */
 beforeAll(async () => {
   if (!hasDatabase) return
-  await testDb
-    .delete(users)
-    .where(or(...TEST_PREFIXES.map((p) => like(users.username, `${p}%`))))
+  await testDb.delete(users).where(or(...TEST_PREFIXES.map((p) => like(users.username, `${p}%`))))
 })
 
 afterAll(async () => {
@@ -85,9 +83,7 @@ afterAll(async () => {
     await testDb.delete(users).where(eq(users.id, id))
   }
   // 再按前缀兜底一次：万一某条用例在 push 之前就抛了
-  await testDb
-    .delete(users)
-    .where(or(...TEST_PREFIXES.map((p) => like(users.username, `${p}%`))))
+  await testDb.delete(users).where(or(...TEST_PREFIXES.map((p) => like(users.username, `${p}%`))))
 })
 
 describe.skipIf(!hasDatabase)('密码哈希', () => {
@@ -181,7 +177,10 @@ describe.skipIf(!hasDatabase)('注册', () => {
     const body = (await res.json()) as { user: { id: string; username: string } }
     expect(body.user.username).toBe(username)
     createdUserIds.push(body.user.id)
-    const rows = await testDb.select({ id: users.id }).from(users).where(eq(users.username, username))
+    const rows = await testDb
+      .select({ id: users.id })
+      .from(users)
+      .where(eq(users.username, username))
     expect(rows).toHaveLength(1)
   })
 
@@ -268,7 +267,10 @@ describe.skipIf(!hasDatabase)('登录', () => {
     const noSuchUser = await app.request('/api/v1/auth/login', {
       method: 'POST',
       headers: headers(),
-      body: JSON.stringify({ username: `__nobody_${randomUUID()}`, password: 'wrong-password-here' }),
+      body: JSON.stringify({
+        username: `__nobody_${randomUUID()}`,
+        password: 'wrong-password-here',
+      }),
     })
 
     expect(wrongPassword.status).toBe(401)

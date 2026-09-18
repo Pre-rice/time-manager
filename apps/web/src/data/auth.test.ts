@@ -77,7 +77,9 @@ function jsonResponse(status: number, body: unknown): Response {
 function record(name: string, ...args: unknown[]): Response {
   const first = args[0]
   const hasJson =
-    typeof first === 'object' && first !== null && Object.prototype.hasOwnProperty.call(first, 'json')
+    typeof first === 'object' &&
+    first !== null &&
+    Object.prototype.hasOwnProperty.call(first, 'json')
   recorder.calls.push({
     body: hasJson ? (first as { json: unknown }).json : undefined,
     options: hasJson ? args[1] : first,
@@ -89,8 +91,10 @@ function record(name: string, ...args: unknown[]): Response {
 }
 
 vi.mock('../api.js', () => {
-  const make = (name: string) =>
-    async (...args: unknown[]): Promise<Response> => record(name, ...args)
+  const make =
+    (name: string) =>
+    async (...args: unknown[]): Promise<Response> =>
+      record(name, ...args)
   const id = {
     $get: make('with-id.$get'),
     $patch: make('with-id.$patch'),
@@ -153,9 +157,9 @@ function mockSource(): DataSource {
  * 断言「未登录返回 null 而不是抛错」时**必须**用这个，不能写成
  * `expect(...).rejects`（那正好是要避免的语义）。
  */
-async function outcomeOf<T>(promise: Promise<T>): Promise<
-  { kind: 'returned'; value: T } | { kind: 'threw'; cause: unknown }
-> {
+async function outcomeOf<T>(
+  promise: Promise<T>,
+): Promise<{ kind: 'returned'; value: T } | { kind: 'threw'; cause: unknown }> {
   return promise.then(
     (value) => ({ kind: 'returned' as const, value }),
     (cause: unknown) => ({ kind: 'threw' as const, cause }),
@@ -219,9 +223,9 @@ describe('假数据源的注册：与真服务端同源（不许放宽）', () =
     expect(result.user.username).toBe('newcomer')
     // 短密码要能**再登录一次**：只证明「注册没抛错」是不够的
     await source.logout()
-    await expect(
-      source.login({ username: 'newcomer', password: 'sh0' }),
-    ).resolves.toMatchObject({ user: { username: 'newcomer' } })
+    await expect(source.login({ username: 'newcomer', password: 'sh0' })).resolves.toMatchObject({
+      user: { username: 'newcomer' },
+    })
   })
 
   it('用户名超过 64 位 → 400（上限还在，它是防滥用不是密码策略）', async () => {
@@ -294,7 +298,9 @@ describe('假数据源的注册：与真服务端同源（不许放宽）', () =
       expect(error.message).toContain('已经被使用')
     }
     // 账号还是原来那个：密码没被换掉、也没多出一个号
-    await expect(source.login({ username: 'alice', password: 'password-1' })).resolves.toMatchObject({
+    await expect(
+      source.login({ username: 'alice', password: 'password-1' }),
+    ).resolves.toMatchObject({
       user: { id: first.user.id, username: 'alice' },
     })
     await expect(

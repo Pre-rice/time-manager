@@ -104,10 +104,7 @@ export function AppShell(props: AppShellProps) {
           </div>
         ))}
 
-        <WriteErrorBanner
-          errors={props.writeErrors}
-          onDismiss={props.onDismissWriteError}
-        />
+        <WriteErrorBanner errors={props.writeErrors} onDismiss={props.onDismissWriteError} />
 
         <ConflictBanner conflicts={props.conflicts} onResolve={props.onDismissConflict} />
 

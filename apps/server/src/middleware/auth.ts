@@ -18,10 +18,7 @@ import type { AppVariables } from '../types.js'
 export const requireAuth = createMiddleware<{ Variables: AppVariables }>(async (c, next) => {
   const token = readSessionToken(c.req.raw)
   if (token === null) {
-    return c.json(
-      { error: { code: 'unauthorized', message: '缺少会话凭据' } },
-      401,
-    )
+    return c.json({ error: { code: 'unauthorized', message: '缺少会话凭据' } }, 401)
   }
 
   const { db } = c.get('deps')

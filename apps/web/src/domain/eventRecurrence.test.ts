@@ -45,10 +45,10 @@ function state(partial: Partial<RepeatState>): RepeatState {
 }
 
 /** 造一条源记录交给展开器（只用到五个字段） */
-function source(rrule: string | null, startAtIso: string): Pick<
-  EventRow,
-  'id' | 'startAt' | 'durationMin' | 'rrule' | 'tzid'
-> {
+function source(
+  rrule: string | null,
+  startAtIso: string,
+): Pick<EventRow, 'id' | 'startAt' | 'durationMin' | 'rrule' | 'tzid'> {
   return {
     id: '00000000-0000-4000-8000-000000000001',
     startAt: startAtIso,
@@ -153,9 +153,7 @@ describe('附加行原样保留（丢了就是丢数据）', () => {
   it('改了频率再回写，EXDATE 仍在（这是「改一次重复就丢掉停课」那个 bug 的反面）', () => {
     const parsed = parseRepeat(withExdate, '2026-09-16', clock)
     const rebuilt = buildRepeat({ ...parsed, freq: 'biweekly' }, clock)
-    expect(rebuilt).toBe(
-      'RRULE:FREQ=WEEKLY;INTERVAL=2;BYDAY=WE;COUNT=16\nEXDATE:20260930T073000Z',
-    )
+    expect(rebuilt).toBe('RRULE:FREQ=WEEKLY;INTERVAL=2;BYDAY=WE;COUNT=16\nEXDATE:20260930T073000Z')
   })
 
   it('没动过规则时原样回写（含 EXDATE 的规则也能保存）', () => {
@@ -235,7 +233,9 @@ describe('「第几次发生」', () => {
     const rrule = `RRULE:FREQ=WEEKLY;BYDAY=WE;COUNT=16\nEXDATE:${formatIcsUtc(skipped)}`
     const src = source(rrule, startAt.toISOString())
     // 10/07 是 9/16 之后的第 4 个周三，但 9/30 被排除了 → 它是第 3 次
-    expect(occurrenceIndexOf(src, clock.fromBusinessDateTime('2026-10-07', 15 * 60 + 30).toISOString())).toBe(3)
+    expect(
+      occurrenceIndexOf(src, clock.fromBusinessDateTime('2026-10-07', 15 * 60 + 30).toISOString()),
+    ).toBe(3)
   })
 
   it('没有重复规则 / 锚点对不上 → 抛错，不返回一个编出来的序号', () => {

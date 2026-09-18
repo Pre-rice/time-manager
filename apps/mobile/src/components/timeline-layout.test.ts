@@ -18,7 +18,9 @@ import {
 
 const DAY_START = new Date('2026-03-04T00:00:00+08:00')
 
-function occurrence(partial: Partial<EventOccurrence> & Pick<EventOccurrence, 'id' | 'startAt'>): EventOccurrence {
+function occurrence(
+  partial: Partial<EventOccurrence> & Pick<EventOccurrence, 'id' | 'startAt'>,
+): EventOccurrence {
   return {
     sourceEventId: partial.id,
     title: '测试',
