@@ -152,7 +152,7 @@ export interface ConflictView {
  * 会提示「服务端没给详情」，那比一份假差异安全得多。
  *
  * 服务端可能把客户端基线放在 `client` 或 `clientUpdatedAt` 里
- * （见 `docs/契约基线.md` §2.1 的冲突语义），两种都认。
+ * （见 `docs/代码地图.md` §三 的冲突语义），两种都认。
  */
 export function conflictViewFrom(details: unknown, fallbackClient: string | null): ConflictView {
   if (typeof details !== 'object' || details === null) {

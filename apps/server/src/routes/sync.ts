@@ -16,7 +16,7 @@ import type { AppDeps, AppVariables } from '../types.js'
  *
  * ## `POST /sync/fudan` 的语义：**已被接受**，不是**已完成**
  *
- * 契约（`docs/契约基线.md` §2.2）把它的响应定成
+ * 契约（`packages/shared/src/contracts/index.ts`）把它的响应定成
  * `{ jobRunId, status, alreadyRunning }`，客户端据此立刻拿到一个 `jobRunId`，
  * 然后去轮询 `GET /sync/status` 看「上次什么时候、成没成、为什么没成」。
  *

@@ -20,7 +20,7 @@ import styles from './PendingSection.module.css'
  *
  * ## P1 的状态：**整块是假数据**
  *
- * `pending_items` 表已在 P0 建好（`docs/契约基线.md` §1.10），但飞书接入是 P3。
+ * `pending_items` 表已建好（见 `apps/server/src/db/schema.ts`），但飞书接入属 P3。
  * 这里把交互做出来（逐条二选一、忽略的保留在「已处理」折叠区不删），
  * 数据明说是演示数据 —— 那行提示就在块内，不藏。
  */

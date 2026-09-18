@@ -6,7 +6,7 @@ import styles from './Dialog.module.css'
 /**
  * 新建 / 修改长期目标。
  *
- * 目标只有三样东西：标题、目标值、当前值（`docs/契约基线.md` §1.5）。
+ * 目标只有三样东西：标题、目标值、当前值（`apps/server/src/db/schema.ts` 的 `goals`）。
  * `targetValue` 为空表示「不按数值衡量」—— 只想记一件事做没做。
  */
 

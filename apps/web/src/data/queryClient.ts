@@ -115,7 +115,7 @@ export function createQueryClient(options: CreateQueryClientOptions): QueryClien
 
   /**
    * 为什么必须有这一段：`POST /sync/fudan` 的语义是「**已接受**」，不是「已完成」
-   * （见 `docs/契约基线.md` §2.2）—— 它立刻返回，真实抓取在服务端后台跑。
+   * （见 `packages/shared/src/contracts/index.ts` 的同步契约）—— 它立刻返回，真实抓取在服务端后台跑。
    *
    * 而客户端原来只在触发后查**一次** `/sync/status`，那一次正好看到
    * `running: true`，之后再没有任何人去刷新，于是界面**永远**停在「正在同步」。
