@@ -20,7 +20,7 @@ import type { AppRoutes } from 'server/routes'
  * API 基地址。
  *
  * ⚠️ 真机调试时**不能用 localhost** —— 那指的是手机自己，不是你的电脑。
- * 两种做法（见 docs/本地开发形态.md 第四节）：
+ * 两种做法（见 docs/PROGRESS.md「怎么跑起来」的地址表）：
  *   1. 用电脑的局域网 IP，例：EXPO_PUBLIC_API_URL=http://192.168.1.5:3000
  *   2. 跑 `adb reverse tcp:3000 tcp:3000` 后仍可用 localhost
  *
