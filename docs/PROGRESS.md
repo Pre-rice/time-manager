@@ -20,11 +20,11 @@
 
 ## 现在好不好：`pnpm verify`
 
-`pnpm verify` 的输出（2026-09-18 17:11，只摘数字；逐份文档行数由命令自己打印，**不抄到这里**）：
+`pnpm verify` 的输出（2026-09-18 17:34，只摘数字；逐份文档行数由命令自己打印，**不抄到这里**）：
 
 ```
 ✅ typecheck exit 0   ✅ lint exit 0   ✅ test exit 0   ✅ docs exit 0   ✅ 全绿
-测试数：shared 210 │ server 155 │ mobile 114 │ web 157 │ 合计 636
+测试数：shared 212 │ server 155 │ mobile 114 │ web 158 │ 合计 639
 ```
 
 ⚠️ **同一个命令在 16:46 是红的**（服务端 9 个用例超时）。查证结论：**是网络，不是代码** ——
@@ -91,8 +91,9 @@ pnpm --filter web smoke       # 端到端冒烟（要上面两个都起着）
 ### 🔴 卡住的一项：CI 里跑真实的集成测试（**要你选**）
 
 **现状**：`.github/workflows/clients.yml` 的契约 job 现在跑 `pnpm verify --strict` ——
-**跳过数不为 0 就是红**。而服务端 12 处 `describe.skipIf(!hasDatabase)` 在没有 `DATABASE_URL`
-时全部跳过，所以**在配上 secret 之前，这条流水线会一直红着**。这是故意的（红的时候输出里写明缺什么），
+**跳过数不为 0 就是红**。而服务端 12 处 `describe.skipIf(!hasDatabase)` 覆盖 **114 个用例**，
+没有 `DATABASE_URL` 时它们**全部不跑**（实测：那种情况下服务端只跑 42 个）——
+所以**在配上 secret 之前，这条流水线会一直红着**。这是故意的（红的时候输出里写明缺什么），
 但要不要一直红着，由你定。
 
 **要它变绿只有两条路**：
