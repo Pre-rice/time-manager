@@ -36,16 +36,26 @@
 
 **代码是好的（636 个测试全绿），Web 与桌面端能连真后端跑；Android 端在模拟器里跑通过（Metro 热更），但那边的原生工程与 APK 现在不在磁盘上（见「待办」里的说明）。**
 
+**现在好不好，一律用 `pnpm verify` 回答**（typecheck + lint + 全量测试，并打印真实数字）。
+下面的数字**从命令输出里抄、不手写** —— 手抄的数字必然过期（这里曾写着「651」，真实是 636）。
+
+`pnpm verify` 的完整输出（2026-09-18 15:04）：
+
 ```
-pnpm -r typecheck        exit 0
-pnpm -r lint             exit 0（四个包都如实说明「暂无 lint」，见「已知缺口」）
-packages/shared          210 passed
-apps/server              155 passed
-apps/web                 157 passed
-apps/mobile              114 passed
-──────────────────────────────────
-合计                     636 passed
+✅ typecheck  exit 0     7.4s
+✅ lint       exit 0     0.5s
+✅ test       exit 0   108.5s
+
+测试数（从各包输出里读出来的，不用手抄）：
+  packages/shared    210
+  apps/server        155
+  apps/web           157
+  apps/mobile        114
+  ───────────────────
+  合计               636
 ```
+
+端到端冒烟（要 server + web 都起着）不在 `verify` 里，单独跑：`pnpm --filter web smoke`。
 
 ---
 
