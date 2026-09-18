@@ -2,6 +2,20 @@ packages:
   - 'apps/*'
   - 'packages/*'
 
+# Android 原生构建的路径长度对策（2026-09-18）
+#
+# 默认布局把依赖真实放在 `<项目>/node_modules/.pnpm/<包名>_<32位哈希>/node_modules/<包名>/`，
+# 这一段在本机有 70+ 字符。叠上项目自身的深层路径后，react-native codegen 生成的某个
+# C++ 源文件会到 295 字符，超过 Windows 的 MAX_PATH(260)，ninja 报：
+#   Stat(...): Filename longer than 260 characters
+#
+# 把虚拟存储挪到盘根，这一段从 72 字符降到 21 字符，项目目录本身不动。
+# （每条超长路径都实测过：295 → 244。)
+#
+# ⚠️ 这是本机绝对路径。换机器、或别人克隆本仓库时：
+#   改成本机存在的短路径；删掉这一行则退回默认布局，Android 原生构建会再次失败。
+virtualStoreDir: 'D:\.pnpm-vstore\p1'
+
 # pnpm 10+ 默认阻止依赖的构建脚本。
 #
 # 注意两点（都是实测踩出来的）：
