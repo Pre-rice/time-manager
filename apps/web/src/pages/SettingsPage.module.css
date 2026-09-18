@@ -18,6 +18,14 @@
   border-radius: var(--radius-card);
   background: var(--c-card);
   overflow: hidden;
+  /*
+   * 值列的左缘 = 行左内边距 16 + 标签列 120 + 列间距 16。
+   *
+   * 就地展开的那一条带子（`FudanCredentialForm.module.css` 的 `.panel`）
+   * 用它把自己缩进到值列 —— 与下面 `grid-template-columns` 是**同一个几何**，
+   * 标签列宽改这里一处，展开区跟着走（不必在两处各写一遍算术）。
+   */
+  --row-value-indent: 152px;
 }
 
 .row {

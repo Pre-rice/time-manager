@@ -63,6 +63,37 @@ export function daysBetween(a: string, b: string): number {
   return Math.round(ms / 86_400_000)
 }
 
+/**
+ * 「今天在学期里的位置」—— 今天页标题下面那行「第 N 教学周」就是它算出来的。
+ *
+ * ⚠️ 复旦的周次**从周日算起**（第 1 周的周日就是学期起始日，见
+ * `packages/shared/src/fudan/types.ts` 的 `FudanSemester`）。
+ * 但这里的算法**不需要知道一周从哪天开始**：直接从起始日数天数 ——
+ * `floor((今天 − 起始日) / 7) + 1`，起始日当天就是第 1 周。
+ *
+ * 实测对齐：起始日 `2026-09-06`、`2026-09-18`（周五）→ 第 2 周，
+ * 与教务给出的 `currentWeek: 2` 一致。
+ *
+ * 三种情形分开表达，**不把「不在学期内」压成一个数字**：
+ * 开学前显示「学期未开始」、学期后显示「学期已结束」，
+ * 都比「第 -3 教学周」或「未设置学期起始日」诚实。
+ */
+export type SemesterPosition =
+  | { kind: 'before' }
+  | { kind: 'during'; week: number }
+  | { kind: 'after' }
+
+export function semesterPosition(
+  todayIso: string,
+  semester: { startDate: string; endDate: string },
+): SemesterPosition {
+  const sinceStart = daysBetween(semester.startDate, todayIso)
+  if (sinceStart < 0) return { kind: 'before' }
+  // 用日期比而不是周次比：总周数教务不一定给（`weekCount` 可为 null）
+  if (daysBetween(semester.endDate, todayIso) > 0) return { kind: 'after' }
+  return { kind: 'during', week: Math.floor(sinceStart / 7) + 1 }
+}
+
 /** 该业务日期所在周的周一（ISO 周：周一为一周之首） */
 export function startOfWeek(isoDate: string): string {
   const dow = new Date(`${isoDate}T00:00:00Z`).getUTCDay()
@@ -215,10 +246,6 @@ export function formatRelative(at: Date, now: Date = new Date()): string {
   return `${Math.floor(months / 12)} 年前`
 }
 
-/** 时长（分钟）→ `1 小时 30 分` / `45 分钟` */
-export function formatDuration(minutes: number): string {
-  if (minutes < 60) return `${minutes} 分钟`
-  const h = Math.floor(minutes / 60)
-  const m = minutes % 60
-  return m === 0 ? `${h} 小时` : `${h} 小时 ${m} 分`
-}
+/* `formatDuration`（分钟 → 「1 小时 30 分」）2026-09-13 删掉了：
+ * 它唯一的用处是竖向时间轴的日程块（`EventBlock`，已删）。
+ * 日视图里时间是「07:00–07:45」这种起止形式，不需要时长文案。 */

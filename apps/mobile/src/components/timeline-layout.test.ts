@@ -23,6 +23,17 @@ function occurrence(partial: Partial<EventOccurrence> & Pick<EventOccurrence, 'i
     sourceEventId: partial.id,
     title: '测试',
     description: null,
+    location: null,
+    /**
+     * 例外机制的两个必填键（契约 2 → 3）。
+     *
+     * 这些用例测的是**布局**，与「这一次是不是被例外替换过」无关：
+     * 默认取「规则直接生成的一次发生」—— 原始时刻 = 它自己的时刻、没有例外行。
+     * 需要例外情形的用例可以自己覆盖（`Partial` 允许）。
+     */
+    exceptionId: null,
+    // 布局用例测的是**排布**，与「这一次是不是被取消了」无关 —— 默认都是没取消的
+    cancelled: false,
     type: 'event',
     isAllDay: false,
     isImportant: false,
@@ -34,7 +45,20 @@ function occurrence(partial: Partial<EventOccurrence> & Pick<EventOccurrence, 'i
     missingFromSource: false,
     parentEventId: null,
     parentTaskId: null,
+    /**
+     * 「**我为父日程的哪一次发生准备**」（2026-09-14 追加的必填键）。
+     *
+     * 默认 `null` 是**语义**而不是占位：只有 `type === 'preparation'` 的条目
+     * 才可能指向某一次发生，其余一律为 `null` —— 这几条测试用的都是普通日程，
+     * 它不是任何东西的「准备」。测布局也用不到这个锚点。
+     */
+    forOccurrenceAt: null,
     ...partial,
+    // ⚠️ 必须排在 `...partial` **之后**：`recurrenceAt` 的语义是
+    // 「这一次的原始时刻」，而 `startAt` 是「这一次的时刻」。
+    // 没有例外时两者必须相等 —— 若让调用方只给 `startAt` 就能得到一个
+    // 与它不一致的 `recurrenceAt`，那个对象在契约上是说不通的。
+    recurrenceAt: partial.startAt,
   }
 }
 

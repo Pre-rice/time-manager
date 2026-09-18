@@ -15,15 +15,24 @@ import type { DataSource } from './types.js'
  * 2. **运行期**：URL 上带 `?source=http` 可临时切回真接口（会记在 localStorage）
  *    —— 用于「假数据看腻了，想试真接口」而不用重启 dev server。
  *
- * ## 缺省为什么是假数据
+ * ## 缺省为什么**不再是**假数据（2026-09-17 改）
  *
- * 因为 P1-C 与 P1-B（服务端）并行开发：服务端业务路由此刻还不存在，
- * 缺省走真接口的话打开就是一片 404。**等 B 线就绪后把 `DEFAULT_SOURCE`
- * 改成 `'http'`**（改这一行即可），假数据目录随之删除。
+ * 原来这里写的是：「因为 P1-C 与 P1-B（服务端）并行开发：服务端业务路由此刻还不存在，
+ * 缺省走真接口的话打开就是一片 404。**等 B 线就绪后把 `DEFAULT_SOURCE` 改成 `'http'`**」。
+ *
+ * **B 线已经就绪了** —— 端点齐了、契约 `schemaVersion=5`、真库连着，
+ * 所以按那句话把缺省切成了 **`'http'`**。
+ *
+ * 这带来一个真实后果，认下：**后端没起来时，打开就是错误界面**（不是假数据那种"看着有东西"）。
+ * 这是**故意**的 —— 用户要的是"看到真实效果"，那就不能拿假数据把"后端没连上"这件事盖住。
+ * 界面此时会走 `SessionGate` / `DataState` 那条路，明说"取不到数据"并给「重试」，
+ * **不会显示成"暂无数据"**。
+ *
+ * 想在没后端时看界面：网址加 **`?source=mock`**（会记住），或用 `VITE_DATA_SOURCE=mock` 构建。
  */
 
 const SOURCE_STORAGE_KEY = 'tm.dataSource'
-const DEFAULT_SOURCE: DataSourceKind = 'mock'
+const DEFAULT_SOURCE: DataSourceKind = 'http'
 
 export type DataSourceKind = 'mock' | 'http'
 

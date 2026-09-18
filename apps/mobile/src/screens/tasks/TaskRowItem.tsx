@@ -3,6 +3,7 @@ import type { TaskRow } from '@tm/shared/contracts'
 import { useTheme } from '../../theme/useTheme.js'
 import { AppText, Tap } from '../../components/primitives.js'
 import { businessDateOf, clockOf } from '../../data/time.js'
+import { isTaskFinished } from '../../data/task-status.js'
 
 /**
  * 一条待办。
@@ -44,7 +45,16 @@ export function TaskRowItem({
 }: TaskRowItemProps) {
   const theme = useTheme()
 
-  const isDone = task.status === 'done' || justCompleted
+  /**
+   * 「已结束」的判定与数据层**共用同一个函数**（`isTaskFinished`）——
+   * 这里曾经自己写 `status === 'done'`，于是 `cancelled` / `missed` 的条目
+   * 在列表里是划掉的（`justCompleted` 那条路径），而 `segmentOf` 的判断又不同步。
+   * 判定只允许有一处。
+   *
+   * `justCompleted` 仍然单独算：它表示「本次进入页面期间刚勾上的」——
+   * 那一条**还没**从列表移除，但要立刻画成已完成（用户决定 C1）。
+   */
+  const isDone = isTaskFinished(task) || justCompleted
   const deadlineDate = task.deadline === null ? null : businessDateOf(new Date(task.deadline))
 
   /**
@@ -148,29 +158,4 @@ export function TaskRowItem({
       </Tap>
     </View>
   )
-}
-
-/** 供页面判断「这条属于哪一段」—— 分段规则集中在这里，不在页面里散着写 */
-export type TaskSegment = 'overdue' | 'today' | 'week' | 'undated' | 'done'
-
-export function segmentOf(task: TaskRow, today: string): TaskSegment {
-  if (task.status === 'done' || task.status === 'cancelled') return 'done'
-  if (task.deadline === null) return 'undated'
-
-  const date = businessDateOf(new Date(task.deadline))
-  if (date < today) return 'overdue'
-  if (date === today) return 'today'
-
-  const diffDays = Math.round(
-    (Date.parse(`${date}T00:00:00Z`) - Date.parse(`${today}T00:00:00Z`)) / 86_400_000,
-  )
-  return diffDays <= 7 ? 'week' : 'undated'
-}
-
-export const SEGMENT_LABELS: Record<TaskSegment, string> = {
-  overdue: '已逾期',
-  today: '今天到期',
-  week: '7 天内',
-  undated: '随时可做',
-  done: '已完成',
 }

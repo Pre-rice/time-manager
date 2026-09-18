@@ -10,6 +10,7 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
+    "smoke": "playwright-cli run-code --filename=scripts/smoke.mjs",
     "lint": "eslint src"
   },
   "dependencies": {

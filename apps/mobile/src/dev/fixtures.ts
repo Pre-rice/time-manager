@@ -7,7 +7,7 @@ import type {
   SyncStatusResponse,
   TaskRow,
 } from '@tm/shared/contracts'
-import { occurrenceId } from '@tm/shared/contracts'
+import { CONTRACT_SCHEMA_VERSION, occurrenceId } from '@tm/shared/contracts'
 import type { EventOccurrence } from '@tm/shared/contracts'
 
 /**
@@ -46,6 +46,9 @@ const CREATED = '2026-02-20T02:00:00.000Z'
 function eventRow(partial: Partial<EventRow> & Pick<EventRow, 'id' | 'title' | 'type'>): EventRow {
   return {
     description: null,
+    // 地点可选填：**刻意留一部分没有地点**，好让详情面板「没填就整行不出现」
+    // 那条分支每次都能被看到，而不是只存在于代码里
+    location: null,
     isAllDay: false,
     isImportant: false,
     startAt: null,
@@ -58,6 +61,28 @@ function eventRow(partial: Partial<EventRow> & Pick<EventRow, 'id' | 'title' | '
     missingFromSource: false,
     parentEventId: null,
     parentTaskId: null,
+    /**
+     * ⚠️ 下面三个是**重复日程的例外机制**（2026-09-14 契约新增的必填键）。
+     * 假数据里**全部为 `null`** —— 这不是「先填个假值顶上」，而是这三条
+     * 日程确实都不属于任何重复系列：
+     *
+     *   - `seriesId` = 「我替换的是哪条系列」→ 我不替换任何系列，就是 `null`
+     *   - `recurrenceId` = 「我替换的是哪一次」→ 同上
+     *   - `forOccurrenceAt` = 「我为哪一次准备」→ 只对父**重复**的准备时段必填
+     *
+     * 本文件里唯一带父的准备时段 `PREP_MATH` 的父是**不重复**的考试，
+     * 所以按契约它的 `forOccurrenceAt` 也**必须**为 `null`。
+     *
+     * **所以这份假数据没有覆盖例外机制**，这是如实说明的缺口：
+     * 它需要一条「系列 + 一次被取消/挪走的例外行」，而假数据里凭空造一条
+     * 被取消的课，会让「今天有课」这类肉眼校对的结果不再可信 ——
+     * 那正是假数据存在的理由。例外机制的验证放在
+     * `apps/mobile/src/dev/fixtures.test.ts`（形状）与
+     * `packages/shared/src/recurrence/` 的单测（语义）里。
+     */
+    seriesId: null,
+    recurrenceId: null,
+    forOccurrenceAt: null,
     createdAt: CREATED,
     updatedAt: CREATED,
     ...partial,
@@ -73,7 +98,8 @@ const EXAM_MATH = eventRow({
   id: '11111111-1111-4111-8111-111111111111',
   type: 'exam',
   title: '高等数学（上）期末考试',
-  description: '地点：第六教学楼 301',
+  // 考场进**地点**字段，不再写进备注 —— 备注里再写一遍「地点：xxx」就是两个事实源
+  location: '第六教学楼 301',
   isImportant: true,
   startAt: '2026-03-06T01:00:00.000Z', // 北京 09:00
   durationMin: 120,
@@ -108,7 +134,9 @@ const COURSE_ALGEBRA = eventRow({
   id: '44444444-4444-4444-8444-444444444444',
   type: 'class',
   title: '线性代数',
-  description: '地点：第二教学楼 205 · 教师：王',
+  // 教室进地点字段；**教师留在备注里** —— 教师不是地点，不能一起塞进去
+  description: '教师：王',
+  location: '第二教学楼 205',
   startAt: '2026-03-02T01:00:00.000Z', // 北京周一 09:00（第 1 教学周）
   durationMin: 95,
   /**
@@ -126,7 +154,7 @@ const COURSE_PHYSICS = eventRow({
   id: '55555555-5555-4555-8555-555555555555',
   type: 'class',
   title: '大学物理',
-  description: '地点：第三教学楼 108',
+  location: '第三教学楼 108',
   startAt: '2026-03-04T00:00:00.000Z', // 北京周三 08:00
   durationMin: 95,
   rrule: 'FREQ=WEEKLY;BYDAY=WE;COUNT=16',
@@ -139,7 +167,7 @@ const COURSE_ENGLISH = eventRow({
   id: '66666666-6666-4666-8666-666666666666',
   type: 'class',
   title: '学术英语',
-  description: '地点：第五教学楼 402',
+  location: '第五教学楼 402',
   startAt: '2026-03-04T05:30:00.000Z', // 北京周三 13:30
   durationMin: 95,
   rrule: 'FREQ=WEEKLY;BYDAY=WE;COUNT=16',
@@ -152,6 +180,7 @@ const ALLDAY_SPORTS = eventRow({
   id: '77777777-7777-4777-8777-777777777777',
   type: 'event',
   title: '校运动会',
+  location: '南区体育场',
   isAllDay: true,
   startAt: '2026-03-05T16:00:00.000Z', // 北京 3/6 00:00
   durationMin: 1440,
@@ -162,6 +191,7 @@ const MANUAL_MEETING = eventRow({
   id: '88888888-8888-4888-8888-888888888888',
   type: 'event',
   title: '小组讨论',
+  location: '第三教学楼 305 讨论室',
   startAt: '2026-03-04T06:00:00.000Z', // 北京 14:00
   durationMin: 60,
 })
@@ -198,6 +228,7 @@ export const FIXTURE_EVENTS: EventRow[] = [
 function taskRow(partial: Partial<TaskRow> & Pick<TaskRow, 'id' | 'title'>): TaskRow {
   return {
     description: null,
+    location: null,
     deadline: null,
     isImportant: false,
     status: 'todo',
@@ -215,6 +246,7 @@ export const FIXTURE_TASKS: TaskRow[] = [
   taskRow({
     id: 'a1111111-1111-4111-8111-111111111111',
     title: '交高数作业第 7 章',
+    location: '第六教学楼 301',
     /** 已逾期 —— 验证「已逾期」分段用暖色而不是错误红 */
     deadline: '2026-03-03T14:00:00.000Z',
     isImportant: true,
@@ -227,6 +259,7 @@ export const FIXTURE_TASKS: TaskRow[] = [
   taskRow({
     id: 'a3333333-3333-4333-8333-333333333333',
     title: '预约图书馆研讨间',
+    location: '理科图书馆 研讨间 3',
     deadline: '2026-03-04T10:00:00.000Z', // 今天 18:00
     status: 'in_progress',
   }),
@@ -244,7 +277,8 @@ export const FIXTURE_TASKS: TaskRow[] = [
   taskRow({
     id: 'a6666666-6666-4666-8666-666666666666',
     title: '把借的书还了',
-    /** 无 DDL —— 折在列表最后，不进日历 */
+    location: '理科图书馆',
+    /** 无 DDL —— 折在列表最后，不进日历。**但地点与 DDL 无关**：没有截止时间也能有地点 */
   }),
   taskRow({
     id: 'a7777777-7777-4777-8777-777777777777',
@@ -355,7 +389,8 @@ export const FIXTURE_SYNC_STATUS: SyncStatusResponse = {
   failures: [FIXTURE_FAILURE],
   running: false,
   cachedAt: FIXTURE_CACHED_AT,
-  schemaVersion: 1,
+  // 用常量而不是字面量 —— 写死 1 的话，契约一升版这份假数据就与真实响应不一致
+  schemaVersion: CONTRACT_SCHEMA_VERSION,
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -366,12 +401,20 @@ export const FIXTURE_SYNC_STATUS: SyncStatusResponse = {
  * ⚠️ 这是**离线展开**，不是真的 RRULE 展开。
  *
  * 为什么不直接用 `@tm/shared/recurrence` 的 `expandOccurrences`：
- * 那个模块由 A 线**并行**实现，此刻还是「调用即抛错」的占位。
+ * 那个模块走的是真实 RRULE 库（`rrule-temporal`），要按业务时区拼固定偏移段、
+ * 要校验 `DTSTART` 一致性。这份假数据要的只是「照
+ * `FREQ=WEEKLY;BYDAY=xx;COUNT=n` 摊开」这一件事，用它属于**杀鸡用牛刀**，
+ * 而且会让假数据的输出依赖一个与界面无关的重型模块。
  *
  * 换成这一段的代价要说清楚：它**只支持 `FREQ=WEEKLY;BYDAY=xx;COUNT=n`**，
  * 足够表达假数据里的课表；一旦要验证 `EXDATE` / `RDATE` / 不连续周次，
  * 必须改用真实现。**所以它不是「简易版实现」，只是假数据的展开器**——
  * 界面与数据层都不依赖它（它只在这里被调用）。
+ *
+ * ⚠️ **例外机制（`recurrenceAt` / `exceptionId`）在这里是如实填的，不是编的**：
+ * 规则直接展开出来的发生，其原始时刻就是它自己的时刻，且**没有**例外行覆盖它，
+ * 所以 `recurrenceAt === startAt`、`exceptionId === null`。
+ * 本文件不造假例外行（理由见 `eventRow()` 里那段说明）。
  */
 function expandFixtureRrule(event: EventRow, windowStart: Date, windowEnd: Date): EventOccurrence[] {
   const base = event.startAt
@@ -400,8 +443,13 @@ function expandFixtureRrule(event: EventRow, windowStart: Date, windowEnd: Date)
     .map((start) => ({
       id: occurrenceId(event.id, start.toISOString()),
       sourceEventId: event.id,
+      // 没有例外行 → 这一次的「原始时刻」就是它自己的时刻（见契约 `recurrenceAt`）
+      recurrenceAt: start.toISOString(),
+      // 没有例外行 → 这一次是规则直接生成的（见契约 `exceptionId`）
+      exceptionId: null,
       title: event.title,
       description: event.description,
+      location: event.location,
       type: event.type,
       isAllDay: event.isAllDay,
       isImportant: event.isImportant,
@@ -414,6 +462,27 @@ function expandFixtureRrule(event: EventRow, windowStart: Date, windowEnd: Date)
       missingFromSource: event.missingFromSource,
       parentEventId: event.parentEventId,
       parentTaskId: event.parentTaskId,
+      /**
+       * 「这条准备为父日程的哪一次发生准备」。
+       *
+       * **从源记录原样带过来，不写死 `null`** —— 它表达的就是源记录
+       * `forOccurrenceAt` 那件事。本次假数据里全部是 `null`，
+       * 因为唯一带父的准备时段 `PREP_MATH` 的父是**不重复**的考试，
+       * 按契约它的 `forOccurrenceAt` 必须为 `null`（父不重复就没有「哪一次」）。
+       * 写死 `null` 的代价是：将来加一条「重复父 + 带锚点的准备」时**静默丢字段**。
+       */
+      forOccurrenceAt: event.forOccurrenceAt,
+      /*
+       * ⚠️ **如实说明：这里恒为 `false`，因为演示数据里没有一条是取消态的。**
+       *
+       * 契约从 schemaVersion 5 起，取消掉的那一次**照样返回**（好让「恢复这一次」
+       * 做得出来），由视图层滤掉。
+       *
+       * **代价**：移动端的假数据源**走不通**「取消 → 看不见 → 恢复」这条路径 ——
+       * 要验它只能连真后端（`?source=http`）或者先往 `FIXTURE_EVENTS` 里加一条
+       * `cancelled` 的记录。**不是"已经支持了"**，别把它当成已覆盖。
+       */
+      cancelled: false,
     }))
 }
 

@@ -1,208 +1,115 @@
 /*
- * 紧凑横向分布线 —— 一天的横轴。
+ * 刻度带 —— 几何量全部由 `styles/tokens.ts` 的 `DAY_*` 常量经 CSS 自定义属性注入
+ * （见 `CompactDayLine.tsx` 的 style）。**这里不再写死任何 px**，否则两处必然漂移。
  *
- * 三条硬约束（来自用户对界面的直接要求）：
+ * 纵向分层（相对刻度带顶部）：
+ *   --rail-top(22) – 34   待办竖线 / 现在线（中心 28 = 日程条中心）
+ *   --bar-top(25) – 31    日程横条（底边与轴的底边重合 → 压在标尺线上）
+ *   --axis-top(30) – 31   轴
+ *   30 – 34               每个整数时刻的「尺子式」突出
+ *   36 – 48               刻度数字
+ *
+ * 硬约束（用户直接要求，改前先回 `docs/视图与交互设计.md` §8.1）：
  *   1. 横条上**只有颜色**，没有任何文字
  *   2. 自身**不滚动** —— 整页只有一条滚动
- *   3. 高度固定：`--band-h` 不随重叠行数增长，行数多了只是每条变矮
+ *   3. 高度**固定**，不随重叠变化（重叠是不分层直接盖的）
  */
 
-.wrap {
-  display: flex;
-  flex-direction: column;
-  /* 轴带 + 刻度标签 */
-  gap: 0;
-}
-
-/*
- * 轴带。高度**固定**，不随重叠行数增长 —— 这是「不要大滑条、页面压缩」的关键：
- * 无论一天里有多少重叠，它占的高度都一样。
- */
 .band {
-  --rows: 1;
-  /*
-   * 8px：细，但清楚。试过 12px —— 实机看是一排厚重的深灰方块，
-   * 与「一张印刷干净的日程纸」完全相反。日程在横轴上是**刻度**，不是按钮。
-   */
-  --bar-h: 8px;
-  --bar-gap: 3px;
-  /*
-   * 轴线的纵向位置 = 所有行叠起来的高度。条从轴上方向上排，
-   * 所以「行数」只改布局、不改轴带总高 —— 这正是「页面压缩」的关键。
-   */
-  --axis-y: calc(var(--rows) * (var(--bar-h) + var(--bar-gap)));
-
   position: relative;
-  height: calc(var(--axis-y) + 1px);
-  margin-top: 4px;
+  /* ⚠️ 高度必须**含刻度数字**（`--band-total` = 轴位 + 数字偏移 + 数字行高）。
+     只算到轴的话，数字会溢出带外，压到下面的列表上。 */
+  height: var(--band-total);
 }
 
-/*
- * 图层顺序（这一条是实测修出来的）：
- *
- * 原来「现在」竖线与它的圆点在 DOM 里排在日程条**之前**，于是被条盖住 ——
- * 恰好「现在」的时刻上有日程时（最常见的情况），最重要的那根线就看不见了。
- * 现在显式给 z-index：网格 0 < 日程条 1 < 待办竖线 2 < 现在线 3。
- */
-.grid {
-  position: absolute;
-  inset: 0;
-  z-index: 0;
-}
-
-/* 横轴本身 —— 一条贯穿全天的发丝线 */
+/* 轴：贯穿全天的一条发丝线 */
 .axis {
   position: absolute;
   left: 0;
   right: 0;
-  top: var(--axis-y);
+  top: var(--axis-top);
   height: 1px;
   background: var(--c-hairline-strong);
-  z-index: 1;
+  z-index: 0;
 }
 
-.gridLine {
+/* 每个整数时刻的「尺子式」突出。两端的 1px 线内缩，否则会画到容器外 */
+.notch {
   position: absolute;
-  top: 0;
-  bottom: 0;
+  top: var(--axis-top);
   width: 1px;
-  background: var(--c-hairline);
-  opacity: 0.6;
+  height: var(--notch-h);
+  background: var(--c-hairline-strong);
+  z-index: 0;
 }
 
 /*
- * 一条日程。**只有颜色，没有子元素** —— 用户明确要求。
- *
- * 用 `background-image: linear-gradient` 叠一层极淡的自上而下渐变，
- * 让色块有一点"墨色"的层次，而不是一整块扁平色 —— 这是它从
- * 「色块」变成「印刷色标」的关键。渐变是纯 CSS，不加任何元素。
+ * 日程横条：**底边压在标尺线上**，条内无文字。
+ * 重叠不分层 —— 按开始时刻升序渲染，晚的自然盖住早的（DOM 顺序即层序）。
  */
 .bar {
   position: absolute;
-  z-index: 1;
+  top: var(--bar-top);
   height: var(--bar-h);
-  min-width: 3px;
   padding: 0;
   border: 0;
-  /* 2px 圆角：比直角柔和，又不至于变成药丸 */
   border-radius: 2px;
   cursor: pointer;
-  /* 渐变在下面单独用 background-image 叠，见 .bar::before 的说明 */
-  transition:
-    transform 120ms ease,
-    filter 120ms ease;
+  z-index: 1;
 }
 
-/*
- * 悬停时**只提亮一点点**，不做位移动画。
- * 横轴上元素密集，位移会让相邻的条看起来在抖。
- */
-.bar:hover,
-.bar:focus-visible {
-  filter: brightness(1.12);
-  outline: 2px solid var(--c-accent);
-  outline-offset: 1px;
-}
-
-/* 待办：截止时刻上一根竖线。比轴高一点，以便与日程条区分 */
-.deadline {
+/* 待办竖线：与现在线同宽同高同圆角，只是颜色不同 */
+.rail {
   position: absolute;
-  z-index: 2;
-  top: 0;
-  bottom: 0;
-  width: 2px;
-  padding: 0;
-  border: 0;
-  /* 与四种日程类型都不撞色：用次要文字色 */
+  top: var(--rail-top);
+  width: var(--rail-w);
+  height: var(--rail-h);
+  border-radius: 2px;
   background: var(--c-text-secondary);
-  cursor: default;
-}
-
-.deadline::after {
-  /* 顶端一个小方块，让它在轴上是个明确的「刻度」而不是一根线 */
-  content: '';
-  position: absolute;
-  left: -2px;
-  top: -2px;
-  width: 6px;
-  height: 6px;
-  border-radius: 1px;
-  background: inherit;
+  /* 让竖线**居中在时刻上**，而不是从时刻向右画 */
+  transform: translateX(-50%);
+  z-index: 2;
 }
 
 /*
- * 现在时刻：贯穿轴带的竖线 + 顶端一个点。
- *
- * ⚠️ `z-index` 必须高于日程条（见 `.grid` 上方那段说明）——
- * 否则「现在」那一刻上有日程时，这根线会被条盖住。
+ * 现在线（T 形）—— 一个 SVG 路径画出整个形状，所以黑边是**沿着整体轮廓一圈**，
+ * 不是横一圈、竖一圈。圆角外圈 1.5 / 内圈 1.0：里外都是圆的，黑边仍只有 0.5px。
  */
 .now {
   position: absolute;
+  top: var(--rail-top);
+  width: var(--now-w);
+  height: var(--now-h);
+  transform: translateX(-50%);
   z-index: 3;
-  top: -4px;
-  bottom: 0;
-  width: 1px;
-  background: var(--c-accent);
-  pointer-events: none;
+  overflow: visible;
+}
+.now path {
+  fill: var(--c-now-light);
+  stroke: var(--c-now-edge);
+  stroke-width: 0.5;
 }
 
-.now::after {
-  content: '';
+/* 刻度数字：每 3 小时一个，分两档灰 */
+.label {
   position: absolute;
-  left: -3px;
-  top: 0;
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--c-accent);
-  /* 一圈纸色描边：让点从任何颜色的日程条上都跳出来 */
-  box-shadow: 0 0 0 1.5px var(--c-card);
-}
-
-/* 轴下方的时刻标签 */
-.ticks {
-  position: relative;
-  height: 16px;
-  margin-top: 2px;
-}
-
-.tickLabel {
-  position: absolute;
+  top: calc(var(--axis-top) + var(--label-gap));
   font-size: 11px;
-  color: var(--c-text-tertiary);
+  /* 行高必须显式给，否则继承 1.6 会比带还高、溢出到列表上 */
+  line-height: var(--label-line);
   font-variant-numeric: tabular-nums;
-}
-
-/*
- * 首尾两个标签改成**贴边而不居中** —— 居中的话会被容器裁掉一半
- * （实测：左端「0」只剩半边）。
- * 用 `data-edge` 标记，避免靠 `:first-child`/`:last-child` 去猜。
- */
-.tickLabel[data-edge='start'] {
-  transform: none;
-}
-
-.tickLabel[data-edge='end'] {
-  transform: translateX(-100%);
-}
-
-.tickLabel:not([data-edge]) {
   transform: translateX(-50%);
 }
-
-.empty,
-.note {
-  font-size: var(--font-size-label);
-  color: var(--c-text-tertiary);
-  margin-top: 6px;
+.label[data-strong='true'] {
+  color: var(--c-text-secondary);
+  font-weight: 500;
 }
-
-/* 只给屏幕阅读器看 */
-.srOnly {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-  white-space: nowrap;
+.label[data-strong='false'] {
+  color: var(--c-text-tertiary);
+}
+.label[data-edge='start'] {
+  transform: translateX(0);
+}
+.label[data-edge='end'] {
+  transform: translateX(-100%);
 }

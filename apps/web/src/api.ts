@@ -44,14 +44,35 @@ declare global {
   }
 }
 
-/** 编译期注入的 API 基地址；未设时用相对路径 `/api` */
+/**
+ * API 基地址 —— **只能是「源」，不能再带 `/api`**。
+ *
+ * ## ⚠️ 这里曾经多拼了一个 `/api`，导致前端**从来没连上过真后端**（2026-09-14 实测修掉）
+ *
+ * 路由类型 `AppRoutes` 的来源是服务端 `apps/server/src/routes/index.ts` 的
+ * `.route('/api/v1', authRoutes)` —— **类型里已经带着 `/api/v1` 了**。
+ * 所以 `hc<AppRoutes>(base)` 拼出来的路径是 `base + /api/v1/auth/me`。
+ *
+ * 原来的实现让 `base` 再带一个 `/api`，于是实际请求变成
+ * **`/api/api/v1/auth/me` → 404**，界面上的表现是「接口不存在」。
+ *
+ * 为什么一直没人发现：**前端默认跑内置假数据**（`data/source.ts` 的 `DEFAULT_SOURCE`），
+ * 假数据源不走 HTTP；而所有测试（含 `contract-connectivity.test.ts`）验的都是**类型** ——
+ * 类型对、运行时拼出来的路径错，只有真的用 `?source=http` 打开才会撞上。
+ *
+ * | 场景 | 基地址 | 最终路径 |
+ * |---|---|---|
+ * | 开发 / 浏览器 | `''`（相对路径） | `/api/v1/auth/me` → 由 Vite 代理转给 `:3000` |
+ * | 桌面发行 | 只给「源」，例如 `https://api.xxx` | `https://api.xxx/api/v1/auth/me` |
+ */
 function resolveApiBase(): string {
   const configured = import.meta.env.VITE_API_BASE
   if (typeof configured === 'string' && configured.length > 0) {
-    // 去掉结尾斜杠，避免拼出 //api
-    return `${configured.replace(/\/+$/, '')}/api`
+    // 只去掉结尾斜杠，**不追加 `/api`**（理由见上）
+    return configured.replace(/\/+$/, '')
   }
-  return '/api'
+  // 相对路径：什么都不加，让请求打到同源的 `/api/v1/...`，由 Vite 代理转发
+  return ''
 }
 
 /**

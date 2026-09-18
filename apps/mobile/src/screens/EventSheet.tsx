@@ -40,6 +40,11 @@ export function EventSheet({
         : `${clockOf(start)} – ${clockOf(end)}（${humanizeDuration(occurrence.durationMin)}）`,
     },
   ]
+  // 地点排在时间之后 —— 「何时、何地」是同一组事实。
+  // **没填就整行不出现**：一行「地点：（空）」是噪音，不是信息。
+  if (occurrence.location !== null && occurrence.location.length > 0) {
+    rows.push({ label: '地点', value: occurrence.location })
+  }
   if (occurrence.description !== null && occurrence.description.length > 0) {
     rows.push({ label: '说明', value: occurrence.description })
   }

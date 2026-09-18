@@ -1,5 +1,5 @@
 import type { Clock } from '../../domain/time.js'
-import { addDays, startOfWeek } from '../../domain/time.js'
+import { addDays, daysBetween, startOfWeek } from '../../domain/time.js'
 import type {
   CalendarMarker,
   EventRow,
@@ -126,10 +126,29 @@ export function buildFixture(clock: Clock, today: string): FixtureBundle {
    */
   const tomorrow = addDays(today, 1)
 
+  /**
+   * 构造一条日程。
+   *
+   * `location` **默认 `null`**：演示数据里刻意留一部分没有地点 ——
+   * 详情面板「没填就整行不出现」那条分支得每次打开都能被看到，
+   * 而不是只存在于代码里。要地点就在字面量里显式写。
+   */
   const ev = (
     n: number,
-    row: Omit<FixtureEvent, 'id' | 'createdAt' | 'updatedAt' | 'externalId' | 'tzid'> &
-      Partial<Pick<FixtureEvent, 'externalId' | 'tzid'>>,
+    row: Omit<
+      FixtureEvent,
+      | 'id'
+      | 'createdAt'
+      | 'updatedAt'
+      | 'externalId'
+      | 'tzid'
+      | 'location'
+      | 'seriesId'
+      | 'recurrenceId'
+      | 'forOccurrenceAt'
+    > &
+      Partial<Pick<FixtureEvent, 'externalId' | 'tzid' | 'location'>> &
+      Partial<Pick<FixtureEvent, 'seriesId' | 'recurrenceId' | 'forOccurrenceAt'>>,
   ): FixtureEvent => ({
     id: fakeUuid(n),
     createdAt: FIXTURE_EPOCH,
@@ -138,6 +157,11 @@ export function buildFixture(clock: Clock, today: string): FixtureBundle {
     externalId: null,
     // 时区来自业务时区配置（与本文件其余数据同一口径）
     tzid: clock.tzid,
+    location: null,
+    // 默认都不是例外行、也不是准备时段 —— 只有显式写了才是
+    seriesId: null,
+    recurrenceId: null,
+    forOccurrenceAt: null,
     ...row,
   })
 
@@ -178,7 +202,10 @@ export function buildFixture(clock: Clock, today: string): FixtureBundle {
       ev(n++, {
         type: 'class',
         title: c.name,
-        description: `教室：${c.room}`,
+        // 教室现在是**结构化的地点字段**，不再塞进备注里写「教室：xxx」——
+        // 同一件事存两份必然漂移（旧项目正是死在多事实源上）
+        description: null,
+        location: c.room,
         isAllDay: false,
         isImportant: false,
         startAt: at(date, c.start),
@@ -201,7 +228,8 @@ export function buildFixture(clock: Clock, today: string): FixtureBundle {
     ev(n++, {
       type: 'class',
       title: '离散数学（示例·第 3 周停课）',
-      description: '教室：三教 210',
+      description: null,
+      location: '三教 210',
       isAllDay: false,
       isImportant: false,
       startAt: at(gapCourseDate, 15 * 60 + 30),
@@ -215,6 +243,52 @@ export function buildFixture(clock: Clock, today: string): FixtureBundle {
     }),
   )
 
+  // ── 一条「只改这一次」的例外行（演示「单独修改」那一整套）──────────────
+  //
+  // 例外行 = 系列里**某一次发生的替身**：整条替换那一次的内容。它自己的
+  // `seriesId` 指向源记录、`recurrenceId` 是那一次的**原始**时刻（锚点）。
+  // 演示数据里保留一条，好让「这次已单独改过」「撤销单次修改」这些分支
+  // 每次打开都真的能被走到，而不是只存在于代码里。
+  const algebra = events.find((e) => e.title === '线性代数（示例）')
+  if (algebra === undefined) {
+    throw new Error('演示数据里找不到「线性代数（示例）」—— fixture 被改坏了')
+  }
+  const algebraStartAt = algebra.startAt as string
+  const algebraFirstDay = clock.businessDate(new Date(algebraStartAt))
+  /*
+   * 挑一次**落在默认窗口内**的发生当锚点。
+   *
+   * 为什么不是「第 3 次」：这门课的首发在 5 周前，第 3 次还在默认窗口
+   * （今天 −14 ~ +28 天）**之外** —— 那样这条例外行正常打开就看不见，
+   * 「这次已单独改过」「撤销单次修改」两条分支在演示时永远走不到。
+   * 所以取「今天 +3 天之后的第一场」，并按 `COUNT=10` 封顶保证它是真的一次发生。
+   */
+  const algebraDays = Array.from({ length: 10 }, (_, index) => addDays(algebraFirstDay, index * 7))
+  const targetDay = addDays(today, 3)
+  const algebraAnchorDay =
+    algebraDays.find((d) => daysBetween(d, targetDay) <= 0) ?? (algebraDays[9] as string)
+  const algebraAnchorAt = at(algebraAnchorDay, 10 * 60)
+  events.push(
+    ev(n++, {
+      type: 'class',
+      title: '线性代数（示例·这一次单独挪到晚上）',
+      description: null,
+      location: '六教 305（晚间补课）',
+      isAllDay: false,
+      isImportant: true,
+      startAt: at(algebraAnchorDay, 19 * 60),
+      durationMin: 95,
+      rrule: null,
+      source: 'manual',
+      userModified: false,
+      missingFromSource: false,
+      parentEventId: null,
+      parentTaskId: null,
+      seriesId: algebra.id,
+      recurrenceId: algebraAnchorAt,
+    }),
+  )
+
   // ── 全天日程（按「明天」排，保证打开就有一块全天示例）──────────────
   const sportsDay = tomorrow
   const sportsId = fakeUuid(n++)
@@ -223,6 +297,7 @@ export function buildFixture(clock: Clock, today: string): FixtureBundle {
     type: 'event',
     title: '校运动会（示例）',
     description: null,
+    location: '南区体育场',
     isAllDay: true,
     isImportant: false,
     startAt: at(sportsDay, 0),
@@ -235,6 +310,9 @@ export function buildFixture(clock: Clock, today: string): FixtureBundle {
     missingFromSource: false,
     parentEventId: null,
     parentTaskId: null,
+    seriesId: null,
+    recurrenceId: null,
+    forOccurrenceAt: null,
     createdAt: FIXTURE_EPOCH,
     updatedAt: FIXTURE_EPOCH,
   })
@@ -267,7 +345,9 @@ export function buildFixture(clock: Clock, today: string): FixtureBundle {
     id: exam1Id,
     type: 'exam',
     title: '线性代数 期中考试（示例）',
-    description: '地点：六教 305　座位：24',
+    // 考场进地点字段，**座位号留在备注里** —— 座位不是地点，不能一起塞进去
+    description: '座位：24',
+    location: '六教 305',
     isAllDay: false,
     isImportant: true,
     startAt: at(exam1Day, exam1Start),
@@ -280,6 +360,9 @@ export function buildFixture(clock: Clock, today: string): FixtureBundle {
     missingFromSource: false,
     parentEventId: null,
     parentTaskId: null,
+    seriesId: null,
+    recurrenceId: null,
+    forOccurrenceAt: null,
     createdAt: FIXTURE_EPOCH,
     updatedAt: FIXTURE_EPOCH,
   })
@@ -350,7 +433,8 @@ export function buildFixture(clock: Clock, today: string): FixtureBundle {
     id: exam2Id,
     type: 'exam',
     title: '数据结构 期末考试（示例）',
-    description: '地点：三教 108',
+    description: null,
+    location: '三教 108',
     isAllDay: false,
     isImportant: true,
     startAt: at(exam2Day, 8 * 60),
@@ -363,6 +447,9 @@ export function buildFixture(clock: Clock, today: string): FixtureBundle {
     missingFromSource: false,
     parentEventId: null,
     parentTaskId: null,
+    seriesId: null,
+    recurrenceId: null,
+    forOccurrenceAt: null,
     createdAt: FIXTURE_EPOCH,
     updatedAt: FIXTURE_EPOCH,
   })
@@ -459,6 +546,13 @@ export function buildFixture(clock: Clock, today: string): FixtureBundle {
    */
   const taskDay = (offsetDays: number): string => addDays(today, offsetDays)
 
+  /**
+   * 构造一条待办。
+   *
+   * `location` **可选**（缺省 `null`）：待办的地点常是「在哪儿做这件事」，
+   * 不是每条都有 —— 演示数据里刻意留一部分没有，好让详情面板的空分支被看到。
+   * 它**与有没有 DDL 无关**：没有截止时间的待办照样可以有地点。
+   */
   const task = (
     id: number,
     title: string,
@@ -466,10 +560,12 @@ export function buildFixture(clock: Clock, today: string): FixtureBundle {
     deadlineDay: number,
     status: TaskRow['status'],
     important: boolean,
+    location: string | null = null,
   ): TaskRow => ({
     id: fakeUuid(id),
     title,
     description: null,
+    location,
     deadline: deadlineMinute === null ? null : at(taskDay(deadlineDay), deadlineMinute),
     isImportant: important,
     status,
@@ -482,13 +578,14 @@ export function buildFixture(clock: Clock, today: string): FixtureBundle {
   })
 
   const tasks: TaskRow[] = [
-    task(200, '交高数作业（示例·已逾期）', 22 * 60, -1, 'todo', true),
+    task(200, '交高数作业（示例·已逾期）', 22 * 60, -1, 'todo', true, '六教 201'),
     task(201, '填奖学金申请（示例·已逾期）', 17 * 60, -2, 'in_progress', false),
-    task(202, '小组项目分工（示例·今天）', 18 * 60, 0, 'todo', true),
-    task(203, '还书（示例·今天）', 20 * 60, 0, 'todo', false),
+    task(202, '小组项目分工（示例·今天）', 18 * 60, 0, 'todo', true, '三教 305 讨论室'),
+    task(203, '还书（示例·今天）', 20 * 60, 0, 'todo', false, '理科图书馆'),
     task(204, '预习数据结构第 7 章（示例·3 天内）', 21 * 60, 2, 'todo', false),
-    task(205, '整理线代笔记（示例·5 天内）', 21 * 60, 5, 'in_progress', true),
-    task(206, '预约体检（示例·随时可做）', null, 0, 'todo', false),
+    task(205, '整理线代笔记（示例·5 天内）', 21 * 60, 5, 'in_progress', true, '六教 自习室'),
+    // 没有 DDL 但**有地点** —— 这条专门用来证明「地点与截止时间是两件独立的事」
+    task(206, '预约体检（示例·随时可做）', null, 0, 'todo', false, '校医院'),
     task(207, '看一门公开课（示例·随时可做）', null, 0, 'todo', false),
     task(208, '已完成的示例条目', null, 0, 'done', false),
     task(209, '已取消的示例条目', null, 0, 'cancelled', false),

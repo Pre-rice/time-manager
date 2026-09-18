@@ -1,18 +1,25 @@
 import type { ClientRequestOptions } from 'hono/client'
 import {
+  credentialStatusResponseSchema,
+  deleteCredentialResponseSchema,
   eventResponseSchema,
   goalResponseSchema,
   listEventsResponseSchema,
   listGoalsResponseSchema,
   listMarkersResponseSchema,
   listTasksResponseSchema,
+  loginResponseSchema,
+  meResponseSchema,
   syncStatusResponseSchema,
+  currentSemesterResponseSchema,
   taskResponseSchema,
   triggerSyncResponseSchema,
   eventRowSchema,
   type CreateEventRequest,
   type CreateGoalRequest,
   type CreateTaskRequest,
+  type CredentialStatusResponse,
+  type CurrentUser,
   type EventResponse,
   type GoalResponse,
   type ListEventsQuery,
@@ -20,8 +27,15 @@ import {
   type ListGoalsResponse,
   type ListMarkersQuery,
   type ListMarkersResponse,
+  type CurrentSemesterResponse,
   type ListTasksQuery,
   type ListTasksResponse,
+  type LoginRequest,
+  type LoginResponse,
+  type OccurrenceDeleteRequest,
+  type OccurrencePatchRequest,
+  type PutFudanCredentialRequest,
+  type RegisterRequest,
   type SyncStatusResponse,
   type TaskResponse,
   type TriggerSyncResponse,
@@ -131,6 +145,11 @@ export function createHttpApiClient(): DataSource {
       return decodeResponse(asResponse(res), syncStatusResponseSchema)
     },
 
+    async currentSemester(options?: CallOptions): Promise<CurrentSemesterResponse> {
+      const res = await api.api.v1.semester.current.$get(initOf(options))
+      return decodeResponse(asResponse(res), currentSemesterResponseSchema)
+    },
+
     // ── 写 ─────────────────────────────────────────────────────────────────
 
     async createEvent(body: CreateEventRequest, options?: CallOptions): Promise<EventResponse> {
@@ -164,6 +183,35 @@ export function createHttpApiClient(): DataSource {
       if (res.status === 409) throw await toConflict(asResponse(res), clientUpdatedAt)
       await expectNoContent(asResponse(res))
       // 删除没有「新版本」。**不合成一份假的行**返回 —— 那是伪造数据。
+      return { kind: 'ok', event: null }
+    },
+
+    async patchOccurrence(
+      id: string,
+      body: OccurrencePatchRequest,
+      options?: CallOptions,
+    ): Promise<EventMutationResult> {
+      const res = await occurrenceEndpoints()[':id'].occurrence.$post(
+        { param: { id }, json: body },
+        initOf(options),
+      )
+      if (res.status === 409) throw await toConflict(asResponse(res), body.clientUpdatedAt)
+      const data = await decodeResponse(asResponse(res), eventResponseSchema)
+      return { kind: 'ok', event: data.event }
+    },
+
+    async deleteOccurrence(
+      id: string,
+      body: OccurrenceDeleteRequest,
+      options?: CallOptions,
+    ): Promise<EventMutationResult> {
+      const res = await occurrenceEndpoints()[':id'].occurrence.$delete(
+        { param: { id }, json: body },
+        initOf(options),
+      )
+      if (res.status === 409) throw await toConflict(asResponse(res), body.clientUpdatedAt)
+      await expectNoContent(asResponse(res))
+      // 撤销单次修改 = 删掉那条例外行，同样没有「新版本」可言
       return { kind: 'ok', event: null }
     },
 
@@ -221,7 +269,136 @@ export function createHttpApiClient(): DataSource {
       const res = await api.api.v1.sync.fudan.$post(initOf(options))
       return decodeResponse(asResponse(res), triggerSyncResponseSchema)
     },
+
+    // ── 凭据（复旦教务）────────────────────────────────────────────────────
+    //
+    // 三个端点与 `apps/server/src/routes/credentials.ts` 一一对应，路径由
+    // **服务端路由推导**（`api.api.v1.credentials.fudan`）—— 写错路径编译不过。
+    // 响应体全部过契约 schema：形状不符抛 `ContractViolationError`，不硬读。
+    //
+    // ⚠️ 这一组**没有**「把已存的凭据取回来」这种调用，一个都没有。
+    // 契约的读接口只回状态（`{ kind, configured, updatedAt }`），
+    // 连学号都不回 —— 见 `data/types.ts` 那段说明。
+
+    async fudanCredentialStatus(options?: CallOptions): Promise<CredentialStatusResponse> {
+      const res = await api.api.v1.credentials.fudan.$get(initOf(options))
+      return decodeResponse(asResponse(res), credentialStatusResponseSchema)
+    },
+
+    async putFudanCredential(
+      body: PutFudanCredentialRequest,
+      options?: CallOptions,
+    ): Promise<CredentialStatusResponse> {
+      const res = await api.api.v1.credentials.fudan.$put({ json: body }, initOf(options))
+      return decodeResponse(asResponse(res), credentialStatusResponseSchema)
+    },
+
+    async deleteFudanCredential(options?: CallOptions): Promise<void> {
+      const res = await api.api.v1.credentials.fudan.$delete(initOf(options))
+      /**
+       * 这里**解响应体**而不是用 `expectNoContent`（`deleteTask` 那三个是 204 空体，
+       * 这条不是）：契约里 DELETE 回的是 `{ ok: true }`，且 `ok` 是**字面量** `true`，
+       * 所以「200 + 形状不对」会被 `decodeResponse` 当场判成契约不符 ——
+       * 而 `expectNoContent` 只看状态码，那种响应会被当成删除成功。
+       */
+      await decodeResponse(asResponse(res), deleteCredentialResponseSchema)
+    },
+
+    // ── 鉴权 ───────────────────────────────────────────────────────────────
+    //
+    // 会话**不由这里携带**：Web / 桌面的会话是 `httpOnly` Cookie，已经由
+    // `src/api.ts` 的 `credentials: 'include'` 统一带上（见那个文件的说明）。
+    //
+    // ## ⚠️ 响应体里那个 `token`：Web 必须忽略它
+    //
+    // `loginResponseSchema` / `enterResponseSchema` 里有 `token`（给 Android 存
+    // `expo-secure-store` 用）—— 那是「服务端不猜调用方是哪一端」的产物。
+    // 对 Web 来说它是**多余且危险**的：能读到响应体的脚本就能读到它，
+    // `httpOnly` 那道防线对它形同虚设。
+    //
+    // 所以本文件**只把它当作响应里的一个字段透传上去，自己不读、不写、
+    // 不落盘**。后来的人要图省事把它存进 `localStorage` / `sessionStorage` ——
+    // **不许**：那等于把 `httpOnly` 白做了。浏览器端只依赖 Cookie。
+
+    async register(body: RegisterRequest, options?: CallOptions): Promise<LoginResponse> {
+      const res = await api.api.v1.auth.register.$post({ json: body }, initOf(options))
+      // 服务端在注册这一步就签发会话并写 Cookie，所以**不需要再调一次 login**
+      return decodeResponse(asResponse(res), loginResponseSchema)
+    },
+
+    async login(body: LoginRequest, options?: CallOptions): Promise<LoginResponse> {
+      const res = await api.api.v1.auth.login.$post({ json: body }, initOf(options))
+      return decodeResponse(asResponse(res), loginResponseSchema)
+    },
+
+    async logout(options?: CallOptions): Promise<void> {
+      const res = await api.api.v1.auth.logout.$post(initOf(options))
+      // 契约里登出是有响应体的（`{ ok: true }`，已随会话一起冻结），
+      // 但这一层对外只承诺「成功即返回」。用 `expectNoContent` 而不是
+      // `decodeResponse`：前者的语义正是「只看状态码」，不会因为将来
+      // 服务端把响应体改成别的形状而在这里编译/运行时炸掉。
+      await expectNoContent(asResponse(res))
+    },
+
+    /**
+     * 当前会话。**401 → `null`；其余非 2xx 照旧抛 `ApiRequestError`。**
+     *
+     * 这是本文件里唯一一处「把 HTTP 状态码翻译成正常返回值」的地方，所以把
+     * 判断写清楚：
+     *
+     *   | 状态 | 处理 | 为什么 |
+     *   |---|---|---|
+     *   | 200 | 解出 `user` 返回 | 正常已登录 |
+     *   | **401** | **返回 `null`** | 未登录是**预期状态**（第一次打开就是没登录），不是异常。抛出去会逼每个调用点写 try/catch |
+     *   | 500 / 502 / 网络错误 | **抛** | 服务端坏了 ≠ 没登录。把它读成 `null` 就是静默兜底：界面会显示登录页，而用户会以为「我的登录被清了」 |
+     *
+     * 也**不**在这里做「401 → 清本地状态」之类的副作用：这一层只负责翻译，
+     * 会话状态由 `queryClient` 统一维护（否则同一件事会有两个地方各改一遍）。
+     */
+    async currentUser(options?: CallOptions): Promise<CurrentUser | null> {
+      const res = await api.api.v1.auth.me.$get(initOf(options))
+      if (res.status === 401) return null
+      return (await decodeResponse(asResponse(res), meResponseSchema)).user
+    },
   }
+}
+
+/**
+ * ⚠️ **本文件目前唯一的一处类型断言，必须是临时的。**
+ *
+ * 「单次修改」的两个端点（`POST` / `DELETE /api/v1/events/:id/occurrence`）
+ * 的**契约已经冻结**（`occurrencePatchRequestSchema` / `occurrenceDeleteRequestSchema`，
+ * 语义写在 `packages/shared/src/contracts/index.ts` 里），但服务端路由
+ * 由并行的另一条线实现，**此刻还没有合入**。Hono RPC 的类型是从服务端路由
+ * 推导的，路由不存在 → `api.api.v1.events[':id'].occurrence` 编译不过。
+ *
+ * 所以这里用一次收口的断言把两个端点补上：
+ *   - 断言**只覆盖这两个端点**，请求体仍然用的是契约里那两个 schema 推出来的类型
+ *     （写错字段一样编译不过）；
+ *   - 响应体**不用断言** —— 走 `decodeResponse` 的 `safeParse` 严格校验。
+ *
+ * **服务端路由落地后应当删掉这个函数**，改回
+ * `api.api.v1.events[':id'].occurrence.$post(...)` 的端到端推导 ——
+ * 与 2026-09-13 删掉那两个 `Permissive*Endpoint` 断言是同一件事。
+ * （本条已写进交接说明的「没做到 / 不确定」一节，不假装它不存在。）
+ */
+interface OccurrenceEndpoints {
+  ':id': {
+    occurrence: {
+      $post(
+        args: { param: { id: string }; json: OccurrencePatchRequest },
+        options?: ClientRequestOptions,
+      ): Promise<MinimalResponse>
+      $delete(
+        args: { param: { id: string }; json: OccurrenceDeleteRequest },
+        options?: ClientRequestOptions,
+      ): Promise<MinimalResponse>
+    }
+  }
+}
+
+function occurrenceEndpoints(): OccurrenceEndpoints {
+  return api.api.v1.events as unknown as OccurrenceEndpoints
 }
 
 /**

@@ -4,18 +4,24 @@ import type { ViewKey } from '../App.js'
 import { useAppSnapshot, useRuntime } from '../app/runtime.js'
 import { AiExtractPanel, type ConfirmedItem } from '../components/AiExtractPanel.js'
 import { DataState, FreshnessNotice } from '../components/DataState.js'
-import { EventDetail } from '../components/EventDetail.js'
 import { EventForm, type EventFormValues } from '../components/EventForm.js'
 import { PendingSection } from '../components/PendingSection.js'
-import { TaskDetail } from '../components/TaskDetail.js'
 import { TaskForm } from '../components/TaskForm.js'
-import { PreparationForm } from '../components/PreparationForm.js'
 import { SyncStatusLine } from '../components/SyncStatusLine.js'
 import { AllDayChip } from '../components/EventBlock.js'
 import { CompactDayLine } from '../components/CompactDayLine.js'
-import { DayItemList } from '../components/DayItemList.js'
-import { allDayOnDay, preparationsOf, timedOnDay, upcomingExams } from '../domain/events.js'
+import { DayItemList, type FinishKind } from '../components/DayItemList.js'
+import {
+  allDayOnDay,
+  visibleOccurrences,
+  preparationParentCandidates,
+  preparationsForOccurrence,
+  preparationsOf,
+  timedOnDay,
+  upcomingExams,
+} from '../domain/events.js'
 import { compareTasks, isOpen, segmentOf } from '../domain/tasks.js'
+import { semesterPosition } from '../domain/time.js'
 import styles from './TodayPage.module.css'
 
 /**
@@ -49,19 +55,47 @@ export function TodayPage({ onNavigate }: TodayPageProps) {
    */
   const [selectedTask, setSelectedTask] = useState<TaskRow | null>(null)
   const [creating, setCreating] = useState(false)
+  /**
+   * 「新建准备时段」要挂的父 —— **新建准备统一走 EventForm（类型选「准备」）**，
+   * 入口是编辑框里「准备」那一行的「＋ 添加准备」（`PreparationForm` 已删）。
+   */
+  const [createPrepFor, setCreatePrepFor] = useState<EventOccurrence | null>(null)
   const [editing, setEditing] = useState<EventOccurrence | null>(null)
   const [editingTask, setEditingTask] = useState<TaskRow | null>(null)
-  const [preparingFor, setPreparingFor] = useState<EventOccurrence | null>(null)
   const [aiOpen, setAiOpen] = useState(false)
   const [somedayOpen, setSomedayOpen] = useState(false)
+  /**
+   * **本次进入今天页期间刚「结束掉」的待办** —— id → 是完成还是取消。
+   *
+   * 用户定的 C1（`docs/视图与交互设计.md` §C1）：「勾选完成后**不立即消失**，
+   * 等**下次切回这个页面**时再消失」；后来你补充「点**取消**后也应该是划去，
+   * 和完成待办是一样的逻辑」。所以两种结束**都**留在原地画成划掉的样子。
+   *
+   * 页面对待办是「只取未结束的」，所以结束完本来会立刻从列表里掉出去。
+   * 这里记一个表，让它们留下来；表是组件本地状态，切走时页面卸载、表清空 ——
+   * 「下次切回」的过滤就自然发生了。
+   *
+   * 关键：**结束状态必须立即落服务端**，否则「不消失」会变成「永不消失」。
+   */
+  const [finishedNow, setFinishedNow] = useState<Record<string, FinishKind>>({})
 
   const now = useNow()
   const today = clock.businessDate(now)
   const dateLabel = clock.formatDateWithWeekday(now)
 
-  const events = snapshot.events.kind === 'ready' ? snapshot.events.data : []
+  // ⚠️ 过 `visibleOccurrences()` 滤掉被取消的 —— 契约从 schemaVersion 5 起
+  // **照样返回**取消的发生（好让「恢复这一次」做得出来），所以每个视图都要自己滤一次。
+  const events =
+    snapshot.events.kind === 'ready' ? visibleOccurrences(snapshot.events.data) : []
   const tasks = snapshot.tasks.kind === 'ready' ? snapshot.tasks.data : []
   const markers = snapshot.markers.kind === 'ready' ? snapshot.markers.data : []
+  /**
+   * 当前学期（同步时由服务端写下）。
+   *
+   * `ready` + `null` = **还没成功同步过**，与「加载中/取失败」是两回事：
+   * 前者显示「未设置学期起始日」，后者显示的是加载态或错误（不在这里编一句话）。
+   */
+  const semester = snapshot.semester.kind === 'ready' ? snapshot.semester.data : null
 
   const allDay = useMemo(() => allDayOnDay(events, clock, today), [events, clock, today])
   const timed = useMemo(() => timedOnDay(events, clock, today), [events, clock, today])
@@ -70,13 +104,14 @@ export function TodayPage({ onNavigate }: TodayPageProps) {
   const todayTasks = useMemo(
     () =>
       tasks
-        .filter((t) => isOpen(t))
         .filter((t) => {
           const segment = segmentOf(t, clock, today)
-          return segment === 'overdue' || segment === 'today'
+          if (segment !== 'overdue' && segment !== 'today') return false
+          // C1：刚结束的（完成或取消）要**继续留在列表里**，否则一点就消失
+          return isOpen(t) || finishedNow[t.id] !== undefined
         })
         .sort(compareTasks),
-    [tasks, clock, today],
+    [tasks, clock, today, finishedNow],
   )
   const somedayTasks = useMemo(
     () => tasks.filter((t) => isOpen(t) && t.deadline === null).sort(compareTasks),
@@ -84,33 +119,22 @@ export function TodayPage({ onNavigate }: TodayPageProps) {
   )
 
   const marker = markers.find((m) => m.date === today) ?? null
-  const weekIndex = weekOfSemester(today)
-
-  const selectedChildren = useMemo(
-    () => (selected === null ? [] : preparationsOf(events, selected.sourceEventId)),
-    [events, selected],
-  )
+  const position = semester === null ? null : semesterPosition(today, semester)
 
   const parentTitleOf = (parentEventId: string): string | null =>
     events.find((e) => e.sourceEventId === parentEventId)?.title ?? null
 
-  /**
-   * 右侧栏要显示的东西。**详情面板必须与列表并列，不能挂在列表下面。**
+  /*
+   * 详情**就在列表里就地展开**（用户逐轮定稿，规格见 `docs/视图与交互设计.md` §8.3）：
+   * 不再有右侧那一列，也不再是「选中一个对象、复制一份快照」——
+   * `selected` / `selectedTask` 现在只是「哪一行是展开的」的标记，
+   * 展开区里的内容由 `DayItemList` 从那一行自己的数据渲染。
    *
-   * 用户的原话：「今天视图你把它改成左右布局，不然要往下翻太多，
-   * 详情面板出现在页面最底部根本不方便。」
-   *
-   * 实测确认过这个痛点：点一条靠上的事项，详情面板的 `top` 是 980px，
-   * 而视口只有 900px —— 点了还得自己往下滚才看得见。
-   *
-   * 只有「有东西被选中」才有右栏。没选中时右栏整列消失（`data-has-detail`），
-   * 左栏自动变宽 —— 不留一列空白在那儿。
+   * 这样顺带修掉一个实测挖出来的 bug：原来详情面板存的是**点击那一刻的快照**，
+   * 改完日程它不刷新，面板上还显示旧标题/旧时间。
    */
-  const hasDetail = selected !== null || selectedTask !== null
 
-  return (
-    <div className={styles.page} data-has-detail={hasDetail ? 'true' : 'false'}>
-      {/* ── 左栏：今天有什么 ─────────────────────────────────────────────── */}
+  return (    <div className={styles.page}>
       <div className={styles.mainCol}>
         {/*
           「待确认」放在**最前面**（用户要求），但**不占一整屏**：
@@ -141,7 +165,13 @@ export function TodayPage({ onNavigate }: TodayPageProps) {
               )}
             </h1>
             <p className={styles.subline}>
-              {weekIndex === null ? '未设置学期起始日' : `第 ${String(weekIndex)} 教学周`}
+              {position === null
+                ? '未设置学期起始日'
+                : position.kind === 'before'
+                  ? '学期未开始'
+                  : position.kind === 'after'
+                    ? '学期已结束'
+                    : `第 ${String(position.week)} 教学周`}
               {marker !== null && <> · {marker.label}</>}
             </p>
           </div>
@@ -187,39 +217,118 @@ export function TodayPage({ onNavigate }: TodayPageProps) {
                 </div>
               )}
 
-              {/* 一天的事务分布 —— 一条紧凑横轴 */}
-              <CompactDayLine
-                occurrences={timed}
+              {/*
+                刻度带 + 事项列表**包在一个共用容器里**（`.day-view`，定义在 global.css）。
+                间距必须由这一层给：交给页面容器的 gap，日历页就会和这里不一样
+                （实测 40px vs 16px，用户一眼看出「日历页挤成一坨」）。
+              */}
+              <div className="day-view">
+                {/* 一天的事务分布 —— 一条紧凑横轴 */}
+                <CompactDayLine
+                  occurrences={timed}
+                  tasks={todayTasks}
+                  clock={clock}
+                  isoDate={today}
+                  now={now}
+                  onSelectEvent={(occ) => {
+                    setSelectedTask(null)
+                    setSelected((prev) => (prev?.id === occ.id ? null : occ))
+                  }}
+                  parentTitleOf={parentTitleOf}
+                />
+
+              {/*
+                横轴下方依次列出今天的事项；点一行**就在那一行下面**展开。
+
+                ⚠️ **全天日程传空数组**（2026-09-17 修「建一条日程出现两条」）。
+
+                上面第 194–200 行那一行全天标签**已经把全天日程画完了**
+                （用户明确要求「全天排在最前」）。这里原来传的是 `allDay={allDay}`，
+                于是**同一条全天日程被画了两遍** —— 一遍在标签行、一遍在列表里。
+
+                复现方式（已在真浏览器里跑通）：新建一条**勾了「全天」**的日程，
+                今天页立刻出现两个一模一样的。
+
+                日历页一开始就是对的（`CalendarPage.tsx` 里传的是 `allDay={[]}`）——
+                也就是说「**全天只在标签行、不进列表**」是这个项目已经定下的约定，
+                今天页只是没跟上。所以这里不是新规矩，是**向已有的那一边对齐**。
+              */}
+              <DayItemList
+                allDay={[]}
+                timed={timed}
                 tasks={todayTasks}
                 clock={clock}
-                isoDate={today}
-                now={now}
-                onSelectEvent={setSelected}
+                today={today}
+                expandedId={selected?.id ?? null}
+                expandedTaskId={selectedTask?.id ?? null}
                 parentTitleOf={parentTitleOf}
+                onToggleEvent={(occ) => {
+                  // 手风琴：展开另一个时，当前这条自动收回
+                  setSelectedTask(null)
+                  setSelected((prev) => (prev?.id === occ.id ? null : occ))
+                }}
+                onToggleTask={(task) => {
+                  setSelected(null)
+                  setSelectedTask((prev) => (prev?.id === task.id ? null : task))
+                }}
+                onToggleDone={(taskId) => {
+                  /*
+                   * C1：勾上只是「本地记一笔 + 立即落服务端」，**不移除**这一行。
+                   * 再点一次可以取消完成（与移动端一致）。
+                   * 失败要把记录恢复原状，否则界面会撒谎说已经完成了。
+                   */
+                  const wasDone = finishedNow[taskId] === 'done'
+                  setFinishedNow((prev) => {
+                    const next = { ...prev }
+                    if (wasDone) delete next[taskId]
+                    else next[taskId] = 'done'
+                    return next
+                  })
+                  void client.setTaskStatus(taskId, wasDone ? 'todo' : 'done').then((ok) => {
+                    if (!ok) {
+                      setFinishedNow((prev) => {
+                        const next = { ...prev }
+                        if (wasDone) next[taskId] = 'done'
+                        else delete next[taskId]
+                        return next
+                      })
+                    }
+                  })
+                }}
+                /*
+                 * 「取消」= **该做但没做成**（状态 `missed`），与「删除」不同：
+                 * 删除是完全取消、不计入统计，取消计入统计。见 §8.3.1。
+                 * C1 同样适用：**留在原地划掉**，切回页面才消失 —— 你说
+                 * 「点取消后应该是划去，和完成待办是一样的逻辑」。
+                 */
+                onCancelTask={(task) => {
+                  setFinishedNow((prev) => ({ ...prev, [task.id]: 'missed' }))
+                  void client.setTaskStatus(task.id, 'missed').then((ok) => {
+                    if (!ok) {
+                      setFinishedNow((prev) => {
+                        const next = { ...prev }
+                        delete next[task.id]
+                        return next
+                      })
+                    }
+                  })
+                }}
+                finishedNow={finishedNow}
+                onEditEvent={(occ) => setEditing(occ)}
+                onEditTask={(task) => setEditingTask(task)}
+                onDeleteEvent={(occ) => {
+                  void client.deleteEvent(occ.sourceEventId).then((ok) => {
+                    if (ok) setSelected(null)
+                  })
+                }}
+                onDeleteTask={(task) => {
+                  void client.deleteTask(task.id).then((ok) => {
+                    if (ok) setSelectedTask(null)
+                  })
+                }}
+                busyIds={snapshot.pendingIds}
               />
-
-              {/* 横轴下方依次列出今天的事项 */}
-              <DayItemList
-                allDay={allDay}
-                timed={timed}
-              tasks={todayTasks}
-              clock={clock}
-              today={today}
-              selectedId={selected?.id ?? null}
-              selectedTaskId={selectedTask?.id ?? null}
-              parentTitleOf={parentTitleOf}
-              onSelectEvent={(occ) => {
-                // 打开日程详情时清掉待办详情 —— 两块详情不该同时挂在页面上
-                setSelectedTask(null)
-                setSelected(occ)
-              }}
-              onSelectTask={(task) => {
-                setSelected(null)
-                setSelectedTask(task)
-              }}
-              onToggleTask={(taskId) => void client.setTaskStatus(taskId, 'done')}
-              busyIds={snapshot.pendingIds}
-            />
+              </div>
           </>
         )}
       </DataState>
@@ -304,66 +413,38 @@ export function TodayPage({ onNavigate }: TodayPageProps) {
       </section>
       </div>
 
-      {/* ── 右栏：选中那条的详情（与列表并列，不挂在列表下面）────────────────
-          用户的原话：「详情面板出现在页面最底部根本不方便」。
-          这里它是**独立一列**，`position: sticky` 钉在视口内、自己滚，
-          所以点任意一条都立刻看得见，不用往下翻。
-          没选中时整列消失（见根节点的 `data-has-detail`）。 */}
-      {hasDetail && (
-        <aside className={styles.detailCol} aria-label="详情栏">
-          {selected !== null && (
-            <EventDetail
-              occurrence={selected}
-              clock={clock}
-              parentTitle={
-                selected.parentEventId === null ? null : parentTitleOf(selected.parentEventId)
-              }
-              children={selectedChildren}
-              busy={snapshot.pendingIds.includes(selected.id)}
-              onAddPreparation={() => setPreparingFor(selected)}
-              onEdit={() => setEditing(selected)}
-              onDelete={() => {
-                void client.deleteEvent(selected.sourceEventId).then((ok) => {
-                  if (ok) setSelected(null)
-                })
-              }}
-              onClose={() => setSelected(null)}
-              onSelectChild={setSelected}
-            />
-          )}
-
-          {selectedTask !== null && (
-            <TaskDetail
-              task={selectedTask}
-              clock={clock}
-              today={today}
-              busy={snapshot.pendingIds.includes(selectedTask.id)}
-              onEdit={() => setEditingTask(selectedTask)}
-              onDelete={() => {
-                void client.deleteTask(selectedTask.id).then((ok) => {
-                  if (ok) setSelectedTask(null)
-                })
-              }}
-              onToggleDone={() => {
-                const next = selectedTask.status === 'done' ? 'todo' : 'done'
-                void client.setTaskStatus(selectedTask.id, next)
-              }}
-              onClose={() => setSelectedTask(null)}
-            />
-          )}
-        </aside>
-      )}
-
       {/* ── 弹层表单（不属于任何一栏，是覆盖在页面上的对话框）──────────────── */}
       {creating && (
         <EventForm
           clock={clock}
           mode="create"
           defaultDate={today}
-          onClose={() => setCreating(false)}
+          /*
+           * 「＋ 添加准备」带过来的预设：类型＝准备、父已确定。
+           * 父是重复日程时**必须**给锚点（契约要求）—— 锚点就是父那一次发生的原始时刻。
+           */
+          createDefaults={
+            createPrepFor === null
+              ? undefined
+              : {
+                  type: 'preparation',
+                  parentEventId: createPrepFor.sourceEventId,
+                  forOccurrenceAt:
+                    createPrepFor.rrule === null ? null : createPrepFor.recurrenceAt,
+                }
+          }
+          parentTitle={createPrepFor?.title ?? null}
+          parentCandidates={preparationParentCandidates(events, createPrepFor?.sourceEventId)}
+          onClose={() => {
+            setCreating(false)
+            setCreatePrepFor(null)
+          }}
           onSubmit={async (values: EventFormValues) => {
             const ok = await client.createEvent(toCreateRequest(values))
-            if (ok) setCreating(false)
+            if (ok) {
+              setCreating(false)
+              setCreatePrepFor(null)
+            }
             return ok
           }}
         />
@@ -393,30 +474,89 @@ export function TodayPage({ onNavigate }: TodayPageProps) {
           mode="edit"
           defaultDate={today}
           editing={editing}
-          onClose={() => setEditing(null)}
-          onSubmit={async (values: EventFormValues) => {
-            const ok = await client.updateEvent(editing.sourceEventId, {
-              title: values.title,
-              isAllDay: values.isAllDay,
-              isImportant: values.isImportant,
-              startAt: values.startAt,
-              durationMin: values.durationMin,
-              rrule: values.rrule,
-            })
+          loadSource={(id) => client.loadSourceEvent(id)}
+          parentTitle={parentTitleOf(editing.parentEventId ?? '')}
+          preparations={preparationsForOccurrence(
+            events,
+            editing.sourceEventId,
+            editing.recurrenceAt,
+          )}
+          parentCandidates={preparationParentCandidates(events, editing.sourceEventId)}
+          onOpenPreparation={(preparation) => setEditing(preparation)}
+          onAddPreparation={(parent) => {
+            // 「＋ 添加准备」→ 关掉这个框，换成「新建准备时段」（类型预设成准备、父已带入）
+            setEditing(null)
+            setCreatePrepFor(parent)
+            setCreating(true)
+          }}
+          /*
+           * 「删除」按钮的数量随情况变（用户定案）：
+           *   不重复 → 一个「删除」；重复 →「删除这一次」+「删除全部 N 次」。
+           * 重复时「删除这一次」= **这一次不上了**（落一条 cancelled 例外行，
+           * 规则一行不动，源记录也不标 userModified）。
+           */
+          onDeleteOne={async () => {
+            const ok =
+              editing.rrule === null
+                ? await client.deleteEvent(editing.sourceEventId)
+                : await client.patchOccurrence(editing.sourceEventId, {
+                    cancelled: true,
+                    recurrenceAt: editing.recurrenceAt,
+                  })
             if (ok) setEditing(null)
             return ok
           }}
-        />
-      )}
-
-      {preparingFor !== null && (
-        <PreparationForm
-          clock={clock}
-          parent={preparingFor}
-          onClose={() => setPreparingFor(null)}
-          onSubmit={async (values) => {
-            const ok = await client.createPreparation(preparingFor, values)
-            if (ok) setPreparingFor(null)
+          onDeleteSeries={
+            editing.rrule === null
+              ? undefined
+              : async () => {
+                  const ok = await client.deleteEvent(editing.sourceEventId)
+                  if (ok) setEditing(null)
+                  return ok
+                }
+          }
+          onRevertOccurrence={
+            editing.exceptionId === null
+              ? undefined
+              : async () => {
+                  const ok = await client.deleteOccurrence(
+                    editing.sourceEventId,
+                    editing.recurrenceAt,
+                  )
+                  if (ok) setEditing(null)
+                  return ok
+                }
+          }
+          onClose={() => setEditing(null)}
+          onSubmit={async (values: EventFormValues) => {
+            /*
+             * 「只改这一次」与「改整条系列」打的是**两个端点**，由表单给出的
+             * `scope` 决定（表单不认识数据层，路由放在页面这一层）。
+             */
+            const ok =
+              values.scope === 'occurrence'
+                ? await client.patchOccurrence(editing.sourceEventId, {
+                    recurrenceAt: values.recurrenceAt ?? editing.recurrenceAt,
+                    title: values.title,
+                    description: values.description,
+                    location: values.location,
+                    isAllDay: values.isAllDay,
+                    isImportant: values.isImportant,
+                    startAt: values.startAt,
+                    durationMin: values.durationMin,
+                  })
+                : await client.updateEvent(editing.sourceEventId, {
+                    type: values.type,
+                    title: values.title,
+                    description: values.description,
+                    location: values.location,
+                    isAllDay: values.isAllDay,
+                    isImportant: values.isImportant,
+                    startAt: values.startAt,
+                    durationMin: values.durationMin,
+                    rrule: values.rrule,
+                  })
+            if (ok) setEditing(null)
             return ok
           }}
         />
@@ -453,11 +593,16 @@ function toCreateRequest(values: EventFormValues) {
   return {
     title: values.title,
     type: values.type,
+    description: values.description,
     isAllDay: values.isAllDay,
     isImportant: values.isImportant,
     startAt: values.startAt,
     durationMin: values.durationMin,
     rrule: values.rrule,
+    location: values.location,
+    // 准备时段才有父 —— 契约：不是准备就必无父（`ck_events_parent_required`）
+    parentEventId: values.parentEventId,
+    forOccurrenceAt: values.forOccurrenceAt,
   }
 }
 
@@ -473,16 +618,4 @@ function useNow(): Date {
     }
   }, [])
   return now
-}
-
-/**
- * 「第几教学周」。
- *
- * ⚠️ **暂时算不出来，如实返回 `null` 而不是编一个数**：
- * 教学周需要「学期起始日」，而那个数据的来源是复旦课表页内嵌的
- * `var semesters`（P1-A 的 `parse/semesters.ts`）。在拿到学期起始日之前，
- * 显示「第 6 教学周」就是**造数据**。所以界面显示「未设置学期起始日」。
- */
-function weekOfSemester(_isoDate: string): number | null {
-  return null
 }

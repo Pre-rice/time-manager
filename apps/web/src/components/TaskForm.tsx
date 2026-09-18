@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import type { TaskRow } from '@tm/shared/contracts'
 import type { Clock } from '../domain/time.js'
-import { Dialog, Field, FormError, useSubmitState } from './Dialog.js'
+import { Dialog, emptyToNull, Field, FormError, useSubmitState } from './Dialog.js'
 import styles from './Dialog.module.css'
 
 /**
@@ -29,6 +29,8 @@ export interface TaskFormValues {
   description: string | null
   /** UTC ISO；`null` = 没有 DDL */
   deadline: string | null
+  /** 地点。**可选填**，空输入存 `null`（不是空字符串） */
+  location: string | null
 }
 
 export function TaskForm({ clock, mode, editing, onSubmit, onClose }: TaskFormProps) {
@@ -45,6 +47,7 @@ export function TaskForm({ clock, mode, editing, onSubmit, onClose }: TaskFormPr
       ? clock.formatTime(new Date(editing.deadline))
       : '18:00',
   )
+  const [location, setLocation] = useState(editing?.location ?? '')
   const [error, setError] = useState<string | null>(null)
   const submit = useSubmitState()
 
@@ -75,6 +78,7 @@ export function TaskForm({ clock, mode, editing, onSubmit, onClose }: TaskFormPr
         title: title.trim(),
         description: description.trim().length === 0 ? null : description,
         deadline,
+        location: emptyToNull(location),
       }),
     )
   }
@@ -144,6 +148,17 @@ export function TaskForm({ clock, mode, editing, onSubmit, onClose }: TaskFormPr
           </Field>
         </div>
       )}
+
+      {/* 地点：**可选填**，不折进「更多」—— 与日程表单同一条摆放约定：
+          排在时间（DDL）之后、备注之前 */}
+      <Field label="地点（可空）">
+        <input
+          className="field"
+          value={location}
+          onChange={(e) => setLocation(e.target.value)}
+          placeholder="如：理科图书馆 B1"
+        />
+      </Field>
 
       <Field label="备注（可空）">
         <textarea

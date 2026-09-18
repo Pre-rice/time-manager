@@ -41,6 +41,35 @@ config.resolver.nodeModulesPaths = [
   path.resolve(workspaceRoot, 'node_modules'),
 ]
 
+/**
+ * ② pnpm 的虚拟存储**可能不在工作区里** —— 在就必须加进 watchFolders。
+ *
+ * `pnpm-workspace.yaml` 把 `virtualStoreDir` 指到了盘根（`D:\.pnpm-vstore\p1`），
+ * 那是为了解决 Windows 的 260 字符路径限制（见 `docs/PROGRESS.md`「Android 终于编出 APK」）。
+ * 代价是依赖的真实文件跑到了工作区**外**，而 **Metro 只肯读 watchFolders 范围内的文件**，
+ * 于是 `index.ts` 的 `import 'expo'` 直接报：
+ *
+ *   Unable to resolve "expo" from "apps\mobile\index.ts"
+ *
+ * 位置**不写死** —— 写死会和 `pnpm-workspace.yaml` 漂移。
+ * 从任一软链反推即可：pnpm 的布局固定为
+ * `<虚拟存储>/<包名>@<版本>/node_modules/<包名>`，所以真实路径**往上三级**就是虚拟存储根。
+ * 默认布局下（虚拟存储就在 `node_modules/.pnpm`）反推出来落在工作区内，push 是幂等的。
+ */
+const virtualStoreDir = (() => {
+  try {
+    const real = fs.realpathSync(path.resolve(projectRoot, 'node_modules', 'expo'))
+    return path.resolve(real, '..', '..', '..')
+  } catch {
+    /* 解析不了（例如还没 install）就不加 —— 让默认解析去报错，不在这里兜底 */
+    return null
+  }
+})()
+
+if (virtualStoreDir && !config.watchFolders.includes(virtualStoreDir)) {
+  config.watchFolders.push(virtualStoreDir)
+}
+
 /** 依次尝试的候选扩展名。顺序与 TypeScript 的解析顺序一致 */
 const FALLBACK_EXTENSIONS = ['.ts', '.tsx', '.mts', '.cts', '.jsx']
 

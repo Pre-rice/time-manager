@@ -1,0 +1,238 @@
+/*
+ * 登录 / 注册 —— 形态取自 `time-manager-prototypes/auth.html` 的方案 A
+ * （居中单列 + 底部一行文字链接切换），并按用户 2026-09-14 的意见改了三处。
+ *
+ * ## 与原型的三处出入（都是用户明确要求的，不是漏抄）
+ *
+ *   1. **不套卡片**：原型是一张 `--c-card` 底 + `--c-hairline` 边框的卡，
+ *      用户看过落地效果后说「外面不要加一个大框，好丑，就融入背景就好了」——
+ *      所以这里**没有** `card` 类，字段直接落在纸面 `--c-paper` 上。
+ *   2. **注册按钮的文案**：原型是「注册并进入」，用户改成「**注册并登录**」。
+ *   3. **焦点**：本文件**不覆盖**。轮廓的形状（1px、压在边框上）已于 2026-09-17
+ *      **提到全局** —— 见 `apps/web/src/styles/global.css` 的 `:focus-visible`。
+ *
+ * ## 值从哪来（这一份样式里没有一个是新造的颜色）
+ *
+ *   1. 颜色 / 字号 / 圆角 / 时长 → 一律 `var(--…)`，令牌只定义在
+ *      `styles/global.css` 的 `:root` 与 `[data-theme='dark']` 两处。
+ *      所以浅色与暗色**同时是正确**的，这里不写任何一条暗色覆盖 ——
+ *      暗色下要改的是令牌的值，不是组件。
+ *   2. 输入框 → 复用全局的 `.field`（背景 / 边框 / 圆角 / 内边距 / placeholder /
+ *      **focus 时的蓝边框**全是它给的）。在 JSX 上写 `field`，这里只补三处它没有的：
+ *      ① 参数化字号，② `aria-invalid` 时的红边框（原型里的
+ *      `[data-invalid='true']`，本仓库既有形态是 `aria-invalid` + `.fieldError`），
+ *      ③ 焦点轮廓的 offset（见下）。
+ *
+ * ⚠️ 间距**用设计体系的 16 / 24**，不是照抄原型里那个 13px 的 `gap`：
+ * `docs/视图与交互设计.md` §3.4 只允许 4/8/12/16/24/32。原型里那个 13 是
+ * 写原型时随手打的，落地时按体系取最接近的 16 —— 视觉上只差 3px。
+ */
+
+.wrap {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  /*
+   * 撑满外壳的内容区，卡片才是「页面正中」而不是「顶部靠左」。
+   * `min-height` 而不是 `height`：内容（错误提示多一行）变高时**不许被裁**。
+   * 减掉的是外壳内容区的上下内边距（`AppShell.module.css` 的 `.content` 24px）。
+   */
+  min-height: calc(100% - 48px);
+}
+
+/*
+ * 表单这一列本身。
+ *
+ * ⚠️ **它不是一张卡**：没有背景、没有边框、没有内边距 —— 字段直接落在纸面
+ * `--c-paper` 上（用户要求：「登录界面外面不要加一个大框，就融入背景」）。
+ * 所以这里只有宽度与纵向节奏，一个视觉属性都不加。
+ * 名字也不叫 `card` —— 叫 `card` 会让人以为它该长成一张卡。
+ */
+.panel {
+  width: 100%;
+  /* 原型宽度。窄屏靠 `width: 100%` + 上面 `.wrap` 的 24px 内边距塌成单列。
+     值提成令牌了 —— 凭据表单那个输入框宽度是同一个决定，两处共用一份（见令牌注释） */
+  max-width: var(--w-form-column);
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+/* 应用名。字号取「一屏标题」那一档（22），字重 600 —— 与原型逐字一致 */
+.brand {
+  font-size: var(--font-size-display);
+  font-weight: 600;
+  text-align: left;
+}
+
+.label {
+  font-size: var(--font-size-label);
+  color: var(--c-text-secondary);
+}
+
+/*
+ * ── 输入框字号：**不需要在这里写**（2026-09-17 核实后删掉）──
+ *
+ * 这里原来有一行 `.input { font-size: var(--font-size-body) }`，
+ * 配的注释是「`<input>` 不继承 body 的字号（浏览器 UA 样式给 13.33px），
+ * 全局只设了 `font-family`」。
+ *
+ * **那个注释是错的。** `global.css` 第 212–217 行写着：
+ *
+ *     input, textarea, select { font: inherit; color: inherit; }
+ *
+ * `font` 是简写属性，**包含字号** —— 所以输入框本来就继承 body 的 14px，
+ * 这一行是冗余的。留着它的坏处不是多一行，而是**它会让人以为全局没管字号**，
+ * 于是下一个表单会再抄一遍（凭据表单当时就没抄，看起来像"漏了"）。
+ *
+ * 这一类「同一件东西各自抄一份」的重复，用户 2026-09-17 定过原则：
+ * 「**都是输入框，那就应该统一样式 —— 避免修改一处后不一致了**」。
+ */
+
+/*
+ * 无效态的红边也提到全局了：见 `global.css` 的 `.field[aria-invalid='true']`。
+ * 提到全局的直接原因：凭据表单也标了 `aria-invalid`，但**没抄这条规则** ——
+ * 它那个框在任何一版里都不会变红。抄漏就是这么发生的。
+ */
+
+/*
+ * ── 密码框 + 自绘的「显示 / 隐藏」按钮（用户 2026-09-14 要求）──
+ *
+ * **为什么必须自绘**：Chrome 根本不给 `input[type=password]` 加显示按钮
+ * （那是 Edge 的 `::-ms-reveal`）。所以同一页在 Edge 里有一个眼睛图标、
+ * 在 Chrome 里没有 —— 用户记的「之前有」是浏览器自带的那个，换了浏览器就没了。
+ */
+.passwordWrap {
+  position: relative;
+  display: block;
+}
+
+/*
+ * 有按钮时才给右侧让位（用户 2026-09-14：「要输入密码才显示那个按钮，不要一直摆在那」）。
+ * 空框上不留那段内边距 —— 否则 placeholder 会莫名其妙地提前结束。
+ */
+.passwordWrap[data-has-button='true'] .input {
+  padding-right: 48px;
+}
+
+/*
+ * 按钮压在输入框右侧，**不占布局**（绝对定位）——
+ * 这样它不会把输入框撑得比用户名那一格宽，两格仍然左右对齐。
+ *
+ * 是**图标按钮**（16px 的内联 SVG），所以内边距小、只要一个接近方形的点击区。
+ */
+.reveal {
+  position: absolute;
+  top: 50%;
+  right: 6px;
+  transform: translateY(-50%);
+  /* 28×28 的点击区：图标 16，四周各留 6 —— 不必再大，它不是主操作 */
+  width: 28px;
+  height: 28px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--radius-control);
+  color: var(--c-text-tertiary);
+  transition:
+    background 120ms ease,
+    color 120ms ease;
+}
+
+.reveal:hover:not(:disabled) {
+  background: var(--c-card-sunken);
+  color: var(--c-text-secondary);
+}
+
+.reveal:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/*
+ * ⚠️ **把 Edge 自带的那个眼睛关掉**（2026-09-14）。
+ *
+ * Edge 给 `input[type=password]` 画了一个原生显示按钮（`::-ms-reveal`），
+ * 而 Chrome 不画 —— 这正是用户说的「之前有，怎么没了」：他换了个浏览器。
+ * 我们自己画了一个（`.reveal`），所以要把原生那个隐掉，
+ * 否则在 Edge 上会出现**两只眼睛**。
+ *
+ * 用 `display: none` 而不是 `visibility: hidden`：后者仍占位，
+ * 会在 Edge 上多出一段空白。
+ */
+input[type='password']::-ms-reveal,
+input[type='password']::-ms-clear {
+  display: none;
+}
+
+/*
+ * ── 焦点样式：**已提到全局，这里不再覆盖**（2026-09-17）──
+ *
+ * 原来这里有一段 `.input:focus-visible { outline-width: 1px; outline-offset: -1px }`，
+ * 用来把全局那条 `2px / offset: 2px` 的轮廓压细、收进边框里（用户当时的原话：
+ * 「蓝框和原本边框重合就很好看」＋「蓝框要一样细，不要变粗」）。
+ *
+ * 那时它被当作"**这一页**的要求"，全局那条没动 —— 结果是**凭据表单又犯了一次**
+ * 同一个双圈问题。用户 2026-09-17 定案：「**提到全局**」。
+ *
+ * 所以现在：**全项目只有 `global.css` 里那一处定义**，本文件不再覆盖任何焦点样式。
+ * 详见 `apps/web/src/styles/global.css` 的 `:focus-visible`。
+ */
+
+/*
+ * 字段不合契约时的红边框 —— **已提到全局**（2026-09-17）。
+ *
+ * 见 `apps/web/src/styles/global.css` 的 `.field[aria-invalid='true']`。
+ * 提到全局的理由是它**已经漏过一次**：凭据表单也标了 `aria-invalid`，
+ * 但没有这条规则，所以那个框在任何一版里都不会变红。
+ *
+ * 保留这段说明（而不是直接删干净）是为了让下一个想在这里加红边的人知道去哪儿找。
+ */
+
+/* 行内字段错误。与 `Dialog.module.css` 的 `.fieldError` 同一形态（11px / 红） */
+.fieldError {
+  font-size: 11px;
+  color: var(--c-danger);
+}
+
+/*
+ * 表单级错误 —— **失败用红，不用黄**。
+ *
+ * `--c-danger` / `--c-danger-wash`：输入不对是「这一步没成」，不是异常。
+ * 黄底（`--c-warning`）留给真正的异常（数据源降级、契约不符那一类），
+ * 这一页永远不该出现它。
+ *
+ * 形态与 `Dialog.module.css` 的 `.formError` 逐字一致（12px 红字 + 浅红底 +
+ * 6px 圆角 + 8/12 内边距），也与原型里的 `.err` 一致。
+ */
+.error {
+  font-size: var(--font-size-label);
+  color: var(--c-danger);
+  background: var(--c-danger-wash);
+  border-radius: var(--radius-control);
+  padding: 8px 12px;
+}
+
+/* 主按钮占满一行（原型：`style="width: 100%"`） */
+.submit {
+  width: 100%;
+}
+
+/*
+ * 底部那一行切换 —— 一行小字 + 一个文字按钮，上面一条发丝线。
+ *
+ * `align-items: baseline`：中文与文字按钮的字号不同，按基线对齐才不歪。
+ * 按钮那边**不额外设字号** —— 全局 `button { font: inherit }` 会让它继承
+ * 这一行的 12px，正是原型里的样子（原型里 `.btn-plain` 也没有字号）。
+ */
+.foot {
+  display: flex;
+  align-items: baseline;
+  justify-content: center;
+  gap: 6px;
+  font-size: var(--font-size-label);
+  color: var(--c-text-tertiary);
+  border-top: 1px solid var(--c-hairline);
+  padding-top: 12px;
+}

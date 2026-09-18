@@ -210,6 +210,7 @@ export function TasksPage() {
             const ok = await client.createTask({
               title: values.title,
               description: values.description,
+              location: values.location,
               deadline: values.deadline,
             })
             if (ok) setCreating(false)
@@ -228,6 +229,7 @@ export function TasksPage() {
             const ok = await client.updateTask(editing.id, {
               title: values.title,
               description: values.description,
+              location: values.location,
               deadline: values.deadline,
             })
             if (ok) setEditing(null)

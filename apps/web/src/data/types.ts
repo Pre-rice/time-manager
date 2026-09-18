@@ -2,9 +2,17 @@ import type {
   CreateEventRequest,
   CreateGoalRequest,
   CreateTaskRequest,
+  CredentialStatusResponse,
+  CurrentUser,
   ListEventsQuery,
   ListMarkersQuery,
   ListTasksQuery,
+  LoginRequest,
+  LoginResponse,
+  OccurrenceDeleteRequest,
+  OccurrencePatchRequest,
+  PutFudanCredentialRequest,
+  RegisterRequest,
   UpdateEventRequest,
   UpdateGoalRequest,
   UpdateTaskRequest,
@@ -15,6 +23,7 @@ import type {
   ListGoalsResponse,
   ListMarkersResponse,
   ListTasksResponse,
+  CurrentSemesterResponse,
   TaskResponse,
   TriggerSyncResponse,
   SyncStatusResponse,
@@ -36,6 +45,9 @@ import type {
  * ⚠️ 三个方法（`createEvent` / `updateEvent` / `deleteEvent`）返回**判别联合**
  * 而不是抛错：并发冲突（409）是需要用户做决定的状态，**不是异常**。
  * 按铁律，它不允许被静默吞掉，所以类型上就不能被 `.catch()` 随手忽略。
+ *
+ * 同理，`currentUser` 在**未登录**时返回 `null` 而不是抛错 —— 401 是预期状态。
+ * 但**只有 401** 有这种待遇：其余错误照旧抛，否则就成了「什么都当作没登录」的静默兜底。
  */
 
 /** 单次调用的可选项 */
@@ -90,6 +102,13 @@ export interface DataSource {
   listGoals(options?: CallOptions): Promise<ListGoalsResponse>
   listMarkers(query: ListMarkersQuery, options?: CallOptions): Promise<ListMarkersResponse>
   syncStatus(options?: CallOptions): Promise<SyncStatusResponse>
+  /**
+   * 当前学期（服务端在同步时写下）。
+   *
+   * 今天页的「第 N 教学周」靠它 —— 在此之前那个数据只有服务端有，
+   * 界面只能显示「未设置学期起始日」。**从没同步过时 `semester` 为 `null`。**
+   */
+  currentSemester(options?: CallOptions): Promise<CurrentSemesterResponse>
 
   // ── 写 ───────────────────────────────────────────────────────────────────
   createEvent(body: CreateEventRequest, options?: CallOptions): Promise<EventResponse>
@@ -103,6 +122,31 @@ export interface DataSource {
     clientUpdatedAt: string,
     options?: CallOptions,
   ): Promise<EventMutationResult>
+  /**
+   * **只改这一次** —— 服务端在一个事务里 upsert 一条**例外行**
+   * （`seriesId` = 源记录、`recurrenceId` = 那一次的原始时刻）。
+   *
+   * ⚠️ `id` 是**源记录**的 id，不是 `occurrenceId`：例外行挂在系列上，
+   * 而调用方手上只有源记录的版本基线。
+   *
+   * 三种语义都由 `OccurrencePatchRequest` 表达（读它的注释）：
+   * 改内容 / `cancelled: true`（这一次不上了）/ 改时间。
+   */
+  patchOccurrence(
+    id: string,
+    body: OccurrencePatchRequest,
+    options?: CallOptions,
+  ): Promise<EventMutationResult>
+  /**
+   * **撤销单次修改** —— 删掉那条例外行，让这一次回归系列。
+   *
+   * 例外行一旦建了，没有这个动作就**回不去**（只能删掉整条重建）。
+   */
+  deleteOccurrence(
+    id: string,
+    body: OccurrenceDeleteRequest,
+    options?: CallOptions,
+  ): Promise<EventMutationResult>
 
   createTask(body: CreateTaskRequest, options?: CallOptions): Promise<TaskResponse>
   updateTask(id: string, body: UpdateTaskRequest, options?: CallOptions): Promise<TaskResponse>
@@ -114,4 +158,71 @@ export interface DataSource {
 
   /** 手动同步。**返回「已被接受」而不是「已完成」** —— 抓取可能落在后台跑 */
   triggerSync(options?: CallOptions): Promise<TriggerSyncResponse>
+
+  // ── 凭据（复旦教务）────────────────────────────────────────────────────────
+  //
+  // ⚠️ **这一组里没有「读凭据」的方法，而且永远不会有。**
+  //
+  // 契约把三个端点定死了（2026-09-14）：`PUT` 写入 / `GET` 读**状态** / `DELETE` 删除。
+  // `GET` 回的只有「配了没有 + 什么时候更新的」（`credentialStatusSchema`），
+  // **连学号都不回显** —— 理由写在契约那段注释里：回显凭据的任何一个字段，
+  // 会让「只进不出」慢慢退化成「除了密码都出」，而那种边界迟早会被越过。
+  //
+  // 所以界面**拿不到**任何已存的凭据字段。已录入状态下两个输入框都是空的，
+  // 这不是缺陷、也不许用本地缓存或猜测顶上（`queryClient` 也不缓存凭据）。
+
+  /**
+   * 凭据**状态**。
+   *
+   * 「没配过」（`configured: false`）是**确定的正常状态**，与「查询失败」不是一回事
+   * —— 后者会抛错（真接口是非 2xx，假数据源不会），绝不允许被读成「没配过」。
+   */
+  fudanCredentialStatus(options?: CallOptions): Promise<CredentialStatusResponse>
+  /** 写入或覆盖。首次录入与改密码是**同一个动作**（服务端是 upsert） */
+  putFudanCredential(
+    body: PutFudanCredentialRequest,
+    options?: CallOptions,
+  ): Promise<CredentialStatusResponse>
+  /** 删除。删「本来就没有」的**也不报错**（DELETE 的语义是「让最终状态变成没有」） */
+  deleteFudanCredential(options?: CallOptions): Promise<void>
+
+  // ── 鉴权 ─────────────────────────────────────────────────────────────────
+  //
+  // 会话怎么携带（**已定案，别在数据层里另造一套**）：
+  //   - **Web / 桌面**：`httpOnly` + `SameSite=Lax` Cookie，由 `src/api.ts` 的
+  //     `credentials: 'include'` 带上。**客户端不存 token、也不手工塞 header**。
+  //   - **Android**：响应体里的 `token`（`__token`），客户端存 `expo-secure-store`
+  //     —— 不归本层，但下面的签名**不把这条路堵死**（返回值就是响应体本身）。
+  //
+  // ⚠️ 这四个方法与写操作**不同**：它们**没有**乐观更新、**没有**冲突队列，
+  // 也没有 `EventMutationResult` 那种判别联合。鉴权的失败是「输入不对」或
+  // 「会话没了」，前者要原样回给用户看（服务端的 400 文案已经写清是哪个字段），
+  // 后者是**正常状态**（见 `currentUser`）。
+
+  /**
+   * **注册**（`registerRequestSchema`：用户名 ≥3、密码 ≥8、**无邀请码**）。
+   *
+   * **成功即已登录** —— 服务端在这一步就签发会话并写 Cookie，
+   * 客户端**不需要再调一次 `login`**。
+   *
+   * 为什么与登录是**两个**动作而不是合并成一个（2026-09-14 用户定案）：
+   * 合并之后用户名打错一个字母**不会报错，而是默默建了一个新账号** ——
+   * 用户看到空列表会以为「我的数据没了」。两个明确的动作把这个坑消灭掉，
+   * 而不是靠一个 `created` 标记去事后提示。
+   */
+  register(body: RegisterRequest, options?: CallOptions): Promise<LoginResponse>
+  /** 登录，**不建号**（服务端的 `POST /auth/login` 语义） */
+  login(body: LoginRequest, options?: CallOptions): Promise<LoginResponse>
+  /** 登出：服务端**真删 session 行**，不只是清 Cookie */
+  logout(options?: CallOptions): Promise<void>
+  /**
+   * 当前会话。**未登录时返回 `null`，不抛错。**
+   *
+   * 为什么与其它方法不同：服务端未登录返回 **401**，而 401 在这里是
+   * **预期状态**（第一次打开就是没登录），不是异常。把它抛出来会逼着每个
+   * 调用点写 try/catch，还得在 catch 里分辨「401 是没登录」与「500 是真出错」。
+   * 所以 401 在实现里被翻译成 `null`（见 `http/httpApiClient.ts`），
+   * **其余状态码照旧抛 `ApiRequestError`** —— 500 掩盖成「没登录」就成了静默兜底。
+   */
+  currentUser(options?: CallOptions): Promise<CurrentUser | null>
 }

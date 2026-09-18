@@ -12,6 +12,7 @@
 
 .dialog {
   width: 100%;
+  /* 460 是缺省；日程弹窗在组件上按需覆盖成 560（见 Dialog 的 `width`） */
   max-width: 460px;
   display: flex;
   flex-direction: column;
@@ -34,6 +35,27 @@
 .title {
   font-size: var(--font-size-title);
   font-weight: 600;
+}
+
+/*
+ * 12px 灰色抬头（日程弹窗用）。与 `.section-title` 同一种「小标签」形态：
+ * 600 / 灰色 / 字距 0.04em。正文第一行才是 17px 的标题，
+ * 两个都做成 17px 就分不清哪个是标题了。
+ */
+.titleLabel {
+  font-size: var(--font-size-label);
+  font-weight: 600;
+  color: var(--c-text-tertiary);
+  letter-spacing: 0.04em;
+}
+
+/* 抬头右侧那一块（重复标识 + 模式开关）—— 与抬头同一行、居中对齐 */
+.headingAside {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+  align-self: center;
 }
 
 .body {

@@ -25,6 +25,19 @@ export const TYPE_COLOR_VAR: Record<string, string> = {
   preparation: 'var(--c-type-preparation)',
 }
 
+/**
+ * 四种类型各自的**浅色底**（`--c-type-*-wash`）。
+ *
+ * 用途只有一个：编辑弹窗里「类型」那一行的选中 / 悬停底色。
+ * 它**不是**日程卡底色 —— 卡片仍然只用颜色点，不用大色块（§3.2）。
+ */
+export const TYPE_WASH_VAR: Record<string, string> = {
+  event: 'var(--c-type-event-wash)',
+  class: 'var(--c-type-class-wash)',
+  exam: 'var(--c-type-exam-wash)',
+  preparation: 'var(--c-type-preparation-wash)',
+}
+
 /** 类型的显示名 —— 界面上的中文标签 */
 export const TYPE_LABEL: Record<string, string> = {
   event: '日程',
@@ -33,35 +46,15 @@ export const TYPE_LABEL: Record<string, string> = {
   preparation: '准备',
 }
 
-/** 待办状态 → 显示名 */
-export const STATUS_LABEL: Record<string, string> = {
-  todo: '待办',
-  in_progress: '进行中',
-  done: '已完成',
-  cancelled: '已取消',
-}
-
-/**
- * 时间轴几何量。
- *
- * 每小时 56 px（文档 §3.4）→ 一屏约看 11 小时。
- * 用 TS 常量而不是纯 CSS：布局计算（把时刻换算成像素偏移）需要这个值，
- * 写在两处必然漂移。
+/*
+ * 2026-09-13 清掉的死代码（全项目没人引用）：
+ *   · `STATUS_LABEL` —— 网页端没有任何地方显示待办状态的文字
+ *   · `SPACE` —— 间距刻度只作为**设计规范**写在 `docs/视图与交互设计.md` §3.4，
+ *     代码各处直接用数值，这个常量没人引
+ *   · `IMPORTANT_STAR_MIN_HEIGHT_PX` / `IMPORTANT_BAR_WIDTH_PX` —— 属于已作废的
+ *     竖向时间轴日程块（`EventBlock` 已删）
+ *   · `HOUR_HEIGHT_PX` / `MINUTE_HEIGHT_PX` / `TIMELINE_*` —— 与 `domain/layout.ts` 一起删
  */
-export const HOUR_HEIGHT_PX = 56
-export const MINUTE_HEIGHT_PX = HOUR_HEIGHT_PX / 60
-
-/**
- * 时间轴的默认可视窗口：06:00–24:00。
- *
- * 为什么不是 00:00–24:00：凌晨那几个小时绝大多数是空的，铺出来只会让人多滚一段。
- * 超出窗口的日程不会被隐藏——见 `Timeline` 的「窗口外」提示，它必须显性可见。
- */
-export const TIMELINE_START_HOUR = 6
-export const TIMELINE_END_HOUR = 24
-
-/** 间距刻度（4 的倍数，文档 §3.4） */
-export const SPACE = [4, 8, 12, 16, 24, 32] as const
 
 /**
  * 「数据可能不是最新」的阈值。
@@ -71,57 +64,77 @@ export const SPACE = [4, 8, 12, 16, 24, 32] as const
  */
 export const STALE_AFTER_MS = 6 * 60 * 60 * 1000
 
+/* ── 日视图：横向刻度带 + 事项列表 ────────────────────────────────────────
+ *
+ * 形态由用户在原型上逐轮定稿（`docs/视图与交互设计.md` §八），这里只放
+ * **CSS 表达不了的几何量**（布局计算要用），颜色/字号仍在 `global.css`。
+ *
+ * 纵向分层（相对刻度带顶部）：
+ *   22–34  待办竖线 / 现在线（中心 28 = 日程条中心）
+ *   25–31  日程横条（底边与轴的底边重合 → **压在标尺线上**）
+ *   30–31  轴（贯穿全天的发丝线）
+ *   30–34  每个整数时刻的「尺子式」突出
+ *   36–48  刻度数字
+ */
+
+/** 刻度带总高（轴就画在它的底边上） */
+export const DAY_BAND_HEIGHT_PX = 30
+
+/** 轴的位置 = 刻度带底边 */
+export const DAY_AXIS_TOP_PX = DAY_BAND_HEIGHT_PX
+
+/** 日程横条高 */
+export const DAY_BAR_HEIGHT_PX = 6
+
+/** 横条上边距：让**底边落在轴的底边**上（= 带高 − 5，轴高 1px） */
+export const DAY_BAR_TOP_PX = DAY_BAND_HEIGHT_PX - 5
+
+/** 每个整数时刻的「尺子式」突出长度 */
+export const DAY_NOTCH_HEIGHT_PX = 4
+
+/** 待办竖线 / 现在线：宽 = T 横线的厚度 */
+export const DAY_RAIL_WIDTH_PX = 3
+
+/** 待办竖线 / 现在线的高度 */
+export const DAY_RAIL_HEIGHT_PX = 12
+
+/** 竖线上边距：**垂直中心 = 日程条中心**（条 25–31 → 中心 28 → 竖线 22–34） */
+export const DAY_RAIL_TOP_PX = DAY_BAND_HEIGHT_PX - 8
+
+/** 现在线（T 形）的 SVG 盒子：宽 = 横线长度，高 = 竖线高 */
+export const DAY_NOW_WIDTH_PX = 7
+export const DAY_NOW_HEIGHT_PX = DAY_RAIL_HEIGHT_PX
+
+/** 刻度数字的步长（小时）：每 3 小时一个 → 0/3/…/24 共 9 个 */
+export const DAY_LABEL_STEP_HOURS = 3
+
+/** 刻度数字距轴的下方偏移 */
+export const DAY_LABEL_TOP_GAP_PX = 6
+
 /**
- * 视觉方向里的「重要」标记阈值。
+ * 刻度数字的**行高**。
  *
- * 这一条用户**尚未答复**（见 `docs/视图与交互设计.md` §七 第 1 项）。
- * 按提案的默认实现：块够高（≥ 32 px，约 34 分钟）时块内显示星标；
- * 太矮时放不下星标，改用左侧加粗色条。用户看到实际效果后再定。
+ * ⚠️ **必须显式给**，不能让它在 11px 字号下继承 body 的 `line-height: 1.6`（= 17.6px）。
+ * 之前没给，数字实际占 36 → 52.5，而带高只有 48 —— **数字溢出带外 4.5px**，
+ * 直接压到下面的列表上。日历页的间距小，就挤成一坨了。
  */
-export const IMPORTANT_STAR_MIN_HEIGHT_PX = 32
-/** 矮块的重要提示：左侧加粗色条宽度 */
-export const IMPORTANT_BAR_WIDTH_PX = 4
-
-/* ── 紧凑横向分布线（用户看过实际界面后要求的形态）────────────────────────
- *
- * 用户的原话：
- *   「每日视图不要采用现在这种模式。应该用上方一条线，简洁地标明一天内的事务
- *     分布、当前时间，用颜色区分事务类型。如果是日程就是一条，待办就是一竖标明
- *     截止时间。然后这条线下方再依次列出今天的事项，这样空间利用更高效。」
- *
- * 于是一条 24 小时的横轴取代了整屏垂直时间轴：
- *   - 横轴上**只有颜色**（用户补充：不写标题、不写时间、不写图标、不写「教务」）
- *   - 具体信息一律在**下方的列表**里，星标也在列表里
- *   - 整页只有一条滚动（页面级），不再有内嵌滚动条
- */
-
-/** 横轴本身（那条发丝线）距容器顶部的偏移 —— 日程条以它为基准上下展开 */
-export const COMPACT_LINE_AXIS_TOP_PX = 16
-
-/** 单条日程条的高度 */
-export const COMPACT_LINE_BAR_HEIGHT_PX = 9
-
-/** 重叠时上下错开的步长（重叠的日程就叠在这个轴带里） */
-export const COMPACT_LINE_BAR_GAP_PX = 2
+export const DAY_LABEL_LINE_PX = 16
 
 /**
- * 轴带的**建议**最大行数 —— 只用于「轴带高度」这个上限的计算。
- *
- * ⚠️ **不是硬上限**：超过这个数量的重叠会继续分行，只是渲染层按实际 `rowCount`
- * 均分高度，于是轴带**不再长高、每条变矮**。这样既不遮住谁，也不会把页面撑开。
+ * 刻度带**总高** —— 必须把数字算进去。
+ * 带高只算到轴是不够的，数字会露到带外面去。
  */
-export const COMPACT_LINE_MAX_ROWS = 3
+export const DAY_BAND_TOTAL_PX = DAY_AXIS_TOP_PX + DAY_LABEL_TOP_GAP_PX + DAY_LABEL_LINE_PX
 
-/** 轴带总高（容纳最大错开数） */
-export const COMPACT_LINE_BAND_HEIGHT_PX =
-  COMPACT_LINE_MAX_ROWS * COMPACT_LINE_BAR_HEIGHT_PX +
-  (COMPACT_LINE_MAX_ROWS - 1) * COMPACT_LINE_BAR_GAP_PX
+/** 用**深灰**的那几个（每 6 小时）；其余数字用浅灰 */
+export const DAY_STRONG_HOURS: readonly number[] = [0, 6, 12, 18, 24]
 
 /** 极短日程的横条最小宽度，否则 5 分钟的会在轴上看不见 */
-export const COMPACT_LINE_MIN_BAR_WIDTH_PCT = 0.35
+export const DAY_MIN_BAR_WIDTH_PCT = 0.35
 
-/** 横向刻度数字的步长（小时）。全部 24 个太密，会与轴抢视线 */
-export const COMPACT_LINE_TICK_STEP_HOURS = 3
+/** 事项列表的**固定**行高 —— 展开时下方那一半与它对齐，行距才匀 */
+export const DAY_ROW_HEIGHT_PX = 34
 
-/** 「现在」竖线上那个点的大小 */
-export const COMPACT_LINE_NOW_DOT_PX = 7
+/** 展开后下方那一半的高度（比上面那一行略高一点） */
+export const DAY_DETAIL_HEIGHT_PX = 40
+

@@ -1,6 +1,28 @@
 import type { EventOccurrence } from '@tm/shared/contracts'
 import type { Clock } from './time.js'
-import { addDays, daysBetween } from './time.js'
+import { daysBetween } from './time.js'
+
+/**
+ * 从一串发生里挑出**该显示的**那些 —— 也就是滤掉被取消的。
+ *
+ * ## ⚠️ 为什么需要它（2026-09-17）
+ *
+ * 契约 `eventOccurrenceSchema` 从这一版起多了 `cancelled`，**取消掉的那一次照样返回**。
+ * 为什么改：以前它被服务端直接丢掉，三端**根本不知道它存在** ——
+ * 界面上做不出「恢复这一次」，用户按了「这一次不上了」就再也回不来。
+ *
+ * 代价是**每个视图都要自己滤一次**。所以这里给一个统一的入口，
+ * 而不是让每个页面各写一遍 `filter((o) => !o.cancelled)`（那就是同一件事抄 N 份，
+ * 迟早有一处漏掉 —— 抄漏的后果是取消掉的日程又冒出来）。
+ *
+ * **凡是要"给用户看"的地方都从这里过。** 唯一不该过的是"恢复这一次"的入口 ——
+ * 它要的正是那条被取消的。
+ */
+export function visibleOccurrences(
+  occurrences: readonly EventOccurrence[],
+): EventOccurrence[] {
+  return occurrences.filter((occ) => !occ.cancelled)
+}
 
 /**
  * 日程的按日归属与分组。
@@ -15,7 +37,7 @@ export function occurrencesOnDay(
   clock: Clock,
   isoDate: string,
 ): EventOccurrence[] {
-  return occurrences
+  return visibleOccurrences(occurrences)
     .filter((occ) => clock.businessDate(new Date(occ.startAt)) === isoDate)
     .sort((a, b) => a.startAt.localeCompare(b.startAt))
 }
@@ -77,26 +99,53 @@ export function preparationsOf(
     .sort((a, b) => a.startAt.localeCompare(b.startAt))
 }
 
+/**
+ * **某一次发生**的准备时段：属于整条系列的（`forOccurrenceAt` 为 `null`）
+ * 加上专门为这一次排的。
+ *
+ * 为什么不能把整条系列的准备全都列出来：父是重复日程时，一条准备是**绝对时刻**
+ * —— 第 8 次的准备显示 9 月 14 日，挂到第 3 次上一次也没有意义
+ * （契约里 `forOccurrenceAt` 那条注释写的就是这个理由）。
+ *
+ * ⚠️ 这个筛选**依赖 `eventOccurrenceSchema.forOccurrenceAt`**（2026-09-14 才加到
+ * 「发生」对象上）。在那之前客户端拿不到锚点，只能把整条系列的准备都列出来 ——
+ * 契约补齐之后这里才真的筛得动。
+ *
+ * @param recurrenceAt 这一次的**原始**时刻（`EventOccurrence.recurrenceAt`）；
+ *                     不重复的日程传 `null`，那时只取没有锚点的那些
+ */
+export function preparationsForOccurrence(
+  occurrences: readonly EventOccurrence[],
+  parentEventId: string,
+  recurrenceAt: string | null,
+): EventOccurrence[] {
+  return preparationsOf(occurrences, parentEventId).filter(
+    (prep) => prep.forOccurrenceAt === null || prep.forOccurrenceAt === recurrenceAt,
+  )
+}
+
+/**
+ * 「为谁准备」的候选：当前窗口内**顶层**的日程发生。
+ *
+ * 准备时段自己必然挂着父，所以被 `parentEventId === null` 这一条滤掉了；
+ * 重复系列会按**每一次发生**各列一条 —— 那正是需要的：父重复时，
+ * `forOccurrenceAt` 必须指定是**哪一次**（契约要求）。
+ */
+export function preparationParentCandidates(
+  occurrences: readonly EventOccurrence[],
+  excludeSourceEventId?: string,
+): EventOccurrence[] {
+  return occurrences
+    .filter((occ) => occ.parentEventId === null && occ.parentTaskId === null)
+    .filter((occ) => occ.sourceEventId !== excludeSourceEventId)
+    .sort((a, b) => a.startAt.localeCompare(b.startAt))
+}
+
 /** 从一个日程算出它在业务时区的结束时刻 */
 export function endAtOf(occ: EventOccurrence): Date {
   return new Date(new Date(occ.startAt).getTime() + occ.durationMin * 60_000)
 }
 
-/**
- * 把一个日期范围切成按天的窗口，用于跨日展示（如「接下来」的备考提示）。
- * 返回的每一天都是业务日期串。
- */
-export function eachDay(from: string, to: string): string[] {
-  const days: string[] = []
-  let cursor = from
-  // 上限保护：调用方传反了或跨度异常时**抛错而不是静默返回空数组**，
-  // 否则界面会显示成「这几天什么都没有」，那是在掩盖参数错误。
-  let guard = 0
-  while (daysBetween(cursor, to) >= 0) {
-    days.push(cursor)
-    cursor = addDays(cursor, 1)
-    guard += 1
-    if (guard > 400) throw new Error(`日期区间跨度过大或方向反了：${from} → ${to}`)
-  }
-  return days
-}
+/* `eachDay`（把日期区间切成按天的窗口）2026-09-13 删掉了：
+ * 全项目没有任何地方调用它 —— 「接下来」的备考提示直接用了别的方式。
+ * 注释里写着它是为「跨日展示」准备的，但那个用法一直没落地。 */

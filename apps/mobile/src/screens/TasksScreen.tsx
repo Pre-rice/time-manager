@@ -5,7 +5,8 @@ import { useTheme } from '../theme/useTheme.js'
 import { AppText, Banner, Card, Divider, Tap } from '../components/primitives.js'
 import { useTasks, mutations } from '../data/hooks.js'
 import { useSession } from '../data/session.js'
-import { SEGMENT_LABELS, TaskRowItem, segmentOf, type TaskSegment } from './tasks/TaskRowItem.js'
+import { SEGMENT_LABELS, segmentOf, type TaskSegment } from '../data/task-status.js'
+import { TaskRowItem } from './tasks/TaskRowItem.js'
 
 /**
  * 待办页 —— 一条时间顺序列表，分四段

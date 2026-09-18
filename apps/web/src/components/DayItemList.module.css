@@ -1,15 +1,20 @@
 /*
- * 横轴下方的事项列表 —— 具体信息全在这里。
+ * 刻度带下方的事项列表 —— 当天具体有什么，全在这里。
+ * 规格：`docs/视图与交互设计.md` §8.2（列表）与 §8.3（就地展开）。
  *
- * 形态：`[时刻] [色点] [标题……] [标记]`
- * 时刻列用等宽数字固定宽度，否则 9:00 / 10:00 / 11:00 会让整列左右跳。
+ * 一行是**五列**，列宽固定，所以时间一定对齐：
+ *   时间 78 ｜ 标记 16 ｜ 标题 1fr ｜ 地点 auto ｜ 类型描述 auto
+ * 左边留 12px —— 用户：「时间紧贴框的左端很难看」。
+ *
+ * 行高由 `--row-h`（= tokens 的 DAY_ROW_HEIGHT_PX）**固定**，
+ * 展开后下方那一半是 `--detail-h`，两者都由 TS 常量注入，CSS 不写死 px。
  */
 
 .wrap {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  margin-top: 12px;
+  /* 上方的间距由共用的 `.day-view` 容器给（见 global.css）——
+     写在这里会让两页不一致，那正是「日历页挤成一坨」的成因。 */
 }
 
 .list {
@@ -18,147 +23,245 @@
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 1px;
 }
 
-.row {
-  width: 100%;
-  display: flex;
+/* ── 就地展开：外面一个大框 ────────────────────────────────────────────────
+ * 用 `inset box-shadow` 而不是 `border` —— 一样画出细线，但**不占布局**，
+ * 所以展开时整行不发生任何位移（用 border 会让行左移 1px、宽度少 2px）。
+ */
+.item[data-open='true'] {
+  background: var(--c-card);
+  box-shadow: inset 0 0 0 1px var(--c-hairline);
+  border-radius: var(--radius-card);
+  overflow: hidden;
+}
+.item[data-open='true'] .row {
+  border-radius: 0;
+}
+
+/*
+ * 待办行：勾选框与行本体是**两个兄弟节点**，各自占同一列网格的一格。
+ *
+ * ⚠️ 这里的 `padding` 必须与 `.row` **逐字一致**。勾选框的横坐标是靠这套列网格算的，
+ * 少了左边的 12px，勾选框就会比日程的圆点**整整左移 12px**（实测过：圆点中心 106、
+ * 勾选框中心 94）。同理 `column-gap` 也要一致。
+ */
+.rowWrap {
+  display: grid;
+  grid-template-columns: 78px 16px minmax(0, 1fr) auto auto;
+  column-gap: 8px;
   align-items: center;
-  gap: 8px;
-  padding: 5px 8px;
+  padding: 0 10px 0 12px;
   border-radius: var(--radius-control);
-  text-align: left;
-  background: none;
-  border: 0;
-  font: inherit;
-  color: inherit;
-  cursor: default;
 }
-
-/* 可点的行（日程）才给指针与悬停 */
-button.row {
+/* 悬浮整行变色：底色画在 rowWrap 上，才和日程行铺满同样的宽度 */
+.rowWrap:hover {
+  background: var(--c-card-sunken);
+}
+.check {
+  grid-column: 2;
+  grid-row: 1;
+  z-index: 1;
+  justify-self: center;
+  width: 13px;
+  height: 13px;
+  margin: 0;
+  accent-color: var(--c-accent);
   cursor: pointer;
 }
 
-button.row:hover,
-.rowSelected {
+/* ── 行本体 ───────────────────────────────────────────────────────────── */
+.row {
+  display: grid;
+  grid-template-columns: 78px 16px minmax(0, 1fr) auto auto;
+  column-gap: 8px;
+  align-items: center;
+  height: var(--row-h);
+  padding: 0 10px 0 12px;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: none;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  width: 100%;
+  cursor: pointer;
+}
+/* 待办行里，行本体铺满整行，勾选框浮在它上面（同一套列网格 → 自然对齐） */
+.rowWrap > .row {
+  grid-column: 1 / -1;
+  grid-row: 1;
+  /* 内边距已经由 rowWrap 提供，这里不能再加一遍，否则时间列会比日程行右移 12px */
+  padding: 0;
+}
+/* 底色统一由 rowWrap 画，避免两层底色叠出深浅不一 */
+.rowWrap > .row:hover {
+  background: none;
+}
+.row:hover {
   background: var(--c-card-sunken);
 }
 
-.rowSelected {
-  box-shadow: inset 2px 0 0 var(--c-accent);
-}
-
-/* 时刻列：等宽数字 + 固定宽度，整列不会跳 */
 .time {
-  flex: 0 0 46px;
   font-size: var(--font-size-label);
   color: var(--c-text-secondary);
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+/* 逾期的相对时间用红色 —— 逾期行的时间本身就是提示 */
+.rowOverdue .time {
+  color: var(--c-danger);
 }
 
-/* 类型色点 —— 列表里的类型标示（横轴上用整条颜色，列表里用点） */
+/*
+ * C1：本次进入页面期间刚「结束掉」的待办**不立即消失**，留在原地画成「划掉」的样子
+ * （与移动端 `TaskRowItem` 一致：标题 line-through + 整行变淡）。
+ * 「完成」（勾选）与「取消」（该做没做成）**用同一套划掉的画法** ——
+ * 用户原话：「点『取消』后应该是划去，和完成待办是一样的逻辑」。
+ * 真正的过滤发生在**下次切回这个页面**时。
+ */
+.rowDone .titleText {
+  text-decoration: line-through;
+}
+.rowDone .titleText,
+.rowDone .time,
+.rowDone .loc,
+.rowDone .kind {
+  color: var(--c-text-tertiary);
+}
+
+/* 日程＝圆点 */
 .dot {
-  flex: 0 0 8px;
   width: 8px;
   height: 8px;
   border-radius: 50%;
+  justify-self: center;
 }
-
-/*
- * 待办行的外框：勾选框在左，**主区自己是一个 button**。
- *
- * 为什么不把 checkbox 塞进主区那个 button 里：`<button>` 内嵌 `<input>`
- * 是无效 HTML，键盘行为也会变得难以预料（空格键归谁、Tab 顺序）。
- */
-.rowWithCheck {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  padding-left: 8px;
-}
-
-.rowWithCheck > .row {
-  flex: 1;
-  min-width: 0;
-}
-
-.check {
-  flex: 0 0 auto;
-  margin: 0;
-}
-
-/*
- * 待办在时间序列里的标记：一根**竖线**，与「横轴上待办是一竖」同语汇。
- * 日程用圆点、待办用竖线 —— 这是形状区分，但它是**语义**上的
- * （一个是"占一段时间"、一个是"到点"，与时间轴上的表达一致），
- * 不是拿来区分类型的装饰。用户那条「只用颜色区分类型」的决定仍然成立。
- */
-.taskMark {
-  flex: 0 0 2px;
-  width: 2px;
-  height: 12px;
-  border-radius: 1px;
-  background: var(--c-text-tertiary);
+/* 待办的勾选框在上面那层，这里只留一格占位，保证两类行的时间列同线 */
+.checkCell {
+  width: 13px;
+  height: 13px;
+  justify-self: center;
 }
 
 .title {
-  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.titleText {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: var(--font-size-body);
 }
-
+.star {
+  color: var(--c-type-exam);
+}
 .parent {
-  color: var(--c-text-tertiary);
+  flex: none;
   font-size: var(--font-size-label);
+  color: var(--c-text-tertiary);
+  white-space: nowrap;
+}
+/* 「逾期」二字固定跟在标题右边，**不会被标题的省略号截掉** */
+.overdueTag {
+  flex: none;
+  font-size: var(--font-size-label);
+  color: var(--c-danger);
+  white-space: nowrap;
 }
 
-.tags {
-  flex: 0 0 auto;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 11px;
+.loc {
+  font-size: var(--font-size-label);
+  color: var(--c-text-secondary);
+  white-space: nowrap;
+}
+.kind {
+  font-size: var(--font-size-label);
   color: var(--c-text-tertiary);
   white-space: nowrap;
 }
 
-.star {
-  color: var(--c-type-exam);
+/* ── 展开区 ───────────────────────────────────────────────────────────── */
+/*
+ * 展开/收起用 `grid-template-rows: 0fr → 1fr` 过渡到内容自己的高度，
+ * 不用去量、也不写死 px。**不做位移** —— 夹在密集行中间，一 translate 整列都在抖。
+ */
+.reveal {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition:
+    grid-template-rows var(--dur-detail) var(--ease),
+    opacity var(--dur-detail) var(--ease);
+}
+.item[data-open='true'] .reveal {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+/* 只负责裁剪：高度归零时，里面的东西（含那条分隔线）一并被裁掉 */
+.clip {
+  overflow: hidden;
+  min-height: 0;
 }
 
-.typeTag,
-.sourceTag {
-  color: var(--c-text-tertiary);
+/*
+ * 下方那一半：比上面那一行**略高**（--detail-h 40 vs --row-h 34）。
+ * 上半与下半之间一条线，**颜色与外面那个框一致**；
+ * 因为全局是 `border-box`，这 1px 从它自己身上出，不改变总高。
+ * 文字**略偏上**（用户定的）→ 底部留 2px，居中之后就往上偏一点点。
+ */
+.detail {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  height: var(--detail-h);
+  padding: 0 10px 2px 12px;
+  border-top: 1px solid var(--c-hairline);
+}
+/* 描述过长就省略号，**绝不换行**（用户：鼓励描述写短） */
+.desc {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  color: var(--c-text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 2px;
 }
 
-.sourceTag {
-  border: 1px solid var(--c-hairline-strong);
-  border-radius: var(--radius-pill);
-  padding: 0 5px;
+/*
+ * 按钮：**没有边框，就是几个字**；鼠标悬浮时用**整块底色**标出按钮位置。
+ * 删除仍是危险色（不可逆，不该和别的混在一起）。
+ */
+.textBtn {
+  border: 0;
+  background: none;
+  padding: 4px 10px;
+  border-radius: var(--radius-control);
+  color: var(--c-text-secondary);
+  cursor: pointer;
+  transition: background 120ms var(--ease);
 }
-
-.missing {
-  color: var(--c-warning);
+.textBtn:hover {
+  background: var(--c-card-sunken);
+  color: var(--c-text);
 }
-
-.overdue {
+.dangerBtn {
   color: var(--c-danger);
-  border: 1px solid var(--c-danger);
-  border-radius: var(--radius-pill);
-  padding: 0 6px;
-}
-
-.endTime {
-  font-variant-numeric: tabular-nums;
 }
 
 .empty {
+  margin: 0;
   font-size: var(--font-size-label);
   color: var(--c-text-tertiary);
-  margin-top: 8px;
 }

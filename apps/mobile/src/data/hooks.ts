@@ -30,6 +30,7 @@ import { USE_FIXTURES } from './config.js'
 import { asyncStorageAdapter } from './storage.js'
 import { cacheKey } from '@tm/shared/data'
 import { useResource, type ResourceHandle } from './resource.js'
+import { isTaskFinished } from './task-status.js'
 import {
   FIXTURE_CACHED_AT,
   FIXTURE_MARKERS,
@@ -150,8 +151,10 @@ export function useTasks(): ResourceHandle<TasksData> {
       )
     },
     select: (response) => ({
-      open: response.tasks.filter((t) => t.status === 'todo' || t.status === 'in_progress'),
-      done: response.tasks.filter((t) => t.status === 'done' || t.status === 'cancelled'),
+      open: response.tasks.filter((t) => !isTaskFinished(t)),
+      // `missed`（该做没做成）也算**已结束** —— 任务已经不需要做了。
+      // 它与 `cancelled` 的区别只在统计口径（一个计入分母、一个不计入），不在分组。
+      done: response.tasks.filter(isTaskFinished),
     }),
   })
 }
@@ -328,6 +331,7 @@ export const mutations = {
         title: body.title,
         description: body.description ?? null,
         deadline: body.deadline ?? null,
+        location: body.location ?? null,
         isImportant: body.isImportant ?? false,
         status: body.status ?? 'todo',
         source: 'manual',

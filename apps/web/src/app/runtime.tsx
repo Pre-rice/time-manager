@@ -2,7 +2,6 @@ import {
   createContext,
   useContext,
   useEffect,
-  useMemo,
   useRef,
   useSyncExternalStore,
   useState,
@@ -126,14 +125,5 @@ export function useStartup(): { ready: boolean } {
   return { ready }
 }
 
-/** 稳定的 id 生成（仅用于乐观创建的临时键；正式 id 一律来自服务端） */
-export function useTransientId(prefix: string): () => string {
-  const counter = useRef(0)
-  return useMemo(
-    () => () => {
-      counter.current += 1
-      return `${prefix}-${String(counter.current)}-${String(Date.now())}`
-    },
-    [prefix],
-  )
-}
+/* `useTransientId`（乐观创建用的稳定临时 id）2026-09-13 删掉了：
+ * 全项目没有任何地方调用它 —— 乐观创建用的是服务端回来的 id。 */

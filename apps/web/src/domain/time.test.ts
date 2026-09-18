@@ -5,11 +5,50 @@ import {
   addMonths,
   daysBetween,
   daysInMonth,
+  semesterPosition,
   startOfWeek,
   weekdayShort,
 } from '../domain/time.js'
 import { createMockApiClient } from '../data/mock/mockApiClient.js'
 import type { Clock } from '../domain/time.js'
+
+/**
+ * 「第几教学周」—— 今天页标题下面那行。
+ *
+ * 用的是真实学期的日期：起始日 `2026-09-06`（周日）、结束日 `2027-01-09`。
+ * 关键那条是「今天 2026-09-18 → 第 2 周」：它与教务自己给的 `currentWeek: 2`
+ * 必须一致，不一致就说明我们把周次算错了（而且看起来很正常）。
+ */
+describe('semesterPosition', () => {
+  const semester = { startDate: '2026-09-06', endDate: '2027-01-09' }
+
+  it('★ 起始日当天就是第 1 周，周日算起（与教务的 currentWeek 对齐）', () => {
+    expect(semesterPosition('2026-09-06', semester)).toEqual({ kind: 'during', week: 1 })
+    // 第 1 周的最后一天（周六）
+    expect(semesterPosition('2026-09-12', semester)).toEqual({ kind: 'during', week: 1 })
+    // 第 2 周第一天（周日）
+    expect(semesterPosition('2026-09-13', semester)).toEqual({ kind: 'during', week: 2 })
+    // ★ 教务在同一天给出的 currentWeek 就是 2
+    expect(semesterPosition('2026-09-18', semester)).toEqual({ kind: 'during', week: 2 })
+  })
+
+  it('学期最后一天还算「在学期内」，第二天才是「已结束」', () => {
+    expect(semesterPosition('2027-01-09', semester)).toEqual({ kind: 'during', week: 18 })
+    expect(semesterPosition('2027-01-10', semester)).toEqual({ kind: 'after' })
+  })
+
+  it('开学前 → before（不返回负数周次）', () => {
+    expect(semesterPosition('2026-09-05', semester)).toEqual({ kind: 'before' })
+    expect(semesterPosition('2026-01-01', semester)).toEqual({ kind: 'before' })
+  })
+
+  it('跨学期也成立：换一份学期，同一套算法照样对', () => {
+    const spring = { startDate: '2026-03-01', endDate: '2026-07-04' }
+    expect(semesterPosition('2026-03-01', spring)).toEqual({ kind: 'during', week: 1 })
+    expect(semesterPosition('2026-03-15', spring)).toEqual({ kind: 'during', week: 3 })
+    expect(semesterPosition('2026-02-28', spring)).toEqual({ kind: 'before' })
+  })
+})
 
 /**
  * 业务时区显示层的测试。

@@ -6,16 +6,27 @@ import {
   type CreateEventRequest,
   type CreateGoalRequest,
   type CreateTaskRequest,
+  type CredentialStatus,
+  type CurrentSemester,
+  type CurrentUser,
   type EventOccurrence,
   type EventRow,
   type Failure,
   type GoalRow,
   type JobRun,
+  type LoginRequest,
+  type OccurrencePatchRequest,
+  type PutFudanCredentialRequest,
+  type RegisterRequest,
   type TaskRow,
   type UpdateEventRequest,
   type UpdateGoalRequest,
   type UpdateTaskRequest,
 } from '@tm/shared/contracts'
+// ⚠️ **值导入**（不是 type）：`occurrenceId()` 是契约的一部分，见它在 `occurrenceFromRow` 里的用法
+import { occurrenceId } from '@tm/shared/contracts'
+// ⚠️ 值导入：缓存读回来时要按契约校验一遍（`parseSemester`）
+import { currentSemesterSchema } from '@tm/shared/contracts'
 import type { Clock } from '../domain/time.js'
 import { addDays } from '../domain/time.js'
 import { ApiRequestError, ContractViolationError } from './http/errors.js'
@@ -46,6 +57,29 @@ import type { DataSource } from './types.js'
  */
 
 const CACHE_PREFIX = 'tm.cache.'
+
+/**
+ * 鉴权失败的 `writeErrors` id。
+ *
+ * 用一个常量而不是散落的字面量：界面要按它取「这一次进入为什么没成」
+ * 的原因（`dismissWriteError(AUTH_ERROR_ID)` 也用它），写错一个字符
+ * 就变成「错误提示永远不消失」这种难查的问题。
+ */
+export const AUTH_ERROR_ID = 'auth'
+
+/**
+ * 凭据写入 / 删除失败的 `writeErrors` id —— 与 `AUTH_ERROR_ID` 同一个用法。
+ *
+ * 界面（设置页那一行展开出来的表单）按它取「这一次为什么没成」的原因，
+ * **不再自己编一句含糊的话**（服务端 400 的原文逐字带过来）。
+ */
+export const CREDENTIAL_ERROR_ID = 'fudan-credential'
+
+/** 从任意错误里取出**给人看**的一句话（不吞掉原因，也不编一句） */
+function messageOf(cause: unknown): string {
+  if (cause instanceof Error) return cause.message
+  return String(cause)
+}
 
 interface CacheEnvelope<T> {
   data: T
@@ -119,12 +153,47 @@ export interface SyncSummary {
   running: boolean
 }
 
+/**
+ * 会话状态 —— `currentUser` 这条**查询**的载体。
+ *
+ * ## 为什么是 `LoadState<CurrentUser | null>` 而不是 `CurrentUser | null`
+ *
+ * 两种「没有用户」必须分得开，否则界面只能显示登录页，而用户根本不知道
+ * 是「服务端连不上」还是「自己没登录」：
+ *
+ *   - `ready` + `data: null` → **未登录**。这是正常状态，界面该显示登录入口
+ *   - `failed`               → **服务端出问题了**。界面必须显示明确错误 + 重试，
+ *                              绝不允许把 500 显示成「未登录」（那是静默兜底）
+ *   - `loading`              → 还不知道。首次进入时不能先闪一下登录页
+ *
+ * 会话一变就要让订阅者看到，所以它必须在 `AppSnapshot` 里 —— 这是
+ * 「别处能订阅到会话变了」的落点（`useSyncExternalStore` 订阅的就是这份快照）。
+ */
+export type SessionState = LoadState<CurrentUser | null>
+
 export interface AppSnapshot {
   events: LoadState<EventOccurrence[]>
   tasks: LoadState<TaskRow[]>
   goals: LoadState<GoalRow[]>
   markers: LoadState<CalendarMarker[]>
   sync: LoadState<SyncSummary>
+  /**
+   * 当前学期（服务端在同步时写下）。
+   *
+   * 今天页的「第 N 教学周」靠它。**`ready` + `data === null` = 还没成功同步过**
+   * —— 那时界面显示「未设置学期起始日」，绝不用估算的日期顶替。
+   */
+  semester: LoadState<CurrentSemester | null>
+  /**
+   * 复旦凭据**状态**（只有「配了没有 / 什么时候更新的」，契约里没有值）。
+   *
+   * 三态与别处同一条纪律：`loading` 是还不知道，`failed` 是**取不到**
+   * （绝不允许显示成「未录入」—— 那会把服务端故障说成用户没配过），
+   * `ready` + `configured: false` 才是真的「没配过」。
+   */
+  credential: LoadState<CredentialStatus>
+  /** 当前会话（见 `SessionState` 的说明：`ready` + `null` = 未登录） */
+  session: SessionState
   /** 正在提交的写操作对应的实体 id —— 界面据此显示「提交中」 */
   pendingIds: readonly string[]
   /** 冲突队列。非空时必须让用户看见（规则 4） */
@@ -141,6 +210,9 @@ const EMPTY_SNAPSHOT: AppSnapshot = {
   goals: { kind: 'loading' },
   markers: { kind: 'loading' },
   sync: { kind: 'loading' },
+  semester: { kind: 'loading' },
+  credential: { kind: 'loading' },
+  session: { kind: 'loading' },
   pendingIds: [],
   conflicts: [],
   writeErrors: [],
@@ -164,9 +236,44 @@ export interface QueryClient {
   /** 载入一个日程窗口（跨月按需扩窗）。结果**合并**进已有数据，不是替换 */
   loadEventsWindow(fromIsoDate: string, toIsoDate: string): Promise<RefreshOutcome>
 
+  /**
+   * **重新取当前会话** —— `currentUser` 这条查询的唯一执行者。
+   *
+   * 什么时候需要它：调用方主动想知道「现在登录着谁」（如路由守卫）。
+   * 语义与 `refreshAll` 不同，**刻意没有返回值**：未登录是正常结果，
+   * 不是「失败」，用 `ok: boolean` 表达会把「没登录」误报成一次失败。
+   */
+  refreshSession(): Promise<void>
+  /**
+   * **注册** —— 成功即已登录（服务端在这一步就签发会话并写 Cookie，
+   * 客户端**不需要再调一次 `login`**）。
+   *
+   * 为什么注册与登录是**两个**动作而不是合并成一个（2026-09-14 用户定案）：
+   * 合并之后用户名打错一个字母**不会报错，而是默默建了一个新账号** ——
+   * 用户看到空列表会以为「我的数据没了」。两个明确的动作把这个坑消灭掉，
+   * 而不是靠一个 `created` 标记去事后提示。
+   */
+  register(body: RegisterRequest): Promise<boolean>
+  /** 登录，**不建号**（服务端的 `POST /auth/login` 语义） */
+  login(body: LoginRequest): Promise<boolean>
+  /** 登出。成功后会话查询立即变成「未登录」，并丢掉属于上个账号的内存数据 */
+  logout(): Promise<boolean>
+
   createEvent(body: CreateEventRequest): Promise<boolean>
   updateEvent(id: string, body: Omit<UpdateEventRequest, 'clientUpdatedAt'>): Promise<boolean>
   deleteEvent(id: string): Promise<boolean>
+  /**
+   * **只改这一次** —— 改的是「某一次发生」，与 `updateEvent`（改整条系列）是两件事。
+   *
+   * `sourceEventId` 是**源记录**的 id：例外行挂在系列上，版本基线也取自源记录
+   * （见 `occurrencePatchRequestSchema`）。`body.recurrenceAt` 是这一次的**原始**时刻。
+   */
+  patchOccurrence(
+    sourceEventId: string,
+    body: Omit<OccurrencePatchRequest, 'clientUpdatedAt'>,
+  ): Promise<boolean>
+  /** **撤销单次修改** —— 删掉那条例外行，让这一次回归系列 */
+  deleteOccurrence(sourceEventId: string, recurrenceAt: string): Promise<boolean>
   createPreparation(
     parent: EventOccurrence,
     input: { title: string; startAt: string; durationMin: number },
@@ -181,6 +288,11 @@ export interface QueryClient {
    * @returns 源记录的版本；取不到时返回 `null`，界面应提示「无法编辑，请刷新」
    */
   loadSourceVersion(sourceEventId: string): Promise<string | null>
+  /**
+   * 取源记录的**完整一行**（编辑重复日程要算「起始日期」与「第几次」）。
+   * 取不到时返回 `null`，界面据此如实说明，**不拿这一次的日期冒充系列起点**。
+   */
+  loadSourceEvent(sourceEventId: string): Promise<EventRow | null>
 
   createTask(body: CreateTaskRequest): Promise<boolean>
   setTaskStatus(id: string, status: TaskRow['status']): Promise<boolean>
@@ -192,6 +304,26 @@ export interface QueryClient {
   deleteGoal(id: string): Promise<boolean>
 
   triggerSync(): Promise<void>
+
+  /**
+   * **录入 / 更换复旦凭据**（首次录入与改密码是同一个动作）。
+   *
+   * ## 为什么没有乐观更新
+   *
+   * `withOptimistic` 是给「本地先改、失败回滚」用的，而凭据**根本没有可以
+   * 先改的本地产物** —— 契约的读接口不回显任何凭据字段，本地也就没有那份数据。
+   * 所以这里老老实实等服务端，成功之后用**服务端返回的状态**（`configured`
+   * 与 `updatedAt`）覆盖本地那份，**不拿本地时间凑一个 `updatedAt`**。
+   *
+   * ## 失败
+   *
+   * 返回 `false`，原因按 `AUTH_ERROR_ID` 那条既有的做法放进
+   * `writeErrors`（id 为 `CREDENTIAL_ERROR_ID`），表单从那里读**服务端原文**。
+   * 状态**原封不动** —— 失败绝不允许把「已录入」改写成「未录入」。
+   */
+  saveFudanCredential(body: PutFudanCredentialRequest): Promise<boolean>
+  /** 删除凭据。成功之后那一行回到「未录入」 */
+  deleteFudanCredential(): Promise<boolean>
 
   /** 用户选择「保留服务端版本」，把冲突从队列里去掉 */
   dismissConflict(index: number): void
@@ -229,6 +361,15 @@ export function createQueryClient(options: CreateQueryClientOptions): QueryClien
    */
   const sourceVersions = new Map<string, string>()
 
+  /**
+   * 源记录的完整行（按 `sourceEventId`）。编辑重复日程要用它算「起始日期」与「第几次」。
+   *
+   * **写入路径上的失效**：`updateEvent` 成功后用服务端返回的新行覆盖它；
+   * 单次修改（例外行）成功后**删掉**它 —— 那一次写入可能动了源记录的抓取标记，
+   * 让下次打开重新取，不拿旧行冒充。
+   */
+  const sourceRows = new Map<string, EventRow>()
+
   /** 正在提交的记录 id（规则 2：刷新到的新数据不得覆盖它） */
   const pendingIds = new Set<string>()
 
@@ -240,8 +381,106 @@ export function createQueryClient(options: CreateQueryClientOptions): QueryClien
   let goalState: LoadState<GoalRow[]> = { kind: 'loading' }
   let markerState: LoadState<CalendarMarker[]> = { kind: 'loading' }
   let syncState: LoadState<SyncSummary> = { kind: 'loading' }
+  let semesterState: LoadState<CurrentSemester | null> = { kind: 'loading' }
+  let credentialState: LoadState<CredentialStatus> = { kind: 'loading' }
+  let sessionState: SessionState = { kind: 'loading' }
 
   let started = false
+
+  // ───────────────────────────────────────────────────────────────────────────
+  // 同步进度轮询
+  // ───────────────────────────────────────────────────────────────────────────
+
+  /**
+   * 为什么必须有这一段：`POST /sync/fudan` 的语义是「**已接受**」，不是「已完成」
+   * （见 `docs/契约基线.md` §2.2）—— 它立刻返回，真实抓取在服务端后台跑。
+   *
+   * 而客户端原来只在触发后查**一次** `/sync/status`，那一次正好看到
+   * `running: true`，之后再没有任何人去刷新，于是界面**永远**停在「正在同步」。
+   *
+   * 这不只是难看：抓取失败会被这句话盖住（用户看不到「失败 + 失败条目」），
+   * 而同步状态行正是文档里说的「抓取连续失败一周而无人察觉」的**唯一防线**
+   * （`components/SyncStatusLine.tsx` 顶部注释）。所以「同步中」必须是**会结束**的状态。
+   *
+   * 规则：
+   *   - **唯一的决策点是 `reconcileSyncPolling()`**：服务端说 running 就继续查，
+   *     说不是就停 —— 各处只调用它，不各自判断
+   *   - 用递归 `setTimeout` 而不是 `setInterval`：请求比间隔慢时不会堆积
+   *   - 前 30 次每 2 秒一次（抓取通常几秒到几十秒），之后降到每 10 秒 ——
+   *     **不设「放弃」上限**：服务端说还在跑，界面就该如实显示还在跑；
+   *     真正的卡死由服务端的租约回收负责（`JobsService.reapExpired`），
+   *     这里自作主张停下反而会让界面骗人
+   *   - 一轮**跑完时顺手重取日程窗口** —— 抓回来的数据要自己上屏，
+   *     不该让用户再手动刷新一次
+   *   - 登出 / 换账号时停掉（见 `dropAccountData`）
+   */
+  const SYNC_POLL_FAST_MS = 2_000
+  const SYNC_POLL_SLOW_MS = 10_000
+  const SYNC_POLL_FAST_ATTEMPTS = 30
+
+  let syncPollTimer: ReturnType<typeof setTimeout> | null = null
+  let syncPollAttempts = 0
+
+  /**
+   * 服务端**明确**说还在跑吗？
+   *
+   * 三个条件缺一不可：
+   *   - 有已登录的会话 —— 否则登出之后一个**还在飞的**状态响应会把 `running: true`
+   *     写回快照，轮询就被它重新点着了（实测踩到：登出后还会继续查）
+   *   - 同步状态读到了（`ready`）—— 读失败时界面显示的是「读取失败 + 重试」，
+   *     那时不该偷偷轮询
+   *   - 服务端说 `running`
+   */
+  function syncIsRunning(): boolean {
+    return (
+      sessionState.kind === 'ready' &&
+      sessionState.data !== null &&
+      syncState.kind === 'ready' &&
+      syncState.data.running
+    )
+  }
+
+  function stopSyncPolling(): void {
+    if (syncPollTimer !== null) {
+      clearTimeout(syncPollTimer)
+      syncPollTimer = null
+    }
+    syncPollAttempts = 0
+  }
+
+  /** 唯一的决策点：要不要继续轮询、下一次隔多久 */
+  function reconcileSyncPolling(): void {
+    if (!syncIsRunning()) {
+      stopSyncPolling()
+      return
+    }
+    if (syncPollTimer !== null) return
+
+    const delay =
+      syncPollAttempts < SYNC_POLL_FAST_ATTEMPTS ? SYNC_POLL_FAST_MS : SYNC_POLL_SLOW_MS
+    syncPollTimer = setTimeout(() => {
+      syncPollTimer = null
+      void pollSyncOnce()
+    }, delay)
+  }
+
+  async function pollSyncOnce(): Promise<void> {
+    syncPollAttempts += 1
+    const wasRunning = syncIsRunning()
+
+    // `loadSync()` 末尾会再调一次 `reconcileSyncPolling()`，
+    // 所以「继续下一次 / 停下」只在那里决定，这里不重复判断
+    await loadSync()
+    emit()
+
+    if (wasRunning && !syncIsRunning()) {
+      // 刚刚结束：把这次抓回来的**日程、待办与当前学期**都拉上来
+      // （学期也是同步写下的 —— 今天页的「第 N 教学周」靠它，不刷新就会晚一拍）
+      const { from, to } = defaultWindow(clock.businessDate(new Date()))
+      await Promise.all([loadEvents(from, to), loadTasks(), loadSemester()])
+      emit()
+    }
+  }
 
   function emit(): void {
     snapshot = {
@@ -250,6 +489,9 @@ export function createQueryClient(options: CreateQueryClientOptions): QueryClien
       goals: goalState,
       markers: markerState,
       sync: syncState,
+      semester: semesterState,
+      credential: credentialState,
+      session: sessionState,
       pendingIds: [...pendingIds],
       conflicts: [...conflicts],
       writeErrors: [...writeErrors],
@@ -405,6 +647,18 @@ export function createQueryClient(options: CreateQueryClientOptions): QueryClien
   }
 
   /**
+   * 校验缓存里的「当前学期」。
+   *
+   * 这里**直接用契约的 schema**（而不像 `parseMarker` 那样手写必要项）：
+   * 它只有 6 个字段、每个字段都要么用来算周次、要么显示给人看，
+   * 少一个就画错 —— 没有「字段集合将来会扩展」那种顾虑。
+   */
+  function parseSemester(raw: unknown): CurrentSemester | null {
+    const result = currentSemesterSchema.safeParse(raw)
+    return result.success ? result.data : null
+  }
+
+  /**
    * 校验缓存里的一条「发生」，并顺手把它源记录的版本记下来。
    *
    * 能校验的项**刻意少**：`EventOccurrence` 是展开产物，其字段集合将来可能扩展，
@@ -430,6 +684,31 @@ export function createQueryClient(options: CreateQueryClientOptions): QueryClien
   }
 
   // ── 冲突与失败 ──────────────────────────────────────────────────────────
+
+  /** 窗口键的形态：`<from>_<to>`（都是业务日期串）。别的键（如乐观更新用的占位键）不算 */
+  const WINDOW_KEY = /^\d{4}-\d{2}-\d{2}_\d{4}-\d{2}-\d{2}$/
+
+  /**
+   * 重新拉取**所有已载入的窗口**。
+   *
+   * 为什么需要它：改「重复规则」或「系列的起始日期」会**改变展开结果**
+   * （次数、相位都变），而本地那些「发生」是按旧规则展开出来的 ——
+   * 只改其中一条的字段，剩下的会留在界面上，看起来像规则没生效。
+   * 单次修改同理：取消的那一次要消失、挪走的那一次要换时刻。
+   *
+   * 这些情形下**不以本地推算顶替服务端**（本地推算 = 第二份展开实现），
+   * 老老实实重取。
+   */
+  async function reloadWindows(): Promise<void> {
+    const keys = [...eventWindows.keys()].filter((key) => WINDOW_KEY.test(key))
+    await Promise.all(
+      keys.map(async (key) => {
+        const [from, to] = key.split('_')
+        if (from === undefined || to === undefined) return
+        await loadEvents(from, to)
+      }),
+    )
+  }
 
   function pushWriteError(id: string, cause: unknown): void {
     const message =
@@ -610,7 +889,7 @@ export function createQueryClient(options: CreateQueryClientOptions): QueryClien
   }
 
   async function loadSync(signal?: AbortSignal): Promise<RefreshOutcome> {
-    return loadList(
+    const outcome = await loadList(
       () => syncState,
       (state) => {
         syncState = state
@@ -625,6 +904,99 @@ export function createQueryClient(options: CreateQueryClientOptions): QueryClien
       },
       signal,
     )
+
+    // 统一收口：任何一次读到同步状态之后，都由这里决定要不要继续轮询。
+    // 放在这儿而不是 `triggerSync()` 里，是为了让「刷新页面时正好有别的设备
+    // 触发的同步在跑」这种情况也能自动跟上进度。
+    reconcileSyncPolling()
+    return outcome
+  }
+
+  /**
+   * 当前学期查询 —— 今天页的「第 N 教学周」靠它。
+   *
+   * 数据是**同步时**由服务端写下的（教务课表页内嵌的学期），客户端只读。
+   * 拿不到（从没成功同步过）时 `data` 就是 `null`，界面显示「未设置学期起始日」——
+   * **不用估算的日期顶替**：编一个起始日会让整份周次安静地错位。
+   *
+   * 落本地缓存（与日程 / 待办 / 目标 / 日历标识一致）：离线打开今天页时
+   * 「第几周」仍然是对的。缓存里存的可能是 `null`（没同步过），
+   * `readCache` 会把 `null` 当未命中 —— 那正好等价于「还没拿到」。
+   */
+  async function loadSemester(signal?: AbortSignal): Promise<RefreshOutcome> {
+    return loadList(
+      () => semesterState,
+      (state) => {
+        semesterState = state
+      },
+      async (opts) => {
+        const response = await source.currentSemester(opts)
+        await writeCache(keyFor('semester'), response.semester)
+        return response.semester
+      },
+      signal,
+    )
+  }
+
+  /**
+   * 凭据状态查询。
+   *
+   * ## 为什么**不落本地缓存**（与日程 / 待办 / 目标 / 日历标识不同）
+   *
+   * 那几样落 IndexedDB 是因为它们是「离线也要看得见」的业务数据；凭据状态是
+   * **账号级的少量元数据**，落盘之后会有一个具体的坏结果：换个人登录的瞬间
+   * （新会话已生效、刷新还没回来）界面上会显示上一个账号的「已录入」。
+   * 它的代价只有一次请求，收益是「这一行看到的永远是服务端刚说的话」。
+   *
+   * 失败照旧**保留上一次的结果并挂上错误**（`loadList` 的既有行为），
+   * 界面据此说「刷新失败，显示的是上一次的结果」—— 不会退化成「未录入」。
+   */
+  async function loadCredential(signal?: AbortSignal): Promise<RefreshOutcome> {
+    return loadList(
+      () => credentialState,
+      (state) => {
+        credentialState = state
+      },
+      async (opts) => (await source.fudanCredentialStatus(opts)).credential,
+      signal,
+    )
+  }
+
+  /**
+   * 会话查询 —— **不并进 `loadList`**，因为它的「空」是合法的：
+   *
+   *   - `source.currentUser()` 返回 `null` = **未登录**，是正常状态
+   *     （数据源已经把 401 翻译成 `null`，见 `data/types.ts` 的说明）
+   *   - 抛错 = 服务端真的出问题了（500、网络断）。这时状态必须是 `failed`，
+   *     **绝不能落成「未登录」** —— 那会让用户看到登录页，以为自己的登录被清了，
+   *     然后可能真的去重新登录一次，而问题其实在服务端。
+   *
+   * 还有一个与其它加载不同的地方：它**不抛**也不返回结果给调用方。
+   * `start()` / `refreshAll()` 里它失败不应该把整次刷新判成失败（其它数据
+   * 可能好好地取回来了），但失败必须**在快照里看得见**（`failed` + 原因）。
+   */
+  async function loadSession(signal?: AbortSignal): Promise<void> {
+    try {
+      const user = await source.currentUser(signal === undefined ? {} : { signal })
+      sessionState = {
+        kind: 'ready',
+        data: user,
+        cachedAt: new Date().toISOString(),
+        error: null,
+      }
+    } catch (cause) {
+      if (cause instanceof DOMException && cause.name === 'AbortError') return
+      const error = toLoadError(cause)
+      sessionState =
+        cause instanceof ContractViolationError
+          ? { kind: 'contract-violation', issues: cause.issues, message: cause.message }
+          : { kind: 'failed', error }
+    }
+    emit()
+    // 会话状态也是轮询的前提（见 `syncIsRunning`）。`start()` 里会话与同步状态
+    // 是**并行**加载的，谁先回来不一定 —— 所以这一侧也要重新判断一次，
+    // 否则「同步状态先回来」那次就漏了轮询。
+    reconcileSyncPolling()
   }
 
   // ── 乐观更新的公共骨架 ──────────────────────────────────────────────────
@@ -719,10 +1091,39 @@ export function createQueryClient(options: CreateQueryClientOptions): QueryClien
       )
     }
     return {
-      id: row.id,
+      /*
+       * ⚠️ **必须用契约里的 `occurrenceId()`，不能直接拿 `row.id`**（2026-09-17 修）。
+       *
+       * 这里原来是 `id: row.id` —— 用的是**源记录的 id**。而窗口查询
+       * （`GET /events?from&to`）返回的「一次发生」用的是
+       * `occurrenceId(sourceEventId, startAtIso)` = `` `${id}@${UTC ISO}` ``。
+       *
+       * **于是同一件事有了两个 key** —— 这正是 `packages/shared` 里那个函数
+       * 的注释预言过的：
+       *
+       *   > 为什么是函数而不是「各端自己拼字符串」：这是**接口的一部分**，
+       *   > 服务端算出的 `id` 与客户端算出的必须一致，
+       *   > 否则**同一件事在两个地方有两个 key**。
+       *
+       * 后果（用户报的「建一个日程莫名其妙会出现两个一样的」）：
+       *   新建后客户端合成一条 `id = <源 id>`，服务端那条是 `id = <源 id>@<时刻>`；
+       *   `mergedOccurrences()` **按 id 去重**，两个 id 不同 → **两条都留下** →
+       *   界面上就是两个一模一样的。
+       *   **刷新之后**客户端合成的那条被服务端数据替换掉 → 又变回一条
+       *   —— 这就是用户说的「刷新后没了」。服务端其实一直只有一条。
+       *
+       * 用 `row.startAt` 而不是别的时刻：对刚建出来的记录，
+       * 「这一次的原始时刻」就是它自己（`recurrenceAt` 的定义如此）。
+       */
+      id: occurrenceId(row.id, row.startAt),
       sourceEventId: row.id,
+      // 不重复：这一次的原始时刻就是它自己（`recurrenceAt` 的定义如此）
+      recurrenceAt: row.startAt,
+      // 没有例外行 —— 它是规则直接生成的
+      exceptionId: null,
       title: row.title,
       description: row.description,
+      location: row.location,
       type: row.type,
       isAllDay: row.isAllDay,
       isImportant: row.isImportant,
@@ -735,6 +1136,109 @@ export function createQueryClient(options: CreateQueryClientOptions): QueryClien
       missingFromSource: row.missingFromSource,
       parentEventId: row.parentEventId,
       parentTaskId: row.parentTaskId,
+      // 准备时段才可能有值；不是准备时段时恒为 `null`（契约里写死了这一条）
+      forOccurrenceAt: row.forOccurrenceAt,
+      /*
+       * 从一条**源记录**合成出来的发生，不可能是取消态。
+       *
+       * 取消只有例外行能表达，而 `cancelled` 是**展开时才算得出来的状态** ——
+       * 契约的 `eventRowSchema` 里没有这个键（`EventRow` 带不动它）。
+       * 所以这里恒为 `false` 是对的，不是"偷懒给个默认值"。
+       */
+      cancelled: false,
+    }
+  }
+
+  // ── 鉴权（会话查询 + 三个变更）───────────────────────────────────────────
+
+  /**
+   * 把「属于某一个账号的内存数据」全部丢掉：日程窗口、待办、目标、日历标识、
+   * 同步状态、以及源记录的版本。
+   *
+   * **为什么这一步不能省**（两个方向都会出错）：
+   *
+   *   - **登出**：本地数据不清，未登录的界面上还摆着上一个账号的日程 ——
+   *     而且它不会被后续刷新纠正（未登录时刷新是 401，只会挂个错误上去）。
+   *   - **登录**：换个人登录，新账号看到的是上一个人的数据。
+   *
+   * 凭据状态也在这里丢掉：它是**账号级**的（真服务端按 `user_id` 存），
+   * 留着会让刚登录的人在刷新回来之前看到上一个账号的「已录入」。
+   *
+   * 刻意**不动 `writeErrors` / `conflicts` / `anomalies`**：那些是「发生过什么」
+   * 的记录，不是某个账号的业务数据；登出时抹掉它们等于把刚发生的事藏起来。
+   *
+   * ⚠️ 本地缓存（IndexedDB）**不在这里清** —— 那是 `clearCache()` 的活，
+   * 由用户在设置页明确要求。这里只保证**内存里**不残留，界面上看不到旧数据。
+   */
+  function dropAccountData(): void {
+    // 换账号时把同步进度轮询也停掉：那是**上一个账号**的运行
+    stopSyncPolling()
+    eventWindows.clear()
+    windowMeta.clear()
+    sourceVersions.clear()
+    sourceRows.clear()
+    taskState = { kind: 'loading' }
+    goalState = { kind: 'loading' }
+    markerState = { kind: 'loading' }
+    syncState = { kind: 'loading' }
+    semesterState = { kind: 'loading' }
+    credentialState = { kind: 'loading' }
+  }
+
+  /**
+   * 会话变更成功后统一做的事：丢掉旧账号的数据、写入新会话、通知订阅者。
+   *
+   * ## 只有「登录进来」才重取数据 —— 登出**不发任何请求**
+   *
+   * 这一条不是省事，是两个都会出错的方向：
+   *
+   *   - **登出后重取**：真服务端上那些请求全是 401（没会话了），于是界面在
+   *     「你已经登出了」之上再挂一屏「加载失败」；而登出本身**一点错都没有**。
+   *   - **登出后不重取、但也不丢数据**：未登录的界面上还摆着上一个账号的日程。
+   *
+   * 所以是「**先丢干净，再只在有用户时重取**」。登出之后的状态是
+   * `loading`（而不是 `failed`）：还没有属于当前会话的数据要显示，
+   * 这是正常的 —— 界面此时该显示的是登录入口。
+   */
+  function adoptSession(user: CurrentUser | null): void {
+    dropAccountData()
+    sessionState = { kind: 'ready', data: user, cachedAt: new Date().toISOString(), error: null }
+    emit()
+    if (user !== null) void client.refreshAll()
+  }
+
+  /**
+   * 三个鉴权**变更**的公共骨架。
+   *
+   * ## 为什么这里没有乐观更新、也没有 `withOptimistic`
+   *
+   * `withOptimistic` 是给「本地先改、失败回滚」的乐观更新用的，它还要维护
+   * `pendingIds` 与冲突队列 —— 那两样都是**单条记录**的概念，而会话不是一条记录。
+   * 进入失败也不是「回滚」，是「这一步没成，原因要给用户看」。
+   *
+   * ## 失败时返回值是 `false`，「为什么失败」在快照里
+   *
+   * 与其它写操作同一条路：`pushWriteError(AUTH_ERROR_ID, …)` + `emit()`，界面从
+   * `snapshot.writeErrors` 里拿到**完整原因** —— 服务端的 400 文案逐字带过来
+   * （`用户名至少 3 个字符` / `密码至少 8 个字符` / `用户名或密码不正确`），
+   * 所以「是哪个字段不对」说得清。
+   *
+   * ⚠️ 这里**没有**把原因随返回值抛出去，是刻意的取舍：抛出去调用方就得
+   * try/catch，而全文件其余变更一律返回 `boolean`。代价（如实说明）：
+   * 同一个原因会同时出现在「返回值 false」和「writeErrors」两处，
+   * 表单若要用行内报错，读 `writeErrors` 里 id 为 `AUTH_ERROR_ID` 的那一条。
+   */
+  async function changeSession(
+    label: string,
+    commit: () => Promise<CurrentUser>,
+  ): Promise<boolean> {
+    try {
+      adoptSession(await commit())
+      return true
+    } catch (cause) {
+      pushWriteError(AUTH_ERROR_ID, new Error(`${label}失败：${messageOf(cause)}`))
+      emit()
+      return false
     }
   }
 
@@ -759,12 +1263,14 @@ export function createQueryClient(options: CreateQueryClientOptions): QueryClien
       const year = Number(today.slice(0, 4))
 
       // ① 先渲染缓存（不等网络）
-      const [cachedEvents, cachedTasks, cachedGoals, cachedMarkers] = await Promise.all([
+      const [cachedEvents, cachedTasks, cachedGoals, cachedMarkers, cachedSemester] = await Promise.all([
         readCachedArray(keyFor('events', `:${from}_${to}`), parseOccurrence, '日程'),
         readCachedArray(keyFor('tasks'), parseTaskRow, '待办'),
         readCachedArray(keyFor('goals'), parseGoalRow, '目标'),
         readCachedArray(keyFor('markers', `:${String(year)}`), parseMarker, '日历标识'),
+        readCache<CurrentSemester>(keyFor('semester'), parseSemester),
       ])
+      noteDiscard(cachedSemester, '学期')
 
       if (cachedEvents.kind === 'hit') {
         eventWindows.set(`${from}_${to}`, cachedEvents.data)
@@ -779,16 +1285,27 @@ export function createQueryClient(options: CreateQueryClientOptions): QueryClien
       if (cachedMarkers.kind === 'hit') {
         markerState = { kind: 'ready', data: cachedMarkers.data, cachedAt: cachedMarkers.cachedAt, error: null }
       }
+      if (cachedSemester.kind === 'hit') {
+        semesterState = {
+          kind: 'ready',
+          data: cachedSemester.data,
+          cachedAt: cachedSemester.cachedAt,
+          error: null,
+        }
+      }
       emit()
 
       // ② 再后台拉取
       const controller = new AbortController()
       await Promise.all([
+        loadSession(controller.signal),
         loadEvents(from, to, controller.signal),
         loadTasks(controller.signal),
         loadGoals(controller.signal),
         loadMarkers(controller.signal),
         loadSync(controller.signal),
+        loadSemester(controller.signal),
+        loadCredential(controller.signal),
       ])
     },
 
@@ -802,13 +1319,48 @@ export function createQueryClient(options: CreateQueryClientOptions): QueryClien
         loadGoals(controller.signal),
         loadMarkers(controller.signal),
         loadSync(controller.signal),
+        loadSemester(controller.signal),
+        loadCredential(controller.signal),
       ])
+      // 会话**不参与成败判定**（它自己处理失败并落进快照），但必须一起重取 ——
+      // 「登录在别处被踢掉」正是在刷新时才会发现的
+      await loadSession(controller.signal)
       const failed = outcomes.find((o) => !o.ok && o.error !== null)
       return { ok: failed === undefined, error: failed?.error ?? null }
     },
 
     async loadEventsWindow(fromIsoDate, toIsoDate) {
       return loadEvents(fromIsoDate, toIsoDate)
+    },
+
+    // ── 鉴权 ──────────────────────────────────────────────────────────────
+
+    async refreshSession() {
+      // 主动重取一次。**失败也不抛**：失败会以 `failed` 落在快照里，
+      // 界面据此显示「无法确认登录状态 + 重试」，而不是被一个拒绝打断。
+      await loadSession()
+    },
+
+    async register(body) {
+      return changeSession('注册', async () => (await source.register(body)).user)
+    },
+
+    async login(body) {
+      return changeSession('登录', async () => (await source.login(body)).user)
+    },
+
+    async logout() {
+      try {
+        await source.logout()
+        // 登出**不发任何请求**（见 `adoptSession` 的说明）：会话状态是本地已知的
+        // 事实，立刻落进快照（界面马上回到未登录），而刷新在未登录时只会得到 401。
+        adoptSession(null)
+        return true
+      } catch (cause) {
+        pushWriteError(AUTH_ERROR_ID, new Error(`登出失败：${messageOf(cause)}`))
+        emit()
+        return false
+      }
     },
 
     async loadSourceVersion(sourceEventId) {
@@ -826,9 +1378,102 @@ export function createQueryClient(options: CreateQueryClientOptions): QueryClien
       }
     },
 
+    /**
+     * 取源记录的**完整一行**。
+     *
+     * **为什么还要这个**：`EventOccurrence` 里既没有 `updatedAt`，也**没有源记录的首发时刻**。
+     * 而编辑重复日程时，「起始日期」（`DTSTART`）与「这是第几次发生」都只能从源记录算 ——
+     * 算不出来时界面如实说明，**不拿这一次的日期冒充系列起点**。
+     *
+     * 取不到时返回 `null`（并记一条写失败，界面能看到原因），**不编一行出来**。
+     */
+    async loadSourceEvent(sourceEventId) {
+      const cached = sourceRows.get(sourceEventId)
+      if (cached !== undefined) return cached
+      try {
+        const response = await source.getEvent(sourceEventId)
+        rememberRow(response.event)
+        return response.event
+      } catch (cause) {
+        pushWriteError(sourceEventId, cause)
+        emit()
+        return null
+      }
+    },
+
     // ── 日程 ──────────────────────────────────────────────────────────────
 
     async createEvent(body) {
+      /**
+       * **这条新记录该落进哪一个窗口** —— 只认一个。
+       *
+       * ## 它修的是什么（⚠️ 以及**不是**什么）
+       *
+       * 原来这里写回时是 `for (const [key, list] of eventWindows)` ——
+       * **遍历所有窗口、把同一条追加进每一个**，而乐观行只加进了一个窗口
+       * （还只是 `keys()[0]`，随便挑的第一个）。这确实是个 bug：**白做 N 倍的工作**，
+       * 而且窗口一多，"哪一份是最新的"就说不清了。
+       *
+       * ## 它与「建一条日程出现两条」的关系：**存疑，未证实**
+       *
+       * 用户 2026-09-17 报「建一个日程莫名其妙会出现两个一样的」，
+       * 且确认「**刷新后没了**」（= 多的那条不在数据库里）。
+       *
+       * 我先把上面那段"遍历所有窗口"当成了根因，并做了变异验证 ——
+       * **把这段临时改回旧写法，测试全绿，一条都没红**。据此我当时判定
+       * 「它不是原因」，理由是合并会按 `occurrence.id` 去重、所以看不出来。
+       *
+       * ⚠️ **但改完这一处之后，用户实测"看上去已经没问题了"。**
+       * 也就是说：**症状消失了**，而我的推理说它不该有影响 ——
+       * 两者矛盾，**说明我那句"去重所以看不出来"漏了什么，但我没能找出漏在哪**。
+       *
+       * 所以现在的口径是：**这一处是真 bug（已修），但它与那个症状的因果未证实。**
+       * 那个 bug 是偶发的，一次不复现不等于修好。**下次谁再遇到，从这里接着查。**
+       *
+       * 待查方向（都还只是方向）：
+       *   - 那两条**刷新后还在** → 数据库里真有两条（重复提交 / 服务端）
+       *   - 那两条**刷新后消失** → 客户端的临时行（`temp-…`）与服务端那条并存
+       *     （两条 id 不同，按 id 去重挡不住）
+       *   - 或者：**乐观对象与服务端记录的某个字段口径不一致**，导致它落进
+       *     今天页的另一个桶（`isAllDay` 决定进「全天」还是时间轴）——
+       *     已读过 `domain/events.ts`，两个筛选函数严格互补，所以这需要
+       *     是"两条不同的记录"才成立，不是一条被画两次
+       *
+       * ## 为什么现在只挑一个窗口
+       *
+       * 覆盖它的窗口里**最窄**的那个（最具体，通常是当天窗口）；没有窗口覆盖它
+       * （新建到了当前视野之外）就退回第一个窗口 —— **不能什么都不加**，
+       * 否则用户刚建的东西在界面上完全看不见（这一步是测试逼出来的：
+       * 一条"准备时段在父课开始前 1 小时"的用例正好落在窗口外）。
+       * 一个窗口都没有时用 `'__optimistic__'`（保留原来的兜底键）。
+       *
+       * ISO 串里没有下划线，按 `_` 切是安全的。
+       */
+      function windowKeyFor(instant: string): string {
+        const keys = [...eventWindows.keys()]
+        const fallback = keys[0] ?? '__optimistic__'
+        const at = Date.parse(instant)
+        if (Number.isNaN(at)) return fallback
+
+        let best: string | null = null
+        let bestSpan = Number.POSITIVE_INFINITY
+        for (const key of keys) {
+          const [from, to] = key.split('_')
+          if (from === undefined || to === undefined) continue
+          const start = Date.parse(from)
+          const end = Date.parse(to)
+          if (Number.isNaN(start) || Number.isNaN(end)) continue
+          // 左闭右开，与区间查询的口径一致
+          if (at < start || at >= end) continue
+          const span = end - start
+          if (span < bestSpan) {
+            bestSpan = span
+            best = key
+          }
+        }
+        return best ?? fallback
+      }
+
       const before = snapshotWindows()
       const tempId = `temp-${String(Date.now())}`
       const hasTime = body.startAt !== undefined && body.startAt !== null
@@ -837,8 +1482,11 @@ export function createQueryClient(options: CreateQueryClientOptions): QueryClien
           ? {
               id: tempId,
               sourceEventId: tempId,
+              recurrenceAt: body.startAt as string,
+              exceptionId: null,
               title: body.title,
               description: body.description ?? null,
+              location: body.location ?? null,
               type: body.type ?? 'event',
               isAllDay: body.isAllDay ?? false,
               isImportant: body.isImportant ?? false,
@@ -851,15 +1499,22 @@ export function createQueryClient(options: CreateQueryClientOptions): QueryClien
               missingFromSource: false,
               parentEventId: body.parentEventId ?? null,
               parentTaskId: body.parentTaskId ?? null,
+              forOccurrenceAt: body.forOccurrenceAt ?? null,
+              // 刚建出来的日程不可能是取消态（取消是"对某一次发生"的动作）
+              cancelled: false,
             }
           : null
 
-      const targetKey = [...eventWindows.keys()][0] ?? '__optimistic__'
+      /**
+       * 只往**这一个**窗口里放 —— 为什么不遍历所有窗口，见上面 `windowKeyFor` 的注释
+       * （那正是「建一条出现两条」的根因）。
+       */
+      const targetKey = hasTime ? windowKeyFor(body.startAt as string) : null
 
       const result = await withOptimistic(
         tempId,
         () => {
-          if (optimistic === null) return
+          if (optimistic === null || targetKey === null) return
           eventWindows.set(targetKey, [...(eventWindows.get(targetKey) ?? []), optimistic])
         },
         () => source.createEvent(body),
@@ -881,14 +1536,20 @@ export function createQueryClient(options: CreateQueryClientOptions): QueryClien
       } catch {
         replacement = null
       }
+      // 先把临时行从所有窗口里清掉（它只可能在 targetKey 里，多清一遍无害），
+      // 再把正式记录**只放进 targetKey 这一个窗口** —— 见 `windowKeyFor` 的注释。
       for (const [key, list] of eventWindows) {
         eventWindows.set(
           key,
-          list.filter((occ) => occ.id !== tempId).concat(replacement === null ? [] : [replacement]),
+          list.filter((occ) => occ.id !== tempId),
         )
       }
-      // 新建没进视野时也刷新一次，保证用户能看到它
-      if (replacement === null) void client.refreshAll()
+      if (replacement !== null && targetKey !== null) {
+        eventWindows.set(targetKey, [...(eventWindows.get(targetKey) ?? []), replacement])
+      }
+      // 新建没进视野时也刷新一次，保证用户能看到它。
+      // 两种情况：算不出发生时刻（无时间），或者根本没有可用的窗口可供它落脚。
+      if (replacement === null || targetKey === null) void client.refreshAll()
       emit()
       return true
     },
@@ -1057,6 +1718,169 @@ export function createQueryClient(options: CreateQueryClientOptions): QueryClien
         return false
       }
       sourceVersions.delete(target.sourceEventId)
+      sourceRows.delete(target.sourceEventId)
+      return true
+    },
+
+    // ── 单次修改（例外行）──────────────────────────────────────────────────
+
+    async patchOccurrence(sourceEventId, body) {
+      const target = findOccurrence(sourceEventId)
+      if (target === null) {
+        pushWriteError(sourceEventId, new Error('这条日程已不在当前列表里，请刷新后重试'))
+        emit()
+        return false
+      }
+      // 规则 1：基线必须是本地持有的**权威**版本（这里是**源记录**的版本，
+      // 因为例外行挂在系列上 —— 见 `occurrencePatchRequestSchema`）。
+      // 拿不到就停下来问，不拿本地时间凑一个。
+      const clientUpdatedAt = await client.loadSourceVersion(sourceEventId)
+      if (clientUpdatedAt === null) {
+        pushWriteError(sourceEventId, new Error('无法确认这条日程的版本，请刷新后再试'))
+        emit()
+        return false
+      }
+
+      const before = snapshotWindows()
+      const attempt = (baseVersion: string) =>
+        source.patchOccurrence(sourceEventId, { ...body, clientUpdatedAt: baseVersion })
+
+      const result = await withOptimistic(
+        target.id,
+        () => {
+          if (body.cancelled === true) {
+            // 「这一次不上了」：那一次立刻从界面上消失（规则本身不动）
+            for (const [key, list] of eventWindows) {
+              eventWindows.set(
+                key,
+                list.filter((occ) => occ.id !== target.id),
+              )
+            }
+            return
+          }
+          applyToOccurrence(target.id, (occ) => ({
+            ...occ,
+            ...(body.title === undefined ? {} : { title: body.title }),
+            ...(body.description === undefined ? {} : { description: body.description }),
+            // `null` 是「清空」，也要落进乐观更新（与 `updateEvent` 同一条理由）
+            ...(body.location === undefined ? {} : { location: body.location }),
+            ...(body.isAllDay === undefined ? {} : { isAllDay: body.isAllDay }),
+            ...(body.isImportant === undefined ? {} : { isImportant: body.isImportant }),
+            ...(body.startAt === undefined || body.startAt === null ? {} : { startAt: body.startAt }),
+            ...(body.durationMin === undefined || body.durationMin === null
+              ? {}
+              : { durationMin: body.durationMin }),
+            // ⚠️ `exceptionId` **不在这里乐观写** —— 那条例外行的 id 只有服务端知道，
+            // 编一个临时 id 会让「撤销单次修改」这个按钮在数据落地前就冒出来。
+            // 成功之后靠 `reloadWindows()` 拿服务端的权威结果。
+          }))
+        },
+        () => attempt(clientUpdatedAt),
+        () => restoreWindows(before),
+        'event',
+        `修改「${target.title}」的这一次`,
+        (serverVersion) => () => {
+          if (serverVersion === null) return
+          void (async () => {
+            await source.patchOccurrence(sourceEventId, { ...body, clientUpdatedAt: serverVersion })
+            await client.refreshAll()
+          })()
+        },
+        clientUpdatedAt,
+      )
+
+      if (result.value === null) return false
+      const outcome = result.value
+      if (outcome.kind === 'conflict') {
+        // 规则 4：冲突**不静默覆盖** —— 回滚界面上的乐观结果，把两版摆给用户
+        restoreWindows(before)
+        const server = outcome.conflict.server
+        conflicts.push({
+          entity: 'event',
+          label: `修改「${target.title}」的这一次`,
+          detail: {
+            server,
+            clientUpdatedAt: outcome.conflict.client,
+            fields: outcome.conflict.fields,
+          },
+          retry: () => {
+            void (async () => {
+              await source.patchOccurrence(sourceEventId, {
+                ...body,
+                clientUpdatedAt: server.updatedAt,
+              })
+              await client.refreshAll()
+            })()
+          },
+        })
+        emit()
+        return false
+      }
+
+      sourceRows.delete(sourceEventId)
+      // 例外行改变了展开结果（取消的那一次要消失、挪走的换时刻、`exceptionId` 变了），
+      // 所以重取窗口而不是自己推算
+      await reloadWindows()
+      emit()
+      return true
+    },
+
+    async deleteOccurrence(sourceEventId, recurrenceAt) {
+      // 规则 1：基线同样是源记录的版本
+      const clientUpdatedAt = await client.loadSourceVersion(sourceEventId)
+      if (clientUpdatedAt === null) {
+        pushWriteError(sourceEventId, new Error('无法确认这条日程的版本，请刷新后再试'))
+        emit()
+        return false
+      }
+
+      const target = findOccurrence(sourceEventId)
+      const before = snapshotWindows()
+      const result = await withOptimistic(
+        target?.id ?? sourceEventId,
+        () => {
+          /*
+           * **不做乐观更新**：撤销之后这一次要回到**系列的值**（标题、地点、时刻都是），
+           * 而本地只有那条例外行的值、没有系列的权威字段。猜一份「系列应该长什么样」
+           * 就是造数据 —— 所以这里什么都不动，成功后重取窗口。
+           * 代价是这一下没有立刻的视觉反馈（按钮进入提交中），这是如实说明的取舍。
+           */
+        },
+        () => source.deleteOccurrence(sourceEventId, { recurrenceAt, clientUpdatedAt }),
+        () => restoreWindows(before),
+        'event',
+        `撤销「${target?.title ?? '这一次'}」的单次修改`,
+        (serverVersion) => () => {
+          if (serverVersion === null) return
+          void source
+            .deleteOccurrence(sourceEventId, { recurrenceAt, clientUpdatedAt: serverVersion })
+            .then(() => client.refreshAll())
+        },
+        clientUpdatedAt,
+      )
+
+      if (result.value === null) return false
+      const outcome = result.value
+      if (outcome.kind === 'conflict') {
+        restoreWindows(before)
+        const server = outcome.conflict.server
+        conflicts.push({
+          entity: 'event',
+          label: `撤销「${target?.title ?? '这一次'}」的单次修改`,
+          detail: { server, clientUpdatedAt: outcome.conflict.client, fields: outcome.conflict.fields },
+          retry: () => {
+            void source
+              .deleteOccurrence(sourceEventId, { recurrenceAt, clientUpdatedAt: server.updatedAt })
+              .then(() => client.refreshAll())
+          },
+        })
+        emit()
+        return false
+      }
+
+      sourceRows.delete(sourceEventId)
+      await reloadWindows()
+      emit()
       return true
     },
 
@@ -1082,6 +1906,7 @@ export function createQueryClient(options: CreateQueryClientOptions): QueryClien
         id: tempId,
         title: body.title,
         description: body.description ?? null,
+        location: body.location ?? null,
         deadline: body.deadline ?? null,
         isImportant: body.isImportant ?? false,
         status: body.status ?? 'todo',
@@ -1279,9 +2104,71 @@ export function createQueryClient(options: CreateQueryClientOptions): QueryClien
       } catch (cause) {
         pushWriteError('sync', cause)
       }
+      /*
+       * ⚠️ **待办也必须一起重取**：一次同步会同时写两样东西 ——
+       * 教务的课表/考试（日程）**与 eLearning 的作业（待办）**。
+       * 只刷日程的话，待办要等整页刷新才出现；实测踩到：同步明明成功、
+       * 待办页却一条都没有，看起来像「抓取挂了」。
+       */
       const { from, to } = defaultWindow(clock.businessDate(new Date()))
-      await Promise.all([loadSync(), loadEvents(from, to)])
+      await Promise.all([loadSync(), loadEvents(from, to), loadTasks(), loadSemester()])
       emit()
+    },
+
+    // ── 凭据（复旦教务）───────────────────────────────────────────────────
+
+    /**
+     * 录入 / 更换凭据。
+     *
+     * 与三个鉴权变更（`changeSession`）同一骨架：**没有乐观更新、没有冲突队列**，
+     * 失败返回 `false` 并把原因放进 `writeErrors`。「凭据不是一条记录」——
+     * 它没有版本基线，也没有「两边都改了」这回事（服务端就是 upsert 覆盖）。
+     */
+    async saveFudanCredential(body) {
+      try {
+        const response = await source.putFudanCredential(body)
+        credentialState = {
+          kind: 'ready',
+          data: response.credential,
+          cachedAt: new Date().toISOString(),
+          error: null,
+        }
+        emit()
+        return true
+      } catch (cause) {
+        // 状态**原封不动**：失败不许把「已录入」说成「未录入」（那是把服务端
+        // 故障讲成用户没配过），也不许假装成功。
+        pushWriteError(CREDENTIAL_ERROR_ID, new Error(`保存凭据失败：${messageOf(cause)}`))
+        emit()
+        return false
+      }
+    },
+
+    /**
+     * 删除凭据。
+     *
+     * 成功后本地直接落成「没配过」：这不是造数据，而是**删除成功这件事的直接
+     * 推论**（契约里「没配过」就是 `configured: false` + `updatedAt: null`，
+     * 与服务端 `toStatus(undefined)` 逐字一致）。删除的响应体只有 `{ ok: true }`，
+     * 服务端**刻意**不回一份「删除后的状态」—— 所以要么由这一次删除推出来，
+     * 要么再发一次 GET；这里选前者，少一次可能失败的往返。
+     */
+    async deleteFudanCredential() {
+      try {
+        await source.deleteFudanCredential()
+        credentialState = {
+          kind: 'ready',
+          data: { kind: 'fudan', configured: false, updatedAt: null },
+          cachedAt: new Date().toISOString(),
+          error: null,
+        }
+        emit()
+        return true
+      } catch (cause) {
+        pushWriteError(CREDENTIAL_ERROR_ID, new Error(`删除凭据失败：${messageOf(cause)}`))
+        emit()
+        return false
+      }
     },
 
     // ── 冲突与错误的处理 ──────────────────────────────────────────────────
@@ -1318,10 +2205,16 @@ export function createQueryClient(options: CreateQueryClientOptions): QueryClien
       eventWindows.clear()
       windowMeta.clear()
       sourceVersions.clear()
+      sourceRows.clear()
       taskState = { kind: 'loading' }
       goalState = { kind: 'loading' }
       markerState = { kind: 'loading' }
       syncState = { kind: 'loading' }
+      /**
+       * 会话**刻意不重置**：清的是「本地缓存」，不是「登录状态」。
+       * 把它一并清掉会让用户在设置页点一下「清空缓存」就被登出 ——
+       * 而服务端的会话（Cookie / session 行）根本还在，那是客户端自作主张。
+       */
       emit()
     },
   }

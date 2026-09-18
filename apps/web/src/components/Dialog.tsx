@@ -17,10 +17,47 @@ export interface DialogProps {
   title: string
   onClose: () => void
   children: ReactNode
-  footer?: ReactNode
+  footer?: ReactNode | undefined
+  /**
+   * 弹窗宽度（px）。**缺省 460**。
+   *
+   * 日程弹窗要 **560** —— 「重复」那一行永远并排三个框，460 装不下
+   * （实测：三个框最紧的一帧需要 465px，加内边距后 560 是下限）。
+   * 所以宽度不能写死在样式里。
+   */
+  width?: number
+  /**
+   * 抬头的字号：`'title'`（17px 黑字，缺省）｜`'label'`（12px 灰字）。
+   *
+   * 日程弹窗用后者 —— 抬头只说明「这是在编辑什么」，正文第一行才是标题，
+   * 两者同为 17px 会分不清哪个是标题（原型 `edit-event-rc3.html`）。
+   */
+  heading?: 'title' | 'label'
+  /**
+   * 右上角是否显示「关闭」按钮。日程弹窗**不显示** ——
+   * 底部的「取消」就是关闭，两个关闭入口只会让人犹豫点哪个。
+   */
+  showClose?: boolean
+  /** 抬头那一行右侧的内容（日程弹窗用：「重复日程 · 每周一 · 共 10 次」+ 模式开关） */
+  headingAside?: ReactNode | undefined
+  /** 正文的附加类名（日程弹窗的行距由每行 34px 的行高决定，不用 gap） */
+  bodyClassName?: string | undefined
+  /** 底部的附加类名（日程弹窗要「左边删除、右边取消/保存」） */
+  footerClassName?: string | undefined
 }
 
-export function Dialog({ title, onClose, children, footer }: DialogProps) {
+export function Dialog({
+  title,
+  onClose,
+  children,
+  footer,
+  width = 460,
+  heading = 'title',
+  showClose = true,
+  headingAside,
+  bodyClassName,
+  footerClassName,
+}: DialogProps) {
   return (
     <div
       className={styles.overlay}
@@ -32,6 +69,7 @@ export function Dialog({ title, onClose, children, footer }: DialogProps) {
     >
       <div
         className={styles.dialog}
+        style={{ maxWidth: `${String(width)}px` }}
         role="dialog"
         aria-modal="true"
         aria-label={title}
@@ -40,18 +78,33 @@ export function Dialog({ title, onClose, children, footer }: DialogProps) {
         }}
       >
         <header className={styles.header}>
-          <h2 className={styles.title}>{title}</h2>
-          <button type="button" className="btn-plain" onClick={onClose} aria-label="关闭">
-            关闭
-          </button>
+          <h2 className={heading === 'label' ? styles.titleLabel : styles.title}>{title}</h2>
+          {headingAside !== undefined && <div className={styles.headingAside}>{headingAside}</div>}
+          {showClose && (
+            <button type="button" className="btn-plain" onClick={onClose} aria-label="关闭">
+              关闭
+            </button>
+          )}
         </header>
 
         {/* 自动聚焦第一个可交互元素：Esc 才能立刻生效 */}
-        <div className={styles.body} autoFocus tabIndex={-1}>
+        <div
+          className={bodyClassName === undefined ? styles.body : `${styles.body} ${bodyClassName}`}
+          autoFocus
+          tabIndex={-1}
+        >
           {children}
         </div>
 
-        {footer !== undefined && <footer className={styles.footer}>{footer}</footer>}
+        {footer !== undefined && (
+          <footer
+            className={
+              footerClassName === undefined ? styles.footer : `${styles.footer} ${footerClassName}`
+            }
+          >
+            {footer}
+          </footer>
+        )}
       </div>
     </div>
   )
@@ -92,6 +145,18 @@ export function FormError({ message }: { message: string | null }) {
       {message}
     </p>
   )
+}
+
+/**
+ * 可空文本字段的出参约定：**空输入一律给 `null`，不给空字符串**。
+ *
+ * 空串与 `null` 在数据库里是两个值，在界面上却没有区别 ——
+ * 详情面板判的是「非 null 就显示一行」，存了空串就会渲染出一行空的「地点」。
+ * 收敛在表单出口一处，下游（详情、列表、缓存）不必各自 `trim()` 判空。
+ */
+export function emptyToNull(value: string): string | null {
+  const trimmed = value.trim()
+  return trimmed.length === 0 ? null : trimmed
 }
 
 /** 提交中的禁用与文案 */

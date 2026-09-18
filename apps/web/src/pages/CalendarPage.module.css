@@ -83,69 +83,110 @@
 }
 
 /*
- * ⚠️ 这里原来只有 `display: grid` —— 翻月是**硬切**，没有任何过渡。
- * 用户的原话：「这个滚轮一点动画都没有，很难看」。补上。
+ * 翻月动效 —— **两个月份一起连续移动**，不是「硬切 + 新月份自己淡入」。
  *
- * ## 为什么用 animation 而不是 transition
+ * ## 用户的原话（这已经是第三版）
  *
- * `transition` 需要「前一个状态」与「后一个状态」同时存在才能插值，
- * 而这里 DOM 是**整块替换**的（月份变了，几十个格子全换）。所以用
- * `animation` + React 的 `key`（见 `CalendarPage` 里那段说明）来**重放**入场动画。
+ * 「不是强制切换+过场动画，而是**直接把当前这个日期往下走，上面的出来**，
+ *   这样才丝滑」。
  *
- * ## ⛔ 动效方向必须与手势同轴（用户指出过一次，这是第二版）
+ * 所以现在**同时挂两层**：`.monthLeave`（正在离开的那个月）与 `.monthEnter`
+ * （正在进来的那个月），两层做**同一段位移**（一个 0→±100%，一个 ∓100%→0）——
+ * 看着就是「一整块日期在连续地滚动」，而不是两张图各自淡入淡出。
  *
- * 第一版我做的是**左右滑入**。用户的原话：
- * 「滚轮翻月现在有滑入过渡。。。我上下滚，你左右滑，这太难绷了吧」
+ * ## 方向仍然与手势同轴（这条不能破）
  *
- * **他说得对，而且这是动效设计里的一条硬规矩**：手势与动画必须同轴同向。
- * 上下滚轮配左右滑动，两股方向在打架，脑子要先把"这个横向位移是因为我纵向滚动"
- * 翻译一遍才想得通 —— 那一瞬间就是"别扭"的来源。
- *
- * 所以现在：**向下滚（看下个月）→ 内容从下方升上来；向上滚 → 从上方落下来。**
+ * 更早一版做的是左右滑入，用户当时的原话：
+ * 「滚轮翻月现在有滑入过渡。。。我上下滚，你左右滑，这太难绷了吧」。
+ * **手势与动画必须同轴同向。** 现在：向下滚（看下个月）→ 整体**往上走**，
+ * 下个月从下面上来；向上滚 → 整体**往下走**，上个月从上面下来。
  * 这也与「时间往下走」的直觉一致（下一月在下面）。
  *
- * ## 分寸（刻意的，不是随手填的数）
+ * ## 两层怎么叠、高度怎么定
  *
- * - 位移 **12px**：够看出方向，又不至于像在"飞"
- * - **200ms**，缓动 `cubic-bezier(0.22, 0.61, 0.36, 1)`：起步快、末尾极缓，
- *   像纸片落定；不用机械的 `ease`，也不用会过冲的 `back`
- * - 透明度从 0.35 起（不是 0）：从全透明淡入会显得「闪」，
- *   留一点底更像翻纸而不是重新加载
+ * 两层放进同一格（`grid-area: 1 / 1`），视口高度取**较高的那个** ——
+ * 5 周与 6 周的月份互相切换时高度不跳。位移用 `translateY(±100%)`，
+ * 参照各自盒子，所以必然是「整整一个网格」的距离，不用算像素、也不受
+ * 两个月份高度不同的影响。
  *
- * 系统的「减少动效」偏好由 `global.css` 里的全局规则兜住（时长压到 0.01ms）。
+ * 时长 220ms、缓动 `var(--ease)`（起步快、末尾极缓），与全局动效令牌一致；
+ * 系统的「减少动效」偏好由 `global.css` 的全局规则兜住（压到 0.01ms）。
  */
 .grid {
   display: grid;
   grid-template-columns: repeat(7, 1fr);
   gap: 2px;
-  animation: month-in 200ms cubic-bezier(0.22, 0.61, 0.36, 1) both;
 }
 
-.grid[data-month-direction='-1'] {
-  animation-name: month-in-back;
+.monthViewport {
+  display: grid;
+  /* 离开的那一层会移到视口外，必须裁掉 */
+  overflow: hidden;
 }
 
-/* 往未来翻：新月份在下面，从下往上就位 */
-@keyframes month-in {
+/* 两层叠在同一格：视口高度 = 较高的那个，翻月时不跳 */
+.monthViewport > * {
+  grid-area: 1 / 1;
+}
+
+.monthEnter[data-month-direction],
+.monthLeave {
+  animation-duration: 220ms;
+  animation-timing-function: var(--ease);
+  animation-fill-mode: both;
+}
+
+/* 离开的那层只是画面，不该接住点击 */
+.monthLeave {
+  pointer-events: none;
+}
+
+/* 往未来翻（向下滚）：整体往上走 —— 当前月往上出，下个月从下面上来 */
+.monthEnter[data-month-direction='1'] {
+  animation-name: month-from-below;
+}
+.monthLeave[data-month-direction='1'] {
+  animation-name: month-to-above;
+}
+
+/* 往过去翻（向上滚）：整体往下走 —— 当前月往下出，上个月从上面下来 */
+.monthEnter[data-month-direction='-1'] {
+  animation-name: month-from-above;
+}
+.monthLeave[data-month-direction='-1'] {
+  animation-name: month-to-below;
+}
+
+@keyframes month-from-below {
   from {
-    opacity: 0.35;
-    transform: translateY(12px);
+    transform: translateY(100%);
   }
   to {
-    opacity: 1;
     transform: translateY(0);
   }
 }
-
-/* 往过去翻：从上方落下来 */
-@keyframes month-in-back {
+@keyframes month-to-above {
   from {
-    opacity: 0.35;
-    transform: translateY(-12px);
+    transform: translateY(0);
   }
   to {
-    opacity: 1;
+    transform: translateY(-100%);
+  }
+}
+@keyframes month-from-above {
+  from {
+    transform: translateY(-100%);
+  }
+  to {
     transform: translateY(0);
+  }
+}
+@keyframes month-to-below {
+  from {
+    transform: translateY(0);
+  }
+  to {
+    transform: translateY(100%);
   }
 }
 

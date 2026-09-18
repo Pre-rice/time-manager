@@ -1,0 +1,628 @@
+/*
+ * 「编辑日程」弹窗的样式 —— 逐条照 `time-manager-prototypes/edit-event-rc3.html`。
+ *
+ * 令牌全部来自 `styles/global.css`（原型里那份 `:root` 就是逐字从它抄的），
+ * 这里**没有新造任何颜色**。三处与原型的差异都是原生控件的物理限制，
+ * 已在各自的行内注明：
+ *   1. 日期 / 时间用原生 `<input type="date|time">`，宽度比原型的纯文本框宽
+ *   2. 「重复」行整体不左移 8px，只移 4px —— 让框里的**文字**与别的行的值对齐
+ *   3. 标签列做成整张表共用的网格列（原型每行各是一个网格，于是「为谁准备」
+ *      那一行的值会比别的行缩进两个字）
+ */
+
+.dlgBody {
+  /* 每一行都是 34px（与 `DAY_ROW_HEIGHT_PX` 同值）。原型里叫 `--dv-row-h`，
+     global.css 里没有这个令牌，所以就地定义。 */
+  --row-h: 34px;
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+}
+
+/* ── 标题：17px / 600 / 无边框，只有一条不占布局的底边线 ────────────────── */
+
+.fTitle {
+  width: 100%;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--c-text);
+  font-size: var(--font-size-title);
+  font-weight: 600;
+  /* `inset` 的 inset 阴影**不占布局**：换成 border 会把这一行挤高 1px，
+     于是标题与其它行不再垂直居中（用户抓出来的 bug，别改回 border） */
+  box-shadow: inset 0 -1px 0 0 transparent;
+  transition: box-shadow var(--dur-detail) var(--ease);
+}
+
+.fTitle::placeholder {
+  color: var(--c-text-tertiary);
+  font-weight: 400;
+}
+
+.fTitle:hover {
+  box-shadow: inset 0 -1px 0 0 var(--c-hairline-strong);
+}
+
+.fTitle:focus {
+  outline: none;
+  box-shadow: inset 0 -1px 0 0 var(--c-accent);
+}
+
+/* ── 类型行：四个 chip，默认没有边框；选中 / 悬停加该类型的浅色底 ───────── */
+
+.types {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: var(--row-h);
+  margin-top: 8px;
+  /* 让 chip 的背景能比文字左缘多探出一点，与标题左对齐的仍是文字 */
+  margin-left: -4px;
+}
+
+.tp {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  padding: 3px 8px;
+  border-radius: var(--radius-control);
+  font-size: var(--font-size-label);
+  color: var(--c-text-secondary);
+  transition:
+    background 120ms ease,
+    color 120ms ease;
+}
+
+.tp:disabled {
+  cursor: not-allowed;
+  color: var(--c-text-tertiary);
+}
+
+.tp[data-on='true']:not(:disabled) {
+  background: var(--tpw);
+  color: var(--tp);
+  font-weight: 500;
+}
+
+.tp:not(:disabled):hover {
+  background: var(--tpw);
+}
+
+.dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--tp);
+}
+
+.tp:disabled .dot {
+  opacity: 0.4;
+}
+
+.sp {
+  flex: 1 1 auto;
+}
+
+.star {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  padding: 3px 8px;
+  border-radius: var(--radius-control);
+  font-size: var(--font-size-label);
+  color: var(--c-text-tertiary);
+  transition:
+    background 120ms ease,
+    color 120ms ease;
+}
+
+.star:hover {
+  background: var(--c-card-sunken);
+}
+
+.star[data-on='true'] {
+  color: var(--c-type-exam);
+}
+
+/* ── 事实表：标签列 auto 且居左，行高 34px，行间一条发丝线 ──────────────── */
+
+.tbl {
+  display: grid;
+  /* 标签列 auto = 表内最宽的那个标签（常规两字，出现「为谁准备」时四字）；
+     整张表共用同一组列，所以每一行的值都从同一条竖线开始 */
+  grid-template-columns: auto minmax(0, 1fr);
+  border-top: 1px solid var(--c-hairline);
+  margin-top: 4px;
+}
+
+.th {
+  display: flex;
+  align-items: center;
+  height: var(--row-h);
+  font-size: var(--font-size-label);
+  color: var(--c-text-tertiary);
+  text-align: left;
+  white-space: nowrap;
+  border-bottom: 1px solid var(--c-hairline);
+  padding-right: 12px;
+}
+
+.td {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  height: var(--row-h);
+  font-size: var(--font-size-body);
+  border-bottom: 1px solid var(--c-hairline);
+}
+
+/* 行内的输入：无边框，只有一条悬停/聚焦时才出现的底边线（同 `.fTitle` 的做法） */
+.v {
+  flex: 1 1 auto;
+  min-width: 0;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--c-text);
+  box-shadow: inset 0 -1px 0 0 transparent;
+  transition: box-shadow var(--dur-detail) var(--ease);
+}
+
+.v::placeholder {
+  color: var(--c-text-tertiary);
+}
+
+.td:hover .v {
+  box-shadow: inset 0 -1px 0 0 var(--c-hairline-strong);
+}
+
+.v:focus {
+  outline: none;
+  box-shadow: inset 0 -1px 0 0 var(--c-accent);
+}
+
+/*
+ * 日期 / 时间的宽度。
+ *
+ * ⚠️ 原型是纯文本框（84 / 42px）。这里用原生 `<input type="date|time">`：
+ * 它保证输入格式，也就保证了「解析时刻」那一步不会拿到乱七八糟的串。
+ * 代价是控件自带图标、占位更宽 —— 所以 84→92、42→62，并把图标藏掉。
+ */
+.v.d {
+  flex: 0 0 92px;
+}
+
+.v.t {
+  flex: 0 0 62px;
+}
+
+.v.d::-webkit-calendar-picker-indicator,
+.v.t::-webkit-calendar-picker-indicator {
+  display: none;
+}
+
+.num {
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: 'tnum' 1;
+}
+
+.muted {
+  color: var(--c-text-tertiary);
+}
+
+.dash {
+  color: var(--c-text-tertiary);
+  flex: none;
+}
+
+/* 只读信息（系列模式下「日期」那一行） */
+.ro {
+  color: var(--c-text-secondary);
+  font-size: var(--font-size-label);
+}
+
+.roMuted {
+  color: var(--c-text-tertiary);
+  font-size: var(--font-size-label);
+}
+
+/* 一行里既是「值」又是按钮（准备 / 为谁准备那两行） */
+.vBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  text-align: left;
+}
+
+/* ── 「全天」勾选框：13px 的小方块，勾上时是强调色 ────────────────────── */
+
+.mk {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  font-size: var(--font-size-label);
+  color: var(--c-text-secondary);
+  cursor: pointer;
+}
+
+.mkInput {
+  position: absolute;
+  width: 13px;
+  height: 13px;
+  margin: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.cb {
+  width: 13px;
+  height: 13px;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--c-hairline-strong);
+  border-radius: 3px;
+}
+
+.mkInput:focus-visible + .cb {
+  outline: 2px solid var(--c-accent);
+  outline-offset: 2px;
+}
+
+.cb[data-on='true'] {
+  background: var(--c-accent);
+  border-color: var(--c-accent);
+}
+
+.cb[data-on='true']::after {
+  content: '';
+  width: 7px;
+  height: 3.5px;
+  border-left: 1.5px solid var(--c-accent-on);
+  border-bottom: 1.5px solid var(--c-accent-on);
+  transform: rotate(-45deg) translate(0.5px, -1px);
+}
+
+/* ── 「重复」行：三个框并排，永远在一行里 ─────────────────────────────── */
+
+.repTd {
+  gap: 12px;
+  /* 框的底色能向左探出 4px，而框里的**文字**仍与别的行的值对齐 */
+  margin-left: -4px;
+}
+
+/* 单次模式下「重复」整行只读（灰掉） */
+.repTdReadonly {
+  gap: 8px;
+}
+
+.box {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  height: 24px;
+  padding: 0 4px;
+  border-radius: var(--radius-control);
+  font-size: var(--font-size-label);
+  color: var(--c-text-secondary);
+  transition: background 120ms ease;
+}
+
+.box:hover {
+  background: var(--c-card-sunken);
+}
+
+.boxStatic {
+  cursor: default;
+}
+
+.boxStatic:hover {
+  background: none;
+}
+
+.lead {
+  color: var(--c-text-tertiary);
+}
+
+/* 值 + ▾ 的那个按钮 */
+.pick {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  height: 24px;
+  padding: 0 6px;
+  border-radius: var(--radius-control);
+  font-size: var(--font-size-label);
+  font-weight: 500;
+  color: var(--c-text);
+  transition: background 120ms ease;
+}
+
+.pick:hover {
+  background: var(--c-card-sunken);
+}
+
+.pick:disabled {
+  cursor: not-allowed;
+  color: var(--c-text-tertiary);
+  font-weight: 400;
+}
+
+.pick:disabled:hover {
+  background: none;
+}
+
+.chev {
+  width: 0;
+  height: 0;
+  flex: none;
+  border-left: 4px solid transparent;
+  border-right: 4px solid transparent;
+  border-top: 5px solid var(--c-text-tertiary);
+}
+
+.chevOpen {
+  transform: rotate(180deg);
+}
+
+/* 周几：七个单字格，可多选 */
+.wds {
+  display: flex;
+  gap: 2px;
+  flex: none;
+}
+
+.wd {
+  width: 20px;
+  height: 24px;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 4px;
+  font-size: var(--font-size-label);
+  color: var(--c-text-secondary);
+  transition:
+    background 120ms ease,
+    color 120ms ease;
+}
+
+.wd:hover {
+  background: var(--c-card-sunken);
+}
+
+.wd[data-on='true'] {
+  background: var(--c-accent-wash);
+  color: var(--c-accent);
+  font-weight: 500;
+}
+
+/* 行内的日期 / 数字（比 `.v` 小一号，且默认就带底边线） */
+.ini {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--c-text);
+  box-shadow: inset 0 -1px 0 0 var(--c-hairline-strong);
+  font-size: var(--font-size-label);
+}
+
+.ini.date {
+  /* 84px = 原型里的宽度。原生 date 控件在藏着图标之后，`2026/09/14`
+     在 12px 等宽数字下约 62px，够用 */
+  width: 84px;
+  text-align: left;
+}
+
+.ini.n {
+  width: 30px;
+  text-align: center;
+}
+
+.ini:focus {
+  outline: none;
+  box-shadow: inset 0 -1px 0 0 var(--c-accent);
+}
+
+.ini:disabled {
+  color: var(--c-text-tertiary);
+  box-shadow: none;
+}
+
+.ini.date::-webkit-calendar-picker-indicator {
+  display: none;
+}
+
+/* ── 下拉（频率 / 结束逻辑）────────────────────────────────────────────── */
+
+.menuWrap {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+}
+
+.menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  z-index: 5;
+  min-width: 104px;
+  display: flex;
+  flex-direction: column;
+  padding: 4px;
+  background: var(--c-card);
+  border: 1px solid var(--c-hairline);
+  border-radius: var(--radius-card);
+  box-shadow: 0 8px 32px rgb(0 0 0 / 18%);
+}
+
+.menuItem {
+  text-align: left;
+  padding: 4px 8px;
+  border-radius: var(--radius-control);
+  font-size: var(--font-size-label);
+  color: var(--c-text-secondary);
+}
+
+.menuItem:hover {
+  background: var(--c-card-sunken);
+}
+
+.menuItem[data-on='true'] {
+  color: var(--c-text);
+  font-weight: 500;
+}
+
+/* ── 「准备」展开出来的列表 ───────────────────────────────────────────── */
+
+.list {
+  grid-column: 1 / -1;
+  padding: 8px 0 12px 0;
+  border-bottom: 1px solid var(--c-hairline);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  /*
+   * 「为谁准备」的候选可能很长（重复系列的每一次发生各一条）。
+   * 超过 5 条就自己滚 —— 不能让弹窗被一个选择列表撑到屏幕外面去。
+   */
+  max-height: calc(28px * 5 + 20px);
+  overflow-y: auto;
+}
+
+.li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 28px;
+  padding: 0 8px;
+  margin-left: -8px;
+  border-radius: var(--radius-control);
+  font-size: var(--font-size-label);
+  text-align: left;
+  transition: background 120ms ease;
+}
+
+.li:hover {
+  background: var(--c-card-sunken);
+}
+
+.li[data-on='true'] {
+  background: var(--c-accent-wash);
+}
+
+.bar {
+  width: 3px;
+  height: 14px;
+  flex: none;
+  border-radius: 2px;
+  background: var(--c-type-preparation);
+}
+
+.liTitle {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--c-text);
+}
+
+.when {
+  flex: none;
+  color: var(--c-text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+
+.add {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 8px;
+  margin-left: -8px;
+  border-radius: var(--radius-control);
+  font-size: var(--font-size-label);
+  color: var(--c-accent);
+  transition: background 120ms ease;
+}
+
+.add:hover {
+  background: var(--c-accent-wash);
+}
+
+.plus {
+  font-size: 13px;
+  line-height: 1;
+}
+
+/* ── 抬头的模式开关（只有重复日程才有）────────────────────────────────── */
+
+.modeText {
+  font-size: var(--font-size-label);
+  color: var(--c-text-tertiary);
+  white-space: nowrap;
+}
+
+.mode {
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--radius-pill);
+  background: var(--c-card-sunken);
+}
+
+.modeBtn {
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  font-size: var(--font-size-label);
+  color: var(--c-text-secondary);
+  white-space: nowrap;
+  transition:
+    background 120ms ease,
+    color 120ms ease;
+}
+
+.modeBtn[data-on='true'] {
+  background: var(--c-card);
+  color: var(--c-text);
+  font-weight: 500;
+  box-shadow: inset 0 0 0 1px var(--c-hairline-strong);
+}
+
+.modeHint {
+  font-size: 11px;
+  color: var(--c-text-tertiary);
+  padding: 6px 0 0;
+}
+
+/* ── 底部 ─────────────────────────────────────────────────────────────── */
+
+/* 底部：左边一组删除、右边取消/保存（靠 `.sp` 撑开）。gap 用 Dialog 的 8px */
+.footerWide {
+  justify-content: flex-start;
+}
+
+.del {
+  padding: 8px;
+  border-radius: var(--radius-control);
+  color: var(--c-danger);
+  transition: background 120ms ease;
+}
+
+.del:hover:not(:disabled) {
+  background: var(--c-danger-wash);
+}
+
+.del:disabled {
+  opacity: 0.45;
+}
