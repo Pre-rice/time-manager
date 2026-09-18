@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import type { EventOccurrence } from '@tm/shared/contracts'
-import { preparationParentCandidates, preparationsForOccurrence, preparationsOf } from './events.js'
+import {
+  cancelledOccurrencesOf,
+  preparationParentCandidates,
+  preparationsForOccurrence,
+  preparationsOf,
+  visibleOccurrences,
+} from './events.js'
 
 /**
  * 准备时段的两个筛选函数。
@@ -87,5 +93,48 @@ describe('「为谁准备」的候选', () => {
 
   it('编辑自己时，自己那条系列不出现在候选里', () => {
     expect(preparationParentCandidates(list, 'A')).toEqual([])
+  })
+})
+
+/**
+ * 被取消的那几次（「这一次不上了」）。
+ *
+ * 这一对函数的**分工**就是这条测试要钉住的：`visibleOccurrences` 把它们滤掉
+ * （日历上不该显示一件不存在的事），`cancelledOccurrencesOf` 专门把它们捞出来
+ * （否则「恢复」那个按钮永远见不着 —— 用户按了就再也回不来）。
+ */
+describe('被取消的那几次', () => {
+  const LATER = '2026-09-15T02:00:00.000Z'
+  const LATER2 = '2026-09-22T02:00:00.000Z'
+
+  const list: EventOccurrence[] = [
+    occ({ id: 'n1', title: '正常的一次' }),
+    occ({ id: 'c2', title: '取消的第二次', startAt: LATER, recurrenceAt: LATER, cancelled: true }),
+    occ({
+      id: 'c3',
+      title: '取消的第三次',
+      startAt: LATER2,
+      recurrenceAt: LATER2,
+      cancelled: true,
+    }),
+    occ({ id: 'other', title: '另一条系列', sourceEventId: 'series-2', cancelled: true }),
+  ]
+
+  it('只捞这一条系列里被取消的，按时刻排', () => {
+    expect(cancelledOccurrencesOf(list, 'series-1').map((o) => o.id)).toEqual(['c2', 'c3'])
+  })
+
+  it('别的系列、正常的那一次都不算', () => {
+    const ids = cancelledOccurrencesOf(list, 'series-1').map((o) => o.id)
+    expect(ids).not.toContain('n1')
+    expect(ids).not.toContain('other')
+  })
+
+  it('与 visibleOccurrences 正好互补：一个滤掉、一个捞出来，合起来是全部', () => {
+    const visible = visibleOccurrences(list).filter((o) => o.sourceEventId === 'series-1')
+    const cancelled = cancelledOccurrencesOf(list, 'series-1')
+    expect([...visible, ...cancelled].length).toBe(
+      list.filter((o) => o.sourceEventId === 'series-1').length,
+    )
   })
 })

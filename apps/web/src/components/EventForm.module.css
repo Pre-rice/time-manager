@@ -528,6 +528,14 @@
   background: var(--c-type-preparation);
 }
 
+/*
+ * 「已取消」那一行的竖条。
+ * 不能用准备时段的藕紫 —— 那会读成「这是一条准备时段」，而它是**普通日程**的某一次。
+ */
+.barMuted {
+  background: var(--c-type-event);
+}
+
 .liTitle {
   flex: 1 1 auto;
   min-width: 0;
@@ -558,6 +566,20 @@
 
 .add:hover {
   background: var(--c-accent-wash);
+}
+
+/*
+ * 列表行里的「恢复」与「＋ 添加准备」是**同一类东西**（行内文字动作），
+ * 所以共用 `.add` 这套样式（用户 2026-09-17 定的判据：是同一类就必须统一，
+ * 否则改一处另一处不一致）。这里只改**布局**：在行内不需要那个给独立按钮用的负外边距。
+ */
+.li .add {
+  margin-left: 0;
+  height: 22px;
+}
+
+.li .add:disabled {
+  color: var(--c-text-tertiary);
 }
 
 .plus {

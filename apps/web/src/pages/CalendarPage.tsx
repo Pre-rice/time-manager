@@ -21,6 +21,7 @@ import {
 import {
   allDayOnDay,
   visibleOccurrences,
+  cancelledOccurrencesOf,
   preparationParentCandidates,
   preparationsForOccurrence,
   timedOnDay,
@@ -101,7 +102,8 @@ export function CalendarPage() {
 
   // ⚠️ 过 `visibleOccurrences()` 滤掉被取消的 —— 契约从 schemaVersion 5 起
   // **照样返回**取消的发生（好让「恢复这一次」做得出来），所以每个视图都要自己滤一次。
-  const events = snapshot.events.kind === 'ready' ? visibleOccurrences(snapshot.events.data) : []
+  const allEvents = snapshot.events.kind === 'ready' ? snapshot.events.data : []
+  const events = visibleOccurrences(allEvents)
   const markers = snapshot.markers.kind === 'ready' ? snapshot.markers.data : []
 
   /** 按月取所需窗口 —— 只请求看得见的那 6 周，不整年拉 */
@@ -214,6 +216,9 @@ export function CalendarPage() {
             <button
               key={isoDate}
               type="button"
+              /* `data-date` 只给测试用：按日号文本点格子不稳（格子上的日号可能带「休/班」角标），
+                 有了它，端到端冒烟可以直接说「点 2026-09-20 那一格」。 */
+              data-date={isoDate}
               className={[
                 styles.cell,
                 inMonth ? '' : styles.cellOutside,
@@ -357,7 +362,7 @@ export function CalendarPage() {
             </div>
 
             {/* ── 选中那天的详情 ──────────────────────────────────────── */}
-            <div className={styles.dayPanel}>
+            <div className={styles.dayPanel} data-testid="day-panel">
               <h2 className={styles.dayTitle}>
                 {selectedDate.slice(5).replace('-', ' 月 ')} 日 {weekdayShort(selectedDate)}
               </h2>
@@ -538,6 +543,12 @@ export function CalendarPage() {
           )}
           parentCandidates={preparationParentCandidates(events, editing.sourceEventId)}
           onOpenPreparation={(preparation) => setEditing(preparation)}
+          /* ⚠️ 这里必须用**没滤过**的那一份（`allEvents`）：`events` 里已经没有取消掉的那些了 */
+          cancelledOccurrences={cancelledOccurrencesOf(allEvents, editing.sourceEventId)}
+          /* 「恢复」= 删掉那一条取消例外行（与「今天」页同一条路，见那里的注释） */
+          onRestoreOccurrence={(occurrence) =>
+            client.deleteOccurrence(editing.sourceEventId, occurrence.recurrenceAt)
+          }
           onAddPreparation={(parent) => {
             // 与「今天」页同一条路：关掉这个框，换成「新建准备时段」（类型预设、父已带入）
             setEditing(null)

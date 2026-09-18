@@ -110,6 +110,10 @@ export interface EventFormProps {
   loadSource?: ((sourceEventId: string) => Promise<EventRow | null>) | undefined
   /** 本系列的准备时段（「准备」那一行显示「N 条」并展开成列表） */
   preparations?: readonly EventOccurrence[] | undefined
+  /** 本系列**被取消的那几次**（「已取消」那一行；空数组就不显示这一行） */
+  cancelledOccurrences?: readonly EventOccurrence[] | undefined
+  /** 点「恢复」——把被取消的那一次放回系列（走 `deleteOccurrence`，见页面里的实现） */
+  onRestoreOccurrence?: ((occurrence: EventOccurrence) => Promise<boolean>) | undefined
   /** 「为谁准备」的候选：当前时间窗口内的日程发生（含重复系列的每一次） */
   parentCandidates?: readonly EventOccurrence[] | undefined
   /** 当前父日程的标题（调用方从它自己那份数据里取）。候选列表里找得到就用候选的 */
@@ -136,10 +140,12 @@ export function EventForm({
   createDefaults,
   loadSource,
   preparations = [],
+  cancelledOccurrences = [],
   parentCandidates = [],
   parentTitle = null,
   onAddPreparation,
   onOpenPreparation,
+  onRestoreOccurrence,
   onDeleteOne,
   onDeleteSeries,
   onRevertOccurrence,
@@ -169,6 +175,9 @@ export function EventForm({
   const [indexError, setIndexError] = useState<string | null>(null)
 
   const [prepOpen, setPrepOpen] = useState(false)
+  const [cancelledOpen, setCancelledOpen] = useState(false)
+  /** 正在恢复的那一条（`null` = 没有在恢复）—— 恢复没有乐观更新，所以要给出「在进行」的样子 */
+  const [restoringId, setRestoringId] = useState<string | null>(null)
   const [parentOpen, setParentOpen] = useState(false)
   const [parent, setParent] = useState<{ id: string; forOccurrenceAt: string | null } | null>(
     initial.parent,
@@ -519,6 +528,34 @@ export function EventForm({
      */
     onClose()
     await submit.run(action)
+  }
+
+  /**
+   * 恢复被取消的那一次（「已取消」那一行里的「恢复」）。
+   *
+   * ## 为什么它**不**走 `runAction`（那条路是「先关弹窗再等写入」）
+   *
+   * `runAction` 先关弹窗，是因为**弹窗的主体在写完之后就不是原来那条了**
+   * （删除、撤销单次修改都是如此）。而这里恢复的是**列表里的另一条**：
+   * 关掉弹窗等于把用户正要看的东西也关掉，连着恢复几次就得反复开。
+   *
+   * ## 为什么按钮要有「恢复中…」
+   *
+   * 数据层的 `deleteOccurrence` **刻意不做乐观更新**（撤销之后这一次要回到系列的
+   * 权威值，而本地没有那份数据，猜一份就是造数据），代价是点下去要等一个往返。
+   * **没有反馈的等待正是用户最烦的那件事**，所以这里如实画成「恢复中…」并禁掉按钮。
+   */
+  async function restoreOccurrence(occurrence: EventOccurrence): Promise<void> {
+    if (onRestoreOccurrence === undefined) return
+    setError(null)
+    setRestoringId(occurrence.id)
+    try {
+      const ok = await onRestoreOccurrence(occurrence)
+      // 失败的原因由数据层给：写入失败进顶部提示条，版本冲突进「待确认」
+      if (!ok) setError('没能恢复这一次 —— 原因见顶部提示条。')
+    } finally {
+      setRestoringId(null)
+    }
   }
 
   // ── 渲染 ───────────────────────────────────────────────────────────────
@@ -1039,6 +1076,50 @@ export function EventForm({
                     <span className={styles.plus}>＋</span>添加准备
                   </button>
                 )}
+              </div>
+            )}
+          </>
+        )}
+
+        {/* 已取消：被「这一次不上了」取消掉的那几次 +「恢复」。
+            只在**真的有**的时候才出现 —— 空着的时候它是一行没有用的噪音
+            （「准备」那一行不同：它自己就是「＋ 添加准备」的入口，所以空着也有用）。 */}
+        {!isPreparation && mode === 'edit' && cancelledOccurrences.length > 0 && (
+          <>
+            <span className={styles.th}>已取消</span>
+            <span className={styles.td}>
+              <button
+                type="button"
+                className={`${styles.v} ${styles.vBtn}`}
+                onClick={() => setCancelledOpen((v) => !v)}
+                aria-expanded={cancelledOpen}
+              >
+                {`${String(cancelledOccurrences.length)} 条`}
+                <span className={styles.chev} />
+              </button>
+            </span>
+            {cancelledOpen && (
+              <div className={styles.list}>
+                {cancelledOccurrences.map((occurrence) => (
+                  <div key={occurrence.id} className={styles.li}>
+                    <span className={`${styles.bar} ${styles.barMuted}`} />
+                    <span className={styles.liTitle}>
+                      {clock.formatDate(new Date(occurrence.startAt))}{' '}
+                      {weekdayShort(clock.businessDate(new Date(occurrence.startAt)))}{' '}
+                      <span className={styles.num}>
+                        {clock.formatTime(new Date(occurrence.startAt))}
+                      </span>
+                    </span>
+                    <button
+                      type="button"
+                      className={styles.add}
+                      disabled={restoringId !== null}
+                      onClick={() => void restoreOccurrence(occurrence)}
+                    >
+                      {restoringId === occurrence.id ? '恢复中…' : '恢复'}
+                    </button>
+                  </div>
+                ))}
               </div>
             )}
           </>

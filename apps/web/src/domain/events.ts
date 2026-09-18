@@ -144,6 +144,29 @@ export function endAtOf(occ: EventOccurrence): Date {
   return new Date(new Date(occ.startAt).getTime() + occ.durationMin * 60_000)
 }
 
+/**
+ * 一条系列里**被取消的那几次**（「这一次不上了」）。
+ *
+ * ## 为什么它必须单独有一个入口
+ *
+ * `visibleOccurrences()` 把取消掉的那一次滤掉了 —— 那是对的（日历上不该显示
+ * 一件不存在的事）。但**恢复它的入口也得有地方拿到它**，否则「撤销单次修改」
+ * 那个按钮永远见不着（用户按了「这一次不上了」就再也回不来）。
+ * 这就是上面 `visibleOccurrences` 注释里说的「唯一不该过的那条路」。
+ *
+ * ⚠️ **范围如实说明**：它只看得见**已经加载进内存的那些窗口**里的发生
+ * （今天页是自己的范围，日历页是可见的 6 周）。所以取消得**很远**的那一次
+ * 可能不在列表里 —— 与「准备」那一行是同一个口径，不另造一套取数。
+ */
+export function cancelledOccurrencesOf(
+  occurrences: readonly EventOccurrence[],
+  sourceEventId: string,
+): EventOccurrence[] {
+  return occurrences
+    .filter((occ) => occ.sourceEventId === sourceEventId && occ.cancelled)
+    .sort((a, b) => a.startAt.localeCompare(b.startAt))
+}
+
 /* `eachDay`（把日期区间切成按天的窗口）2026-09-13 删掉了：
  * 全项目没有任何地方调用它 —— 「接下来」的备考提示直接用了别的方式。
  * 注释里写着它是为「跨日展示」准备的，但那个用法一直没落地。 */

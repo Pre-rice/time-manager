@@ -14,6 +14,7 @@ import { DayItemList, type FinishKind } from '../components/DayItemList.js'
 import {
   allDayOnDay,
   visibleOccurrences,
+  cancelledOccurrencesOf,
   preparationParentCandidates,
   preparationsForOccurrence,
   preparationsOf,
@@ -85,7 +86,8 @@ export function TodayPage({ onNavigate }: TodayPageProps) {
 
   // ⚠️ 过 `visibleOccurrences()` 滤掉被取消的 —— 契约从 schemaVersion 5 起
   // **照样返回**取消的发生（好让「恢复这一次」做得出来），所以每个视图都要自己滤一次。
-  const events = snapshot.events.kind === 'ready' ? visibleOccurrences(snapshot.events.data) : []
+  const allEvents = snapshot.events.kind === 'ready' ? snapshot.events.data : []
+  const events = visibleOccurrences(allEvents)
   const tasks = snapshot.tasks.kind === 'ready' ? snapshot.tasks.data : []
   const markers = snapshot.markers.kind === 'ready' ? snapshot.markers.data : []
   /**
@@ -487,6 +489,16 @@ export function TodayPage({ onNavigate }: TodayPageProps) {
           )}
           parentCandidates={preparationParentCandidates(events, editing.sourceEventId)}
           onOpenPreparation={(preparation) => setEditing(preparation)}
+          /* ⚠️ 这里必须用**没滤过**的那一份（`allEvents`）：`events` 里已经没有取消掉的那些了 */
+          cancelledOccurrences={cancelledOccurrencesOf(allEvents, editing.sourceEventId)}
+          /*
+           * 「恢复」= 删掉那一条取消例外行（服务端 `deleteOccurrence` 就是干这个的，
+           * 与「撤销单次修改」同一个端点）。成功后数据层会重取窗口，
+           * 于是这一条从「已取消」列表里消失、日程也回到它原来的位置。
+           */
+          onRestoreOccurrence={(occurrence) =>
+            client.deleteOccurrence(editing.sourceEventId, occurrence.recurrenceAt)
+          }
           onAddPreparation={(parent) => {
             // 「＋ 添加准备」→ 关掉这个框，换成「新建准备时段」（类型预设成准备、父已带入）
             setEditing(null)
