@@ -45,13 +45,20 @@ function run(args) {
   })
 }
 
-/** 从各包输出里读真实测试数（形如「apps/server test:  Tests  155 passed」） */
+/**
+ * 从各包输出里读真实测试数（形如「apps/server test:  Tests  155 passed | 40 skipped」）。
+ *
+ * ⚠️ **跳过也要读出来**：服务端大部分用例带 `describe.skipIf(!hasDatabase)`，
+ * 而 CI（`.github/workflows/clients.yml`）与 Vercel 都没有 DATABASE_URL ——
+ * 那边跑出来的「全绿」其实是「大半没跑」。跳过数不显示的话，
+ * 这条命令就会跟着一起骗人。
+ */
 function testCounts(output) {
   const counts = new Map()
   for (const line of output.split('\n')) {
-    const match = /^(\S+) test:\s+Tests\s+(\d+) passed/.exec(line)
+    const match = /^(\S+) test:\s+Tests\s+(\d+) passed(?:\s*\|\s*(\d+) skipped)?/.exec(line)
     if (match?.[1] !== undefined && match[2] !== undefined) {
-      counts.set(match[1], Number(match[2]))
+      counts.set(match[1], { passed: Number(match[2]), skipped: Number(match[3] ?? 0) })
     }
   }
   return counts
@@ -66,7 +73,8 @@ for (const step of STEPS) {
 }
 
 const tests = testCounts(results.find((r) => r.name === 'test')?.output ?? '')
-const total = [...tests.values()].reduce((sum, n) => sum + n, 0)
+const totalPassed = [...tests.values()].reduce((sum, t) => sum + t.passed, 0)
+const totalSkipped = [...tests.values()].reduce((sum, t) => sum + t.skipped, 0)
 const stamp = new Date().toLocaleString('sv-SE', { timeZone: 'Asia/Shanghai' })
 
 console.log('\n══════ pnpm verify ══════')
@@ -77,9 +85,12 @@ for (const result of results) {
 
 if (tests.size > 0) {
   console.log('\n测试数（从各包输出里读出来的，不用手抄）：')
-  for (const [pkg, count] of tests) console.log(`  ${pkg.padEnd(18)} ${count}`)
+  for (const [pkg, t] of tests) {
+    const skipped = t.skipped > 0 ? `   （跳过 ${t.skipped}）` : ''
+    console.log(`  ${pkg.padEnd(18)} ${t.passed}${skipped}`)
+  }
   console.log(`  ${'─'.repeat(19)}`)
-  console.log(`  ${'合计'.padEnd(16)} ${total}`)
+  console.log(`  ${'合计'.padEnd(16)} ${totalPassed}`)
 }
 
 console.log(`\n时间：${stamp}（Asia/Shanghai）`)
@@ -89,4 +100,14 @@ if (failed.length > 0) {
   console.log(`\n❌ 以下步骤失败：${failed.map((r) => r.name).join('、')}`)
   process.exit(1)
 }
+
+if (totalSkipped > 0) {
+  // 有跳过就**不说「全绿」** —— 那正是 CI 上「大半没跑却显示通过」的成因
+  console.log(
+    `\n⚠️ 有 ${totalSkipped} 个用例被跳过（多半是缺 DATABASE_URL：集成测试要真实库）。` +
+      `\n   这种情况下「通过」只代表跑过的那些通过了。`,
+  )
+  process.exit(0)
+}
+
 console.log('\n✅ 全绿')
