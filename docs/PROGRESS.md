@@ -91,9 +91,7 @@ pnpm --filter web smoke       # 端到端冒烟（要上面两个都起着）
 
 ### 🔴 待定的一项：CI 里跑真实的集成测试（**要你选**）
 
-⚠️ **先纠正一个容易读错的前提**：**这个仓库还没有远端**（`git remote -v` 是空的），
-所以 `.github/workflows/clients.yml` **从来没跑过** —— 下面说的「红」都是**推上 GitHub 之后**才会发生的事。
-**今天真正在跑的门禁是本机那两条**：`pnpm verify --strict` 与 `pnpm --filter web smoke`。
+⚠️ **先纠正一个容易读错的前提**：**这个仓库还没有远端**（`git remote -v` 是空的），所以 `.github/workflows/clients.yml` **从来没跑过** —— 下面说的「红」都是**推上 GitHub 之后**才会发生的事。**今天真正在跑的门禁是本机那两条**：`pnpm verify --strict` 与 `pnpm --filter web smoke`。
 
 **那份配置将来会怎么跑**：契约 job 跑 `pnpm verify --strict` —— **跳过数不为 0 就是红**。
 而服务端 12 处 `describe.skipIf(!hasDatabase)` 覆盖 **114 个用例**，
