@@ -25,3 +25,15 @@ apps/desktop/src-tauri/Cargo.lock
 #    解析器再也找不到 `var semesters = JSON.parse(…)`，6 个测试当场变红。
 packages/shared/src/fudan/__fixtures__/
 packages/shared/src/elearning/__fixtures__/
+
+# ⚠️ **这个文件不能被格式化**（2026-09-18 实测）。
+#
+# `playwright-cli run-code --filename` 的硬要求是：**整个文件恰好是一个函数表达式**
+# —— 它把文件内容包进一对括号里再求值（见它自己的 `running-code.md`：
+# "The code must be a single function expression, it is wrapped in (...) and evaluated"）。
+#
+# 而 prettier 的 no-semi 模式会给「以箭头函数开头的表达式语句」补一个**前导分号**
+# （ASI 保护）。一补就变成 `(;async (page) => …)` → 立刻 `SyntaxError: Unexpected token ';'`。
+# 试过：加 `// prettier-ignore`、换 `async page =>`、用逗号表达式包一层 —— **prettier 都会补**。
+# 所以只能整个文件不格式化。**它里面的风格由人维护。**
+apps/web/scripts/smoke.mjs
