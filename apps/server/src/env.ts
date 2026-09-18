@@ -71,6 +71,3 @@ export function parseEnv(source: Record<string, string | undefined>): Env {
   }
   return Object.freeze(result.data)
 }
-
-/** 业务时区换算器所需的 tzid —— 由 parseEnv 保证是合法字符串，合法性在 createBusinessTimeZone 处校验 */
-export const APP_TIMEZONE_KEY = 'APP_TIMEZONE' as const

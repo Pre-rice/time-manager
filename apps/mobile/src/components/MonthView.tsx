@@ -3,12 +3,7 @@ import type { CalendarMarker, EventType } from '@tm/shared/contracts'
 import { useTheme } from '../theme/useTheme.js'
 import { AppText, Dot, Tap } from './primitives.js'
 import { typeColor } from '../theme/tokens.js'
-import {
-  WEEKDAY_HEADS,
-  dayOfWeek,
-  daysInMonth,
-  firstDayOfWeekOfMonth,
-} from '../data/time.js'
+import { WEEKDAY_HEADS, dayOfWeek, daysInMonth, firstDayOfWeekOfMonth } from '../data/time.js'
 
 /**
  * 月视图 —— **手机也做**（用户决定 A3）。
@@ -150,15 +145,17 @@ export function MonthView({
                       variant="caption"
                       numeric
                       weight={isToday ? 'semibold' : 'regular'}
-                      color={
-                        isToday && !holiday && !adjusted ? theme.colors.accent : dayTextColor
-                      }
+                      color={isToday && !holiday && !adjusted ? theme.colors.accent : dayTextColor}
                     >
                       {day}
                     </AppText>
                     {/* 有重要日程 → 星标（用户决定 A3） */}
                     {important && (
-                      <AppText variant="micro" color={theme.colors.typeExam} style={{ marginLeft: 1 }}>
+                      <AppText
+                        variant="micro"
+                        color={theme.colors.typeExam}
+                        style={{ marginLeft: 1 }}
+                      >
                         ★
                       </AppText>
                     )}
@@ -238,17 +235,6 @@ export function MonthHeader({
       </Tap>
     </View>
   )
-}
-
-/** 导出一个便于测试的纯函数版本（月视图的格子生成） */
-export function monthCells(year: number, month: number): (number | null)[] {
-  const leading = firstDayOfWeekOfMonth(year, month)
-  const total = daysInMonth(year, month)
-  const cellCount = Math.ceil((leading + total) / 7) * 7
-  return Array.from({ length: cellCount }, (_, i) => {
-    const day = i - leading + 1
-    return day >= 1 && day <= total ? day : null
-  })
 }
 
 /** 某月里所有业务日期（供月视图预取一周/一月的数据） */

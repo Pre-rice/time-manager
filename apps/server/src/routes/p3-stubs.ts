@@ -50,10 +50,6 @@ const pendingItemsResponseSchema = z.object({
 })
 export type PendingItemsResponse = z.infer<typeof pendingItemsResponseSchema>
 
-const NOT_IMPLEMENTED_MESSAGE =
-  'AI 提取尚未接入（P3 实现）。这个响应是形状占位：items 为空是真的，' +
-  '因为现在没有任何待确认条目。'
-
 export const p3StubRoutes = new Hono<{ Variables: AppVariables }>()
   .post('/ai/extract', requireAuth, (c) => {
     try {
@@ -87,6 +83,3 @@ export const p3StubRoutes = new Hono<{ Variables: AppVariables }>()
       return handleServiceError(c, cause)
     }
   })
-
-/** 供测试引用：这两个端点对外承诺的「未接入」文案 */
-export const P3_STUB_MESSAGE = NOT_IMPLEMENTED_MESSAGE

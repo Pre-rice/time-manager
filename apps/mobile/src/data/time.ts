@@ -29,10 +29,6 @@ export function setBusinessTimeZone(nextTzid: string): void {
   tz = createBusinessTimeZone(nextTzid)
 }
 
-export function getBusinessTimeZone() {
-  return tz
-}
-
 export function currentTzid(): string {
   return tzid
 }
@@ -155,17 +151,4 @@ export function humanizeDuration(minutes: number): string {
   const h = Math.floor(minutes / 60)
   const m = minutes % 60
   return m === 0 ? `${h} 小时` : `${h} 小时 ${m} 分`
-}
-
-/** DDL 的说法：今天 22:00 / 明天 09:00 / 3 月 10 日 */
-export function deadlineLabel(deadlineIso: string, today: string, now: Date): string {
-  const date = businessDateOf(new Date(deadlineIso))
-  const rel = relativeDayLabel(date, today)
-  if (date === today) return `今天 ${clockOf(new Date(deadlineIso))}`
-  if (rel === '明天' || rel === '后天' || rel === '昨天') {
-    return `${rel} ${clockOf(new Date(deadlineIso))}`
-  }
-  // 已过去的天数用「逾期 N 天」，但不在这里判断——交给调用方（它知道 today）
-  void now
-  return rel
 }

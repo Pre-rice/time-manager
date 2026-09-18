@@ -100,10 +100,12 @@ const pendingBackground = new Set<Promise<unknown>>()
 /** 与 `AppDeps.background` 同形：收下任务，并在它结束时从集合里摘掉 */
 export function collectBackground(task: Promise<unknown>): void {
   pendingBackground.add(task)
-  void task.finally(() => pendingBackground.delete(task)).catch(() => {
-    // 任务的失败已经由被测代码自己记进 job_runs / ingest_failures；
-    // 这里只是收集器的收尾，不能让它变成一条 unhandled rejection。
-  })
+  void task
+    .finally(() => pendingBackground.delete(task))
+    .catch(() => {
+      // 任务的失败已经由被测代码自己记进 job_runs / ingest_failures；
+      // 这里只是收集器的收尾，不能让它变成一条 unhandled rejection。
+    })
 }
 
 /**
@@ -217,12 +219,4 @@ export async function createTestActor(db: Database = testDb): Promise<TestActor>
  */
 export async function deleteTestActor(actor: TestActor, db: Database = testDb): Promise<void> {
   await db.delete(users).where(eq(users.id, actor.userId))
-}
-
-/** 断言某个从库里读出来的时刻等于给定的 UTC ISO 串 */
-export function expectIso(actual: string | null, expectedIso: string): void {
-  if (actual === null) throw new Error(`期望 ${expectedIso}，实际是 null`)
-  if (new Date(actual).toISOString() !== new Date(expectedIso).toISOString()) {
-    throw new Error(`期望 ${expectedIso}，实际是 ${actual}`)
-  }
 }

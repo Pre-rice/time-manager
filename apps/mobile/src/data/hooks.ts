@@ -1,4 +1,3 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   CONTRACT_SCHEMA_VERSION,
   createEventRequestSchema,
@@ -25,7 +24,7 @@ import {
   type UpdateGoalRequest,
   type UpdateTaskRequest,
 } from '@tm/shared/contracts'
-import { ApiCallError, callApi, client, describeApiError } from './api-client.js'
+import { callApi, client } from './api-client.js'
 import { USE_FIXTURES } from './config.js'
 import { asyncStorageAdapter } from './storage.js'
 import { cacheKey } from '@tm/shared/data'
@@ -240,68 +239,6 @@ export type MutationOutcome =
   | { kind: 'failed'; message: string; retriable: boolean }
   | { kind: 'conflict'; message: string; client: unknown; server: unknown }
 
-function outcomeFromError(error: unknown): MutationOutcome {
-  if (error instanceof ApiCallError) {
-    if (error.code === 'conflict') {
-      const details = (error.details ?? {}) as { client?: unknown; server?: unknown }
-      return {
-        kind: 'conflict',
-        message: error.message,
-        client: details.client ?? null,
-        server: details.server ?? null,
-      }
-    }
-    return { kind: 'failed', message: describeApiError(error), retriable: error.retriable }
-  }
-  return {
-    kind: 'failed',
-    message: error instanceof Error ? error.message : String(error),
-    retriable: false,
-  }
-}
-
-/**
- * 乐观更新的写入口。
- *
- * 六条规则里这条函数负责其中三条（§三）：
- *   规则 2 —— 乐观结果先落到界面（`apply`）
- *   规则 6 —— 失败时**撤销界面上的乐观结果**并说明原因（不是静默回退）
- *   规则 4 —— 冲突时交出两版数据，由用户决定
- *
- * ⚠️ 规则 3「编辑中的记录冻结」**不在这一层**：那是界面态（哪个编辑框开着），
- * 由界面把「正在编辑的 id」传给刷新逻辑。
- *
- * @param apply 立即把乐观结果写进界面，返回一个**撤销函数**
- * @param send 真正打服务端
- */
-export function useOptimisticMutation<R>(options: {
-  apply: () => () => void
-  send: () => Promise<R>
-  onSuccess?: (result: R) => void
-}): { run: () => Promise<MutationOutcome>; pending: boolean } {
-  const [pending, setPending] = useState(false)
-  const optionsRef = useRef(options)
-  optionsRef.current = options
-
-  const run = useCallback(async (): Promise<MutationOutcome> => {
-    const rollback = optionsRef.current.apply()
-    setPending(true)
-    try {
-      const result = await optionsRef.current.send()
-      optionsRef.current.onSuccess?.(result)
-      return { kind: 'ok' }
-    } catch (error) {
-      // 规则 6：撤销界面上的乐观结果
-      rollback()
-      return outcomeFromError(error)
-    } finally {
-      setPending(false)
-    }
-  }, [])
-
-  return { run, pending }
-}
-
 /**
  * 写操作的**本地假实现**（`USE_FIXTURES` 时用）。
  *
@@ -454,16 +391,4 @@ export async function fetchServerTimezone(): Promise<string | null> {
      */
     return null
   }
-}
-
-/** 让 `useEffect` 里的异步回调能判断组件是否还挂着 */
-export function useMountedRef(): { readonly current: boolean } {
-  const ref = useRef(true)
-  useEffect(() => {
-    ref.current = true
-    return () => {
-      ref.current = false
-    }
-  }, [])
-  return ref
 }

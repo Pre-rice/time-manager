@@ -1,37 +1,7 @@
-import type { Context } from 'hono'
-import type { ContentfulStatusCode } from 'hono/utils/http-status'
-import type { ApiError, ApiErrorCode } from '@tm/shared/contracts'
-
 /**
- * 统一错误响应 —— 全项目**唯一**构造错误响应体的地方。
- *
- * 与 `docs/契约基线.md` §2.1 的形状逐字对应：`error.code` 机器可读、
- * `error.message` 人可读、`error.details` 放**原始信息**（不概括、不吞掉）。
- *
- * 为什么抽成模块而不是各处 `c.json(...)`：形状一旦有第二处手写，两处必然漂移，
- * 而客户端是按形状解析的。
+ * 服务端的**错误类型** —— 每种错误带一个 `code`，由 `routes/_shared.ts` 的
+ * `handleServiceError` 统一翻成响应（那才是构造响应体的唯一地方）。
  */
-export function apiError(
-  code: ApiErrorCode,
-  message: string,
-  details?: unknown,
-): ApiError {
-  // exactOptionalPropertyTypes 下不能写 `details: undefined`，要么带上要么不带
-  return details === undefined
-    ? { error: { code, message } }
-    : { error: { code, message, details } }
-}
-
-/** 构造错误响应。状态码必须由调用方显式给出 —— 不在这里猜。 */
-export function errorResponse(
-  c: Context,
-  status: ContentfulStatusCode,
-  code: ApiErrorCode,
-  message: string,
-  details?: unknown,
-) {
-  return c.json(apiError(code, message, details), status)
-}
 
 /**
  * 并发冲突 —— 服务端版本比客户端提交的基线新。

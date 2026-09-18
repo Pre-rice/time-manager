@@ -1,5 +1,4 @@
 import type { CalendarMarker } from '@tm/shared/contracts'
-import { businessDateOf } from './time.js'
 
 /**
  * 日历标识（放假 / 调休 / 自定义）的取用与展示口径。
@@ -41,22 +40,8 @@ export function dayBadge(markers: readonly CalendarMarker[] | undefined): '休' 
   return null
 }
 
-/** 某一天有没有自定义特殊日期（日历上用一个小圆点表示） */
-export function hasCustomMarker(markers: readonly CalendarMarker[] | undefined): boolean {
-  return markers?.some((m) => m.kind === 'custom') ?? false
-}
-
 /** 标识的可读说明（无障碍标签与详情面板用）。没有标识时返回 `null` */
 export function describeMarkers(markers: readonly CalendarMarker[] | undefined): string | null {
   if (markers === undefined || markers.length === 0) return null
   return markers.map((m) => m.label).join('、')
-}
-
-/**
- * 某个 UTC 时刻落在哪一天（业务日期）。
- *
- * 把日程归到日历格子里时用它。**不自己拼日期** —— 换算只在 `./time.ts` 一处。
- */
-export function dateOfInstant(iso: string): string {
-  return businessDateOf(new Date(iso))
 }

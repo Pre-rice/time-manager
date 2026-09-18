@@ -157,7 +157,9 @@ function unavailableFrom(cause: unknown, what: string): SecureStoreUnavailableEr
  * 与 `src/api.ts` 的「延迟创建客户端」同一条理由：
  * 导入即炸会让测试连 import 这个文件都做不到，而配置/能力问题应当在调用点报出来。
  */
-export function createSecureStoreTokenStore(loader: SecureStoreLoader = loadSecureStore): SessionTokenStore {
+export function createSecureStoreTokenStore(
+  loader: SecureStoreLoader = loadSecureStore,
+): SessionTokenStore {
   /** 加载一次、缓存住。`null` = 已确认不可用（不重复加载、不重复探测） */
   let resolved: { store: SecureStoreModule } | { reason: string } | null = null
 
@@ -222,24 +224,3 @@ export function createSecureStoreTokenStore(loader: SecureStoreLoader = loadSecu
 
 /** 生产用的那一个实例（`expo-secure-store` 实现） */
 export const secureStoreTokenStore: SessionTokenStore = createSecureStoreTokenStore()
-
-/** 保存会话 token。**存不下就抛** —— 不静默换成别的载体 */
-export async function saveSessionToken(token: string): Promise<void> {
-  await secureStoreTokenStore.save(token)
-}
-
-/**
- * 读会话 token。
- *
- * 返回的是**带可用性标记的结果**，不是裸的 `string | null`：
- * 后者会把「这台设备没有安全区」与「这台设备上没人登录」压成同一个 `null`，
- * 而这两件事对用户要说的话完全不同（一个该提示环境受限，一个该显示登录界面）。
- */
-export async function readSessionToken(): Promise<SessionTokenReadResult> {
-  return await secureStoreTokenStore.read()
-}
-
-/** 清除会话 token。**删不掉就抛** —— 否则会留下一个「以为已登出」的活凭据 */
-export async function clearSessionToken(): Promise<void> {
-  await secureStoreTokenStore.clear()
-}

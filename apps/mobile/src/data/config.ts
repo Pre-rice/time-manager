@@ -29,7 +29,3 @@ export const DEFAULT_TZID = 'Asia/Shanghai'
  * 界面**不需要**知道这件事：数据层会把来源标成 `fixture`，顶部显示「示例数据」。
  */
 export const USE_FIXTURES = true
-
-/** 日程块每小时高度档位（B3：手机固定一档，但保留可调） */
-export type HourHeightPreference = 'compact' | 'standard' | 'loose'
-export const DEFAULT_HOUR_HEIGHT_PREFERENCE: HourHeightPreference = 'standard'
