@@ -7,7 +7,8 @@ import {
   useState,
   type ReactNode,
 } from 'react'
-import { createQueryClient, type AppSnapshot, type QueryClient } from '../data/queryClient.js'
+import { createQueryClient } from '../data/queryClient.js'
+import type { AppSnapshot, QueryClient } from '../data/queryClient/types.js'
 import { createDataSource, resolveDataSourceKind, type DataSourceKind } from '../data/source.js'
 import { createStorage, type StorageResolution } from '../data/storage.js'
 import { createClock, type Clock } from '../domain/time.js'

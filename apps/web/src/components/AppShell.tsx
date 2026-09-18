@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import type { PendingConflict } from '../data/queryClient.js'
+import type { PendingConflict } from '../data/queryClient/types.js'
 import type { ViewKey } from '../App.js'
 import { ConflictBanner } from './ConflictBanner.js'
 import { WriteErrorBanner } from './WriteErrorBanner.js'

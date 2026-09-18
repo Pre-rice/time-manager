@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import type { LoadState, LoadError } from '../data/queryClient.js'
+import type { LoadState, LoadError } from '../data/queryClient/types.js'
 import { STALE_AFTER_MS } from '../styles/tokens.js'
 import { formatRelative } from '../domain/time.js'
 import styles from './DataState.module.css'

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { CredentialStatus, CredentialStatusResponse } from '@tm/shared/contracts'
-import { CREDENTIAL_ERROR_ID, createQueryClient, type QueryClient } from './queryClient.js'
+import { createQueryClient } from './queryClient.js'
+import { CREDENTIAL_ERROR_ID, type QueryClient } from './queryClient/types.js'
 import { MemoryStorageAdapter } from './storage.js'
 import { MockApiClient, createMockApiClient } from './mock/mockApiClient.js'
 import { createClock, type Clock } from '../domain/time.js'

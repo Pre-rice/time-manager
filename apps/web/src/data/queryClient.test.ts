@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { CONTRACT_SCHEMA_VERSION, type EventOccurrence } from '@tm/shared/contracts'
-import { createQueryClient, type QueryClient } from './queryClient.js'
+import { createQueryClient } from './queryClient.js'
+import type { QueryClient } from './queryClient/types.js'
 import { MemoryStorageAdapter, type StorageAdapter } from './storage.js'
 import { createMockApiClient } from './mock/mockApiClient.js'
 import { createClock } from '../domain/time.js'

@@ -5,7 +5,7 @@ import {
   type PutFudanCredentialRequest,
 } from '@tm/shared/contracts'
 import { useAppSnapshot, useRuntime } from '../app/runtime.js'
-import { CREDENTIAL_ERROR_ID, type LoadState } from '../data/queryClient.js'
+import { CREDENTIAL_ERROR_ID, type LoadState } from '../data/queryClient/types.js'
 import { Field, FormError, useSubmitState } from './Dialog.js'
 import styles from './FudanCredentialForm.module.css'
 

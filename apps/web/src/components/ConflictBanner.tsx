@@ -1,4 +1,4 @@
-import type { PendingConflict } from '../data/queryClient.js'
+import type { PendingConflict } from '../data/queryClient/types.js'
 import { eventRowSchema } from '@tm/shared/contracts'
 import styles from './Banners.module.css'
 
