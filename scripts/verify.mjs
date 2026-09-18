@@ -65,16 +65,22 @@ function markdownFiles(dir, out = []) {
 
 function checkDocs() {
   const problems = []
-  for (const file of markdownFiles('.')) {
-    const lines = readFileSync(file, 'utf8').split(/\r?\n/)
-
-    const limit = DOC_LINE_LIMITS.get(file)
-    if (limit !== undefined && lines.length > limit) {
+  // 行数按 DOC_LINE_LIMITS 的顺序读，便于原样打印（顺序 = 冷启动的阅读顺序）
+  const sizes = [...DOC_LINE_LIMITS].map(([file, limit]) => ({
+    file,
+    limit,
+    lines: readLines(file).length,
+  }))
+  for (const { file, limit, lines } of sizes) {
+    if (lines > limit) {
       problems.push(
-        `${file} 有 ${lines.length} 行，超过上限 ${limit} —— 要么砍，要么改上限（改上限是设计决策，得先问）`,
+        `${file} 有 ${lines} 行，超过上限 ${limit} —— 要么砍，要么改上限（改上限是设计决策，得先问）`,
       )
     }
+  }
 
+  for (const file of markdownFiles('.')) {
+    const lines = readLines(file)
     if (STATUS_EXEMPT_FILES.has(file)) continue
     if (STATUS_EXEMPT_DIRS.some((dir) => file.startsWith(dir))) continue
     if (lines.slice(0, 20).some((line) => line.includes(FILE_EXEMPT))) continue
@@ -89,7 +95,14 @@ function checkDocs() {
       )
     })
   }
-  return problems
+  return { problems, sizes }
+}
+
+/** 行数按「最后一行有没有换行」都算同一件事处理（否则末尾那个换行会多算一行） */
+function readLines(file) {
+  return readFileSync(file, 'utf8')
+    .replace(/\r?\n$/, '')
+    .split(/\r?\n/)
 }
 
 const STEPS = [
@@ -148,7 +161,18 @@ for (const step of STEPS) {
 
 process.stdout.write('\n───── 文档门禁（行数上限 + 状态只写一处）─────\n')
 const docsStartedAt = Date.now()
-const docProblems = checkDocs()
+const { problems: docProblems, sizes: docSizes } = checkDocs()
+for (const { file, limit, lines } of docSizes) {
+  const mark = lines > limit ? '✗' : '·'
+  console.log(`  ${mark} ${file.padEnd(24)} ${String(lines).padStart(4)} / ${limit}`)
+}
+const sum = (list, key) => list.reduce((total, item) => total + item[key], 0)
+const readAlways = docSizes.slice(0, 3)
+const withProgress = docSizes.slice(0, 4)
+console.log(
+  `    必读三份 ${sum(readAlways, 'lines')}（上限 ${sum(readAlways, 'limit')}）｜` +
+    `加 PROGRESS ${sum(withProgress, 'lines')}（上限 ${sum(withProgress, 'limit')}）`,
+)
 for (const problem of docProblems) console.log(`  ✗ ${problem}`)
 if (docProblems.length === 0) console.log('  ✓ 通过（行数在上限内；现行文档里没有状态词）')
 results.push({

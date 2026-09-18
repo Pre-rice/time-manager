@@ -20,13 +20,18 @@
 
 ## 现在好不好：`pnpm verify`
 
-`pnpm verify` 的完整输出（2026-09-18 17:07）：
+`pnpm verify` 的输出（2026-09-18 17:11；文档门禁的行数明细省略，跑一次就有）：
 
 ```
-✅ typecheck  exit 0     7.3s
+───── 文档门禁（行数上限 + 状态只写一处）─────
+    必读三份 495（上限 520）｜加 PROGRESS 664（上限 700）
+  ✓ 通过（行数在上限内；现行文档里没有状态词）
+
+══════ pnpm verify ══════
+✅ typecheck  exit 0     7.4s
 ✅ lint       exit 0     0.5s
-✅ test       exit 0   115.5s
-✅ docs       exit 0     0.0s      ← 文档门禁（行数上限 + 状态只写一处）
+✅ test       exit 0   112.3s
+✅ docs       exit 0     0.0s
 
 测试数（从各包输出里读出来的，不用手抄）：
   packages/shared    210
@@ -35,6 +40,8 @@
   apps/web           157
   ───────────────────
   合计               636
+
+时间：2026-09-18 17:11:07（Asia/Shanghai）
 
 ✅ 全绿
 ```
