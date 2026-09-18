@@ -16,6 +16,19 @@ import * as schema from './schema.js'
  *   2. 换成 `neon-serverless`（WebSocket）驱动，改这个文件一行
  * 本项目把「唯一约束 + UPSERT」作为并发正确性的主要保障（见 ARCHITECTURE.md），
  * 对交互式事务的依赖很低，故先用 neon-http。
+ *
+ * ⛔ **上面那句「改这个文件一行」是错的 —— 2026-09-18 实测推翻了它。**
+ * 换成 WebSocket 驱动之后，`apps/server/src/services/events.ts` 里两处
+ * `db.batch([...])`（软删级联、例外行 upsert）**立刻全崩**：`this.db.batch is not a function`，
+ * 13 个集成用例当场失败。实测：只有 `drizzle-orm/neon-http` 的 session 有 `batch`；
+ * `neon-serverless` 与 `node-postgres` 都没有。
+ * 所以**「换驱动」不是一行的事**：要么动核心写入路径，要么碰 drizzle 的私有 API
+ * （`query._prepare()` / `mapResult`）—— 后者的形状差别正是 `mapResult` 要处理的。
+ * 结论：本文件**保持 neon-http 不动**；要让集成测试跑到本机 Postgres 上，
+ * 得先把这件事定下来（见 `docs/PROGRESS.md` 的待办）。
+ *
+ * （顺带记一条**已验证**的路，免得下次重新试：Neon 官方的 `wsproxy` 确实能让
+ * WebSocket 驱动连上本机 Postgres —— 卡点只在 `batch` 这一个方法上。）
  */
 export type Database = ReturnType<typeof createDb>
 

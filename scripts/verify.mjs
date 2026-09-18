@@ -15,6 +15,12 @@
  * - **不跑**端到端冒烟（`pnpm --filter web smoke`）：那个要先起 server + web 两个服务，
  *   属于「跑起来之后」的验收，见 `docs/PROGRESS.md` 的「怎么跑起来」
  *
+ * ## `--strict`：**有跳过就算失败**
+ *
+ * 服务端一大半用例带 `describe.skipIf(!hasDatabase)` —— 没有 `DATABASE_URL` 时它们
+ * **不跑**，而「不跑」不能算通过（这正是 CI 上「大半没跑却显示绿」的成因）。
+ * 所以 CI 用 `pnpm verify --strict`：跳过数 > 0 直接退出码 1。
+ *
  * 退出码：任何一步非 0 就是 1（可以直接当 CI 用）。
  */
 import { spawn } from 'node:child_process'
@@ -151,6 +157,8 @@ function testCounts(output) {
   return counts
 }
 
+const STRICT = process.argv.includes('--strict')
+
 const results = []
 for (const step of STEPS) {
   process.stdout.write(`\n───── pnpm ${step.args.join(' ')} ─────\n`)
@@ -219,6 +227,14 @@ if (totalSkipped > 0) {
     `\n⚠️ 有 ${totalSkipped} 个用例被跳过（多半是缺 DATABASE_URL：集成测试要真实库）。` +
       `\n   这种情况下「通过」只代表跑过的那些通过了。`,
   )
+  if (STRICT) {
+    console.log(
+      '\n❌ --strict：跳过数不为 0 即失败。' +
+        '\n   想让它真跑起来：把测试库连接串放进环境变量 DATABASE_URL' +
+        '（CI 上是仓库 secret `TEST_DATABASE_URL`，见 .github/workflows/clients.yml）。',
+    )
+    process.exit(1)
+  }
   process.exit(0)
 }
 
