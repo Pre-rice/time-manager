@@ -20,12 +20,13 @@
 
 ## 现在好不好：`pnpm verify`
 
-`pnpm verify` 的完整输出（2026-09-18 17:03）：
+`pnpm verify` 的完整输出（2026-09-18 17:07）：
 
 ```
 ✅ typecheck  exit 0     7.3s
 ✅ lint       exit 0     0.5s
-✅ test       exit 0   111.8s
+✅ test       exit 0   115.5s
+✅ docs       exit 0     0.0s      ← 文档门禁（行数上限 + 状态只写一处）
 
 测试数（从各包输出里读出来的，不用手抄）：
   packages/shared    210

@@ -11,12 +11,86 @@
  *
  * - 跑：`typecheck` → `lint` → `test`（三样都跑完，**不因前一步失败而跳过后面** ——
  *   一次就知道全部问题，而不是修一个再跑一遍）
+ * - 跑：**文档门禁**（行数上限 + 「状态只写一处」），见下方 `checkDocs()`
  * - **不跑**端到端冒烟（`pnpm --filter web smoke`）：那个要先起 server + web 两个服务，
  *   属于「跑起来之后」的验收，见 `docs/PROGRESS.md` 的「怎么跑起来」
  *
  * 退出码：任何一步非 0 就是 1（可以直接当 CI 用）。
  */
 import { spawn } from 'node:child_process'
+import { readFileSync, readdirSync } from 'node:fs'
+
+/**
+ * 文档门禁 —— 把「文档体系」的两条规矩从**纪律**变成**会失败的检查**。
+ *
+ * 起因（2026-09-18）：这一天里抓到两处真实的过期状态 —— `ARCHITECTURE.md` 写着
+ * 「elearning 完全没做」（其实早已跑通）、`docs/PROGRESS.md` 写着「只差你点一次同步」
+ * （其实你早点过了）。**同一个事实有两个家，必然有一个先过期。**
+ *
+ * ⚠️ 这里是**失败**而不是**警告**，是故意的：本项目刚吃过一次「打印一句『暂无 lint』
+ * 而退出码 0」的亏 —— 警告没人读。
+ *
+ * 想绕过时不许偷偷改这里：要么改文档，要么**改阈值/词表 —— 那是设计决策，先问用户**。
+ */
+const DOC_LINE_LIMITS = new Map([
+  ['AGENTS.md', 160],
+  ['ARCHITECTURE.md', 210],
+  ['docs/决策日志.md', 150],
+  ['docs/PROGRESS.md', 180],
+  ['docs/代码地图.md', 200],
+  ['docs/界面工作流.md', 130],
+])
+
+/** 「做到哪了」只允许写在这两份里（一份是现状，一份是留档） */
+const STATUS_EXEMPT_FILES = new Set(['docs/PROGRESS.md', 'docs/PROGRESS-archive.md'])
+
+/** 一次性产物不参与维护，也就不必守这条 */
+const STATUS_EXEMPT_DIRS = ['docs/drafts/']
+
+const STATUS_WORDS = ['已实现', '已落地', '已跑通', '还没做', '未实现']
+
+/** 行尾写 `状态豁免` 放过这一行；文件头 20 行内写 `文档门禁豁免` 放过整个文件（两者都要写理由） */
+const LINE_EXEMPT = '状态豁免'
+const FILE_EXEMPT = '文档门禁豁免'
+
+function markdownFiles(dir, out = []) {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    if (entry.name === 'node_modules' || entry.name === '.git') continue
+    const path = dir === '.' ? entry.name : `${dir}/${entry.name}`
+    if (entry.isDirectory()) markdownFiles(path, out)
+    else if (entry.name.endsWith('.md')) out.push(path)
+  }
+  return out
+}
+
+function checkDocs() {
+  const problems = []
+  for (const file of markdownFiles('.')) {
+    const lines = readFileSync(file, 'utf8').split(/\r?\n/)
+
+    const limit = DOC_LINE_LIMITS.get(file)
+    if (limit !== undefined && lines.length > limit) {
+      problems.push(
+        `${file} 有 ${lines.length} 行，超过上限 ${limit} —— 要么砍，要么改上限（改上限是设计决策，得先问）`,
+      )
+    }
+
+    if (STATUS_EXEMPT_FILES.has(file)) continue
+    if (STATUS_EXEMPT_DIRS.some((dir) => file.startsWith(dir))) continue
+    if (lines.slice(0, 20).some((line) => line.includes(FILE_EXEMPT))) continue
+
+    lines.forEach((line, index) => {
+      if (line.includes(LINE_EXEMPT)) return
+      const hit = STATUS_WORDS.find((word) => line.includes(word))
+      if (hit === undefined) return
+      problems.push(
+        `${file}:${index + 1} 出现「${hit}」—— 状态只写 docs/PROGRESS.md，别处改成指路；` +
+          `确需保留就在行尾写 <!-- 状态豁免：理由 -->`,
+      )
+    })
+  }
+  return problems
+}
 
 const STEPS = [
   { name: 'typecheck', args: ['-r', 'typecheck'] },
@@ -71,6 +145,18 @@ for (const step of STEPS) {
   const result = await run(step.args)
   results.push({ ...step, ...result, seconds: (Date.now() - startedAt) / 1000 })
 }
+
+process.stdout.write('\n───── 文档门禁（行数上限 + 状态只写一处）─────\n')
+const docsStartedAt = Date.now()
+const docProblems = checkDocs()
+for (const problem of docProblems) console.log(`  ✗ ${problem}`)
+if (docProblems.length === 0) console.log('  ✓ 通过（行数在上限内；现行文档里没有状态词）')
+results.push({
+  name: 'docs',
+  code: docProblems.length === 0 ? 0 : 1,
+  output: '',
+  seconds: (Date.now() - docsStartedAt) / 1000,
+})
 
 const tests = testCounts(results.find((r) => r.name === 'test')?.output ?? '')
 const totalPassed = [...tests.values()].reduce((sum, t) => sum + t.passed, 0)
