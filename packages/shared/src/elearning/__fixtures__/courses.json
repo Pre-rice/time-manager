@@ -1,0 +1,55 @@
+[
+  {
+    "id": 90006,
+    "access_restricted_by_date": true
+  },
+  {
+    "id": 900004,
+    "name": "CS99901.04 数据结构",
+    "course_code": "CS99901.04 数据结构",
+    "term": {
+      "id": 30,
+      "name": "2026-2027学年第一学期",
+      "start_at": "2026-08-22T16:00:00Z",
+      "end_at": "2027-01-16T16:00:00Z"
+    }
+  },
+  {
+    "id": 900005,
+    "name": "STAT99902.01 概率论与数理统计",
+    "course_code": "STAT99902.01 概率论与数理统计",
+    "term": {
+      "id": 30,
+      "name": "2026-2027学年第一学期",
+      "start_at": "2026-08-22T16:00:00Z",
+      "end_at": "2027-01-16T16:00:00Z"
+    }
+  },
+  {
+    "id": 90007,
+    "name": "CS99903.10 程序设计 Programming",
+    "course_code": "CS99903.10 程序设计 Programming",
+    "term": {
+      "id": 27,
+      "name": "2025-2026学年第一学期",
+      "start_at": "2025-08-24T16:00:00Z",
+      "end_at": "2026-01-17T16:00:00Z"
+    }
+  },
+  {
+    "id": 900008,
+    "name": "AIE999904.02 人工智能的编程基础 Fundamentals of Artificial Intelligence Programming",
+    "course_code": "AIE999904.02 人工智能的编程基础 Fundamentals of Artificial Intelligence Programming",
+    "term": {
+      "id": 28,
+      "name": "2025-2026学年第二学期",
+      "start_at": "2026-02-21T16:00:00Z",
+      "end_at": "2026-07-11T16:00:00Z"
+    }
+  },
+  {
+    "id": 900009,
+    "name": "一门没有学期信息的课",
+    "course_code": null
+  }
+]

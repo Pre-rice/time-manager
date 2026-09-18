@@ -29,8 +29,16 @@ const envSchema = z.object({
   SESSION_SECRET: z.string().min(32, 'SESSION_SECRET 至少 32 个字符'),
   /** 凭据加密主密钥（复旦密码、AI api_key 共用）。绝不入库、绝不进日志。 */
   CREDENTIAL_MASTER_KEY: z.string().min(32, 'CREDENTIAL_MASTER_KEY 至少 32 个字符'),
-  /** 注册邀请码 */
-  INVITE_CODE: z.string().min(1, 'INVITE_CODE 不能为空'),
+  /*
+   * ⚠️ **`INVITE_CODE` 已删除**（2026-09-17）。
+   *
+   * 它原来是 `z.string().min(1)` 的**必填项**，但**全 `apps/server/src` 零读取点** ——
+   * 邀请码那条比对随「登录与注册合并」一起被删掉之后，这个变量就成了纯粹的负担：
+   * **部署时少填一个就起不来，而它毫无用处**。
+   *
+   * 邀请码本身（以及"公网部署前必须加回来"这件事）记在 `docs/决策日志.md`。
+   * 真要加回来时，别只加环境变量 —— 契约、服务端、客户端与 `.env.example` 要一起改。
+   */
 
   // ── 业务 ────────────────────────────────────────────────────────────────
   /**

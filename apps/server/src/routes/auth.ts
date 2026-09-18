@@ -25,8 +25,20 @@ import type { AppVariables } from '../types.js'
  * | **Web / 桌面** | `httpOnly` + `SameSite=Lax` Cookie（生产加 `Secure`） | 浏览器 |
  * | **Android** | 响应体里的 `token`，客户端存 `expo-secure-store` | App |
  *
- * 所以这里**同时**写 Cookie **并**在响应体里带 `token`（`__token` 字段）。
+ * 所以这里**同时**写 Cookie **并**在响应体里带 `token`。
  * 两件事都做是刻意的 —— 服务端不该猜调用方是哪一端。
+ *
+ * ⚠️ **2026-09-17 更正**：这里原来写的是「带 `token`（**`__token` 字段**）」。
+ * 那句话**误导了很久** —— `__token` 只是 service 层 `LoginResponseWithToken` 的
+ * **内部中转字段**（下划线前缀就是"这字段不属于契约"的意思），**从来没进过响应体**。
+ * 响应体里的字段名是契约里的 **`token`**（`loginResponseSchema`）。
+ *
+ * 更糟的是：在补上 `token` 之前，这句注释**让人以为已经做了** ——
+ * 而实际上 `parse({ user, expiresAt })` 只传了两个字段，**token 根本没进响应体**，
+ * 于是 Android 那条「存 `expo-secure-store`」的设计一直是死的。
+ *
+ * **认下的代价**：token 进响应体 ⇒ 任何能读到响应体的脚本也能拿到它，
+ * `httpOnly` 对 Web 形同虚设。所以 **Web 必须自己保证忽略它**（不许落 `localStorage`）。
  *
  * ⚠️ **`Secure` 只在生产加**：`localhost` 走 http，带 `Secure` 的 Cookie
  * 浏览器直接丢弃 → 本地「登录成功了但下一句就 401」。
@@ -69,14 +81,22 @@ function isSecure(c: Context): boolean {
 }
 
 export const authRoutes = new Hono<{ Variables: AppVariables }>()
-  // ── 注册：邀请码 + 密码哈希 + 直接签发会话 ────────────────────────────────
+  // ── 注册：密码哈希 + 直接签发会话 ────────────────────────────────────────
+  // ⚠️ **邀请码已于 2026-09-14 去掉**（用户定案）。后果：能访问到这个服务的人都能注册。
   .post('/auth/register', zValidator('json', registerRequestSchema, checkValidation), async (c) => {
     try {
       const body = c.req.valid('json')
       const service = new AuthService(c.get('deps'))
-      const result = await service.register(body.username, body.password, body.inviteCode)
+      const result = await service.register(body.username, body.password)
       setSessionCookie(c, result.__token, isSecure(c))
-      return ok(c, loginResponseSchema.parse({ user: result.user, expiresAt: result.expiresAt }))
+      return ok(
+        c,
+        loginResponseSchema.parse({
+          user: result.user,
+          expiresAt: result.expiresAt,
+          token: result.token,
+        }),
+      )
     } catch (cause) {
       return handleServiceError(c, cause)
     }
@@ -89,11 +109,28 @@ export const authRoutes = new Hono<{ Variables: AppVariables }>()
       const service = new AuthService(c.get('deps'))
       const result = await service.login(body.username, body.password)
       setSessionCookie(c, result.__token, isSecure(c))
-      return ok(c, loginResponseSchema.parse({ user: result.user, expiresAt: result.expiresAt }))
+      return ok(
+        c,
+        loginResponseSchema.parse({
+          user: result.user,
+          expiresAt: result.expiresAt,
+          token: result.token,
+        }),
+      )
     } catch (cause) {
       return handleServiceError(c, cause)
     }
   })
+
+  // ── 「进入」（登录与注册合并）**已于 2026-09-14 删除** ─────────────────────
+  //
+  // 用户先定案合并成一个 `enter` 入口，同日又改回来了，原话：
+  // 「登录注册还是要分开，**避免输错用户名**」。
+  // 理由正是合并的副作用：用户名打错一个字母不会报错，而是**默默建了个新账号**。
+  // 他选择用**两个明确的动作**消灭这个坑，而不是靠一个 `created` 提示去补救。
+  //
+  // 端点、契约 schema（`enterRequestSchema` / `enterResponseSchema`）与
+  // `AuthService.enter` 都已一并删除 —— 留着等于那条路还在服务端敞着。
 
   // ── 登出：**真删 session 行**（不是只清 cookie）──────────────────────────
   //

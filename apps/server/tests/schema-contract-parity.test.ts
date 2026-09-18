@@ -2,11 +2,12 @@ import { describe, expect, it } from 'vitest'
 import { getTableColumns } from 'drizzle-orm'
 import { createSelectSchema } from 'drizzle-zod'
 import {
+  currentSemesterSchema,
   eventRowSchema,
   goalRowSchema,
   taskRowSchema,
 } from '@tm/shared/contracts'
-import { events, goals, tasks } from '../src/db/schema.js'
+import { events, goals, semesters, tasks } from '../src/db/schema.js'
 
 /**
  * **契约与表定义的一致性检查** —— 让「契约忘了跟着表改」变成一次测试失败。
@@ -48,11 +49,19 @@ import { events, goals, tasks } from '../src/db/schema.js'
  * - `deletedAt` —— 软删除是**服务端的实现手段**。被软删的记录在所有查询里都
  *   已经被排除，客户端永远看不到 `deletedAt != null` 的行；暴露它只会让人
  *   写出「按 deletedAt 过滤」这种第二套删除语义。
+ * - `occurrenceCancelled` —— 「这一次不上了」的标记，它是**合并算法内部**的东西：
+ *   被取消的那一次在 `listInstances` 里根本不会出现（`applyExceptions` 直接丢掉它），
+ *   所以客户端**永远看不到**这个字段为 `true` 的响应。暴露它只会诱使客户端
+ *   自己再写一遍「哪些发生要被丢掉」的规则 —— 那就是同一件事有两个答案。
+ *   （客户端要「撤销这一次」时打的是 `DELETE /events/:id/occurrence`，
+ *   由服务端按 `recurrenceAt` 找到那条例外行，不需要读这个标记。）
  */
 const DELIBERATELY_HIDDEN: Record<string, readonly string[]> = {
-  events: ['userId', 'deletedAt'],
+  events: ['userId', 'deletedAt', 'occurrenceCancelled'],
   tasks: ['userId', 'deletedAt'],
   goals: ['userId', 'deletedAt'],
+  // `id` / `createdAt` 同样不暴露：学期只有一条，「哪一行」对客户端没有意义
+  semesters: ['id', 'userId', 'createdAt'],
 }
 
 describe('契约 ↔ 表定义一致性', () => {
@@ -71,6 +80,11 @@ describe('契约 ↔ 表定义一致性', () => {
     assertParity('goals', Object.keys(derived.shape), Object.keys(goalRowSchema.shape))
   })
 
+  it('semesters：同上（当前学期）', () => {
+    const derived = createSelectSchema(semesters)
+    assertParity('semesters', Object.keys(derived.shape), Object.keys(currentSemesterSchema.shape))
+  })
+
   it('枚举取值与数据库 CHECK 约束逐字一致', () => {
     // 这几列的取值在数据库侧由 CHECK 约束写死（见 schema.ts 的 ck_events_type /
     // ck_tasks_status / ck_events_source / ck_tasks_source）。
@@ -86,9 +100,13 @@ describe('契约 ↔ 表定义一致性', () => {
       'in_progress',
       'done',
       'cancelled',
+      // 「该做但没做成」—— 界面上的「取消」按钮。它与 cancelled 不同：计入统计的分母
+      'missed',
     ])
-    expect(taskRowSchema.shape.source.options).toEqual(['manual', 'fudan', 'feishu'])
-    expect(eventRowSchema.shape.source.options).toEqual(['manual', 'fudan', 'feishu'])
+    // `elearning` 是 2026-09-18 加的（eLearning 的作业落成待办）——
+    // 两边必须一起改：契约在 `contracts`，CHECK 在 `schema.ts`
+    expect(taskRowSchema.shape.source.options).toEqual(['manual', 'fudan', 'elearning', 'feishu'])
+    expect(eventRowSchema.shape.source.options).toEqual(['manual', 'fudan', 'elearning', 'feishu'])
   })
 
   it('金额/时长类字段的可空性一致（durationMin / targetValue / deadline）', () => {
@@ -101,6 +119,24 @@ describe('契约 ↔ 表定义一致性', () => {
     expect(getTableColumns(events)['durationMin']?.notNull).toBe(false)
     expect(getTableColumns(tasks)['deadline']?.notNull).toBe(false)
     expect(getTableColumns(goals)['targetValue']?.notNull).toBe(false)
+  })
+
+  /**
+   * 单次修改（例外行）与准备时段锚点的三列。
+   *
+   * 这三列**必须两边都可空**：普通日程、准备时段、例外行共用同一张表，
+   * 任何一列变成 NOT NULL 都会立刻让「不是例外行的那些记录」写不进去。
+   * 反过来说，契约里若把某一列写成不可空，客户端会以为它一定有值 ——
+   * 那也是假的。所以两边一起钉住。
+   */
+  it('seriesId / recurrenceId / forOccurrenceAt：表可空，契约也可空', () => {
+    const columns = getTableColumns(events)
+    for (const field of ['seriesId', 'recurrenceId', 'forOccurrenceAt'] as const) {
+      expect(eventRowSchema.shape[field].isNullable(), `契约 eventRowSchema.${field} 必须可空`).toBe(
+        true,
+      )
+      expect(columns[field]?.notNull, `表 events.${field} 必须可空`).toBe(false)
+    }
   })
 })
 

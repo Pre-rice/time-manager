@@ -7,32 +7,59 @@ import {
 } from '@tm/shared/contracts'
 import { requireAuth } from '../middleware/auth.js'
 import { JobsService } from '../services/jobs.js'
+import { FudanSyncService } from '../services/fudanSync.js'
 import { currentUserId, handleServiceError, ok, serializeRow } from './_shared.js'
-import type { AppVariables } from '../types.js'
+import type { AppDeps, AppVariables } from '../types.js'
 
 /**
  * 同步路由。
  *
- * ## ⚠️ P1 阶段 `POST /sync/fudan` **不做真实抓取**，这是刻意的
+ * ## `POST /sync/fudan` 的语义：**已被接受**，不是**已完成**
  *
- * 真实抓取依赖 P1-A 的解析器与 P3 的凭据解密 + 完整 CAS 认证链路。
- * 但**也不能假装成功**（`AGENTS.md` 铁律 2）。所以这里的行为是：
+ * 契约（`docs/契约基线.md` §2.2）把它的响应定成
+ * `{ jobRunId, status, alreadyRunning }`，客户端据此立刻拿到一个 `jobRunId`，
+ * 然后去轮询 `GET /sync/status` 看「上次什么时候、成没成、为什么没成」。
  *
- *   1. 照常抢锁、照常建 `job_runs`（契约要求的 `jobRunId` 是真实的）；
- *   2. 立刻把该次运行**记为 `failed`**，`error_summary` 写明「抓取尚未接入」；
- *   3. 同时在 `ingest_failures` 里落一条 `stage='fetch'` 的失败条目，
- *      这样客户端在同步状态页看到的是**明确的失败原因**，而不是一个永远
- *      停在「运行中」的幽灵任务。
+ * 所以这个端点的 handler **不等抓取跑完**：
  *
- * 为什么不是直接把整个端点返回 501：契约（`docs/契约基线.md` §2.2）已经
- * 把 `POST /sync/fudan` 定成 200 + `{ jobRunId, status, alreadyRunning }`，
- * 而客户端 C/D 线正在按这个形状写代码。返回 501 会让它们的分支永远走不到，
- * 与 P0 的 login 桩是同一类问题。
+ *   1. 照常抢锁（带租约的幂等锁，`JobsService.acquire`）；
+ *   2. 已有同 kind 的运行在跑 → 原样告诉用户 `alreadyRunning: true`，
+ *      **不静默排队、也不假装开始**（这条一直如此，本次没有改动）；
+ *   3. 抢到锁 → 把真实抓取丢进后台跑，立刻返回 `status: 'running'`。
  *
- * 为什么不是「只建 running 记录就返回」：那样这行会一直挂在 `running`，
- * 要等 10 分钟租约过期才被回收，期间用户的同步按钮一直点不动 ——
- * 那不是「未实现」，那是**看起来坏了**。
+ * 为什么不等它跑完再返回：一次完整抓取是**几十秒**（6 步 CAS 认证 + 三个页面），
+ * 挂在请求上会让同步按钮转半天，而且 Serverless 上随时可能撞上函数时限。
+ * 抓取的结果全部落在 `job_runs` / `ingest_failures` 里，客户端轮询即可看到 ——
+ * 「返回 200」只表示**收到请求并开始了**，从不表示数据已经进来了。
+ *
+ * ⚠️ **P1 阶段这里原来是个「租约桩」**：抢锁后立刻把运行记成 `failed`，
+ * 并写一条「抓取尚未接入」的失败条目。那段代码已经删掉 —— 现在这条链路
+ * （解密凭据 → CAS 认证 → 抓取 → 解析 → 落库）是**真的**。
  */
+
+/**
+ * 把后台任务交给运行时。
+ *
+ * - 依赖容器里给了 `background`（测试、或将来注入 Serverless 的 `waitUntil`）→ 用它；
+ * - 没给 → 就地 fire-and-forget。**常驻服务器（`serve.ts`）上这是有效的**；
+ *   Serverless 上响应返回后进程可能被冻结，长任务会被中断 —— 那条路需要
+ *   入口层注入 `waitUntil`，**当前没有接**（见 `AppDeps.background` 的注释）。
+ *
+ * 这里必须挂 `catch`：后台任务的异常没人接就是一条 unhandled rejection，
+ * 而它连日志都不会留下。日志里只打错误的 name/message —— 抓取服务
+ * 已经保证自己抛出的信息里不含凭据（见 `services/fudanSync.ts`）。
+ */
+function runInBackground(deps: AppDeps, task: Promise<unknown>): void {
+  if (deps.background !== undefined) {
+    deps.background(task)
+    return
+  }
+  void task.catch((cause: unknown) => {
+    const detail = cause instanceof Error ? `${cause.name}: ${cause.message}` : String(cause)
+    console.error('[sync] 后台抓取意外失败（失败详情应已在 /sync/status 里）：', detail)
+  })
+}
+
 export const syncRoutes = new Hono<{ Variables: AppVariables }>()
   .get('/sync/status', requireAuth, async (c) => {
     try {
@@ -55,7 +82,8 @@ export const syncRoutes = new Hono<{ Variables: AppVariables }>()
   .post('/sync/fudan', requireAuth, async (c) => {
     try {
       const userId = currentUserId(c)
-      const service = new JobsService(c.get('deps'))
+      const deps = c.get('deps')
+      const service = new JobsService(deps)
 
       const lease = await service.acquire(userId, 'daily_sync', 'manual')
       if (lease.alreadyRunning) {
@@ -70,27 +98,14 @@ export const syncRoutes = new Hono<{ Variables: AppVariables }>()
         )
       }
 
-      // ── P1：真实抓取尚未接入，如实落一条失败，不假装成功 ──────────────────
-      await service.recordFailure(lease.run.id, {
-        source: 'fudan_course',
-        stage: 'fetch',
-        message:
-          '复旦抓取尚未接入：P1 只实现数据层与失败可见性，真实抓取依赖 P1-A 的解析器' +
-          '与凭据解密链路（P3）。这次运行没有抓取任何数据。',
-        itemRef: null,
-        expected: 'P1-A 的 print-data / exam-arrange / var semesters 三个解析器 + CAS 认证',
-        actual: null,
-      })
-      const finished = await service.finish(lease.run.id, 'failed', {
-        stats: { coursesCreated: 0, coursesUpdated: 0, examsCreated: 0, failures: 1 },
-        errorSummary: '抓取尚未接入（P1 范围内不做真实抓取）',
-      })
+      // 真抓取丢后台：这个响应只表示「已接受」，结果去 /sync/status 看
+      runInBackground(deps, new FudanSyncService(deps).run(userId, lease.run.id))
 
       return ok(
         c,
         triggerSyncResponseSchema.parse({
-          jobRunId: finished.id,
-          status: finished.status,
+          jobRunId: lease.run.id,
+          status: lease.run.status,
           alreadyRunning: false,
         }),
       )

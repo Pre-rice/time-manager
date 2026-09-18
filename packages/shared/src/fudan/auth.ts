@@ -1,163 +1,127 @@
 import { FudanAuthError, FudanFetchError } from './errors.js'
-import { assertNotLogonPage, detectLogonPage } from './parse/logon.js'
+import { encryptPkcs1v15 } from './rsa.js'
 
 /**
- * 复旦 CAS 认证 —— **继承旧项目的 6 步流程**（`fudan_service.py:146-339`）。
+ * 复旦新版统一身份认证 + 教务会话（2026-09-18 按真实服务器重写）。
  *
- * 为什么这一块要继承而不是重写：它是**流程知识**，与语言和框架无关，
- * 且旧项目里已被反复验证过「这样能登进去」。抓取模块的其余部分
- * （HTML 解析、RRULE 生成、去重）才是那 45% 死代码所在，全部重写。
+ * ⛔ **旧实现整体作废**：它走的是 `uis.fudan.edu.cn/authserver/login` 的
+ * 「表单 POST + `lt` / `execution`」CAS 6 步流程，而**旧版 UIS 已于 2026-07-01
+ * 停服**（该地址现在 302 到一张公告页）。旧代码只作参考，一行都没沿用。
  *
- * ⚠️ **本文件尚未对真实服务器验证过。** 真实凭据与真实响应到位后要做的第一件事
- * 就是跑一遍完整流程，把每一步的真实响应形态记下来
- * （风险评估见 `docs/PROGRESS.md`「仍未验证的风险」）。
+ * ## 实测到的流程（均为 2026-09-18 真机验证）
  *
- * ⚠️ **TLS 校验绝不关闭。** 本文件里没有、也不允许出现
- * `rejectUnauthorized: false` / `NODE_TLS_REJECT_UNAUTHORIZED=0` 这类逃生开关。
- * 抓的是自己的课表，不是在做中间人调试 —— 关掉校验等于把凭据交给任何人。
+ * | 步 | 请求 | 产出 |
+ * |---|---|---|
+ * | 1 | `GET /authserver/login?service=<业务系统>` | 301 → `/idp/authCenter/authenticate?service=…` |
+ * | 2 | `GET /idp/authCenter/authenticate?service=…` | 302 → `/ac/#/index?lck=…&entityId=…`（登录上下文在 URL 片段里） |
+ * | 3 | `POST /idp/authn/queryAuthMethods` `{lck, entityId}` | 登录方式数组，取 `userAndPwd` 那条的 `authChainCode` |
+ * | 4 | `POST /idp/authn/verifyCodeIsNeed` | `{result:false}` → 不需要图形验证码 |
+ * | 5 | `POST /idp/authn/getJsPublicKey` | 2048 位 RSA 公钥（SPKI base64） |
+ * | 6 | （本地） | RSA PKCS#1 v1.5 加密密码 → base64 |
+ * | 7 | `POST /idp/authn/authExecute` | `loginToken` |
+ * | 8 | `POST /idp/authCenter/authnEngine`（表单） | 302 → 业务系统 + `ticket=ST-…` |
+ * | 9 | `GET <业务系统>?ticket=ST-…` | 教务侧会话 cookie |
+ *
+ * ## 两条不可越过的纪律
+ *
+ * 1. **出现图形验证码就整轮失败**（决策 D2）。不绕过、不打码、不重试换 IP ——
+ *    把「需要人过验证码」如实报出来，由人来决定怎么办。
+ * 2. **TLS 校验绝不关闭**。本文件里没有、也不允许出现
+ *    `rejectUnauthorized: false` / `NODE_TLS_REJECT_UNAUTHORIZED=0` 这类开关。
+ *
+ * ⛔ **本文件只允许被服务端 import**（`packages/shared/src/fudan/index.ts` 刻意
+ * 不 re-export 它）。客户端要的是 `types.ts` / `time.ts` / `parse/**` 那些纯函数。
  */
 
-/** CAS 端点。换学校/换域名时只改这里 */
-export const FUDAN_ENDPOINTS = {
-  /** 统一身份认证登录页 */
-  authLogin: 'https://uis.fudan.edu.cn/authserver/login',
-  /** 教务服务的 SSO 入口（要带 service 参数） */
-  jwService: 'https://jwfw.fudan.edu.cn/student/sso/login',
-  /** 课表页（内含 `var semesters`） */
-  courseTable: 'https://jwfw.fudan.edu.cn/student/course-table',
-  /** 课表数据接口 */
-  printData: 'https://jwfw.fudan.edu.cn/student/for-std/course-table/print-data',
-  /** 考试安排页 */
-  examArrange: 'https://jwfw.fudan.edu.cn/student/exam-arrange',
+/** 统一身份认证（IdP）自己的地址 —— **与业务系统无关**。换学校时只改这里 */
+export const FUDAN_IDP = {
+  /** CAS 入口。**旧域名 `uis.fudan.edu.cn` 已于 2026-07-01 停服** */
+  casLogin: 'https://id.fudan.edu.cn/authserver/login',
+  /** 新版统一身份认证的接口基址 */
+  idpBase: 'https://id.fudan.edu.cn/idp',
 } as const
 
-export interface FudanAuthOptions {
+/**
+ * 「这次要换**哪个业务系统**的票据」。
+ *
+ * 统一身份认证只认一个 `service` 参数 —— 同一套 9 步流程既能换教务的会话，
+ * 也能换 eLearning（Canvas）的会话，区别只在这三个地址。
+ * 2026-09-18 实测：换成 `ELEARNING_TARGET` 后照样拿到 Canvas 会话。
+ */
+export interface FudanServiceTarget {
+  /** CAS 的 `service` 参数：把这个地址的登录入口交给 IdP */
+  serviceUrl: string
+  /** 业务系统根地址（用于确认「最终落在谁的域上」） */
+  baseUrl: string
+  /** 探活地址：认证成功后应当能 200 的地址 */
+  probeUrl: string
+}
+
+/** 教务系统（`fdjwgl`） */
+export const JW_TARGET: FudanServiceTarget = {
+  serviceUrl: 'https://fdjwgl.fudan.edu.cn/student/sso/login',
+  baseUrl: 'https://fdjwgl.fudan.edu.cn',
+  probeUrl: 'https://fdjwgl.fudan.edu.cn/student/for-std/course-table',
+}
+
+/**
+ * eLearning（Canvas）。它的 CAS 入口是 `/login/cas`，
+ * 探活用 `/api/v1/users/self`（未认证会返回 401 的 JSON）。
+ */
+export const ELEARNING_TARGET: FudanServiceTarget = {
+  serviceUrl: 'https://elearning.fudan.edu.cn/login/cas',
+  baseUrl: 'https://elearning.fudan.edu.cn',
+  probeUrl: 'https://elearning.fudan.edu.cn/api/v1/users/self',
+}
+
+export interface FudanSessionOptions {
   username: string
   password: string
+  /** 换票据的业务系统。**不传 = 教务**（既有调用方行为不变） */
+  target?: FudanServiceTarget
+  /** 覆盖 IdP 地址（测试用；生产不传） */
+  idp?: Partial<typeof FUDAN_IDP>
   /**
    * 注入 fetch 便于测试与将来换运行环境（RN 的 fetch 与 Node 的实现有差异）。
    *
-   * **不传**（`undefined`）→ 用 `globalThis.fetch`；
-   * **显式传 `null`** → 视为「本环境没有 fetch」，直接抛 `FudanFetchError`。
-   *
-   * 之所以要区分这两种，是因为 `undefined ?? globalThis.fetch` 会静默兜底 ——
-   * 想测「环境没 fetch」这件事时根本测不到。
+   * **不传**（`undefined`）→ 用 `globalThis.fetch`；传 `null` → 明确表示「没有 fetch」，
+   * 会直接报错（测试用它验证错误分支）。
    */
   fetchImpl?: typeof fetch | null
-  /** 单次请求超时（毫秒） */
+  /** 每个请求的超时（毫秒）。默认 30 秒 —— 认证走公网，给足时间 */
   timeoutMs?: number
 }
 
-export interface FudanSessionOptions extends FudanAuthOptions {
-  /** 抓取页面的基础地址，测试里可替换 */
-  endpoints?: Partial<typeof FUDAN_ENDPOINTS>
-}
-
-/** 一次已认证的会话。**不可序列化复用** —— 复旦的会话每天过期，每次抓取都要完整认证 */
+/** 一次已认证的会话。**不可序列化复用** —— 复旦的登录态只有 2 小时 */
 export interface FudanSession {
-  /** 当前有效端点 */
-  readonly endpoints: typeof FUDAN_ENDPOINTS
-  /** 拿一个页面（自动带上 cookie、自动识别登录页） */
+  readonly target: FudanServiceTarget
+  /** 拿一个页面（自动带 cookie；被重定向回登录页会抛 `FudanAuthError`） */
   fetchText(url: string, context: string): Promise<string>
+  /** 拿一个 JSON 接口（返回体不是 JSON 即报错，附原文） */
+  fetchJson(url: string, context: string): Promise<unknown>
+  /**
+   * 拿一页 JSON **并给出「下一页」的地址**。
+   *
+   * 为什么需要它：Canvas 的分页不在响应体里，而在响应头
+   * `Link: <…?page=2>; rel="next"`。不跟分页就会在超过一页（100 条）时**静默少数据**。
+   * 没有 `Link` 头时 `nextUrl` 为 `null`。
+   */
+  fetchJsonPage(url: string, context: string): Promise<{ body: unknown; nextUrl: string | null }>
   /** 当前持有的 cookie（调试用；**不要**落库或打日志） */
   cookieHeader(): string
-}
-
-/**
- * 极简 cookie jar。
- *
- * 为什么自己写而不引 `tough-cookie`：只需要「记住 `Set-Cookie` 的键值、
- * 每次请求带上」这两件事，而多一个依赖就多一处三端兼容问题
- * （这个模块服务端跑，但 `packages/shared` 的依赖会进客户端 bundle 的解析图）。
- *
- * 不处理 `Domain` / `Path` / `Expires`：复旦的 CAS 与教务在同一批域下，
- * 全量回带是安全的（也不会有跨站泄漏，因为只发给这几个固定主机）。
- * **真实联调时要核对这一点** —— 若发现需要按 path 区分，那时再补。
- */
-class CookieJar {
-  private readonly cookies = new Map<string, string>()
-
-  absorb(response: Response): void {
-    // Node 的 `Headers.getSetCookie()` 能拿到多个 Set-Cookie；
-    // 老实现只有 `get('set-cookie')` 且会合并成一行。
-    const getSetCookie = (response.headers as { getSetCookie?: () => string[] }).getSetCookie
-    const raw =
-      typeof getSetCookie === 'function' ? getSetCookie.call(response.headers) : []
-
-    const fallback = response.headers.get('set-cookie')
-    const list = raw.length > 0 ? raw : fallback === null ? [] : [fallback]
-
-    for (const line of list) {
-      for (const part of splitSetCookie(line)) {
-        const eq = part.indexOf('=')
-        if (eq <= 0) continue
-        const name = part.slice(0, eq).trim()
-        const value = part.slice(eq + 1).trim()
-        if (name.length === 0) continue
-        if (value.length === 0) {
-          this.cookies.delete(name)
-        } else {
-          this.cookies.set(name, value)
-        }
-      }
-    }
-  }
-
-  header(): string {
-    return [...this.cookies.entries()].map(([name, value]) => `${name}=${value}`).join('; ')
-  }
-
-  /** 供调用方判断「登录后到底拿到了 cookie 没有」 */
-  size(): number {
-    return this.cookies.size
-  }
-}
-
-/**
- * 一行 `Set-Cookie` 可能包含多个 cookie（用逗号分隔），
- * 但 `Expires=Wed, 21 Oct 2026 07:28:00 GMT` 里的逗号不是分隔符。
- * 这里按「逗号后跟 `name=` 形态」来切。
- */
-function splitSetCookie(line: string): string[] {
-  const parts: string[] = []
-  let current = ''
-  for (let i = 0; i < line.length; i++) {
-    const char = line[i]
-    if (char === ',') {
-      const rest = line.slice(i + 1)
-      if (/^\s*[A-Za-z0-9_!#$%&'*+.^`|~-]+\s*=/.test(rest)) {
-        parts.push(current)
-        current = ''
-        continue
-      }
-    }
-    current += char
-  }
-  if (current.length > 0) parts.push(current)
-  return parts.map((p) => p.trim()).filter((p) => p.length > 0)
 }
 
 const DEFAULT_TIMEOUT_MS = 30_000
 
 /**
- * 完成 CAS 6 步认证，返回一个可用于抓取的会话。
+ * 完成认证，返回一个可用于抓取的教务会话。
  *
- * 6 步（继承自 `fudan_service.py:146-339`）：
- *   1. `GET` CAS 登录页，取 `Set-Cookie`（`JSESSIONID`）与表单里的 `lt` / `execution`
- *   2. `GET` 教务 SSO 入口，让 CAS 带上 `service` 参数重定向回登录页
- *   3. `POST` 用户名 / 密码 / `lt` / `execution` / `_eventId=submit`
- *   4. 跟随重定向拿 `ticket`（出现 `ST-…` 即认证成功）
- *   5. `GET` 教务 SSO 入口并带上 ticket，换取教务侧会话 cookie
- *   6. 用教务 cookie 访问一次课表页，确认真的是数据页而不是又一个登录页
- *
- * **第 6 步是关键**：旧项目缺了它，于是「认证看似成功、后续抓取拿到登录页」
- * 这件事直到解析出 0 门课才被发现。
- *
- * @throws {FudanAuthError} 用户名密码被拒、找不到 CAS 表单字段、票据交换失败
- * @throws {FudanFetchError} 网络失败或非 2xx
+ * @throws {FudanAuthError} 凭据被拒、需要图形验证码/二次认证、票据交换失败、会话没建立
+ * @throws {FudanFetchError} 网络失败、超时、非预期的 HTTP 状态
  */
 export async function authenticate(options: FudanSessionOptions): Promise<FudanSession> {
-  const endpoints = { ...FUDAN_ENDPOINTS, ...options.endpoints }
+  const idp = { ...FUDAN_IDP, ...options.idp }
+  const target = options.target ?? JW_TARGET
   const resolved = options.fetchImpl === null ? null : (options.fetchImpl ?? globalThis.fetch)
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS
   const jar = new CookieJar()
@@ -168,23 +132,16 @@ export async function authenticate(options: FudanSessionOptions): Promise<FudanS
       { source: 'fudan_course' },
     )
   }
-
-  // 收窄到局部常量：`resolved` 的类型是联合类型，typeof 检查的收窄
-  // 不会保留到下面那些闭包里（TS 不跨函数边界保持 narrowing）。
   const fetchImpl: typeof fetch = resolved
 
-  async function request(
-    url: string,
-    init: RequestInit,
-    context: string,
-  ): Promise<Response> {
+  async function request(url: string, init: RequestInit, context: string): Promise<Response> {
     const headers = new Headers(init.headers)
     const cookie = jar.header()
     if (cookie.length > 0) headers.set('cookie', cookie)
     if (!headers.has('user-agent')) {
       headers.set(
         'user-agent',
-        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36',
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/153.0.0.0 Safari/537.36',
       )
     }
 
@@ -193,7 +150,7 @@ export async function authenticate(options: FudanSessionOptions): Promise<FudanS
       response = await fetchImpl(url, {
         ...init,
         headers,
-        // 手动跟随：需要逐步读 Set-Cookie 与 Location 判票据
+        // 手动跟随：每一步都要读 Set-Cookie 与 Location
         redirect: 'manual',
         signal: AbortSignal.timeout(timeoutMs),
       })
@@ -208,7 +165,7 @@ export async function authenticate(options: FudanSessionOptions): Promise<FudanS
     return response
   }
 
-  /** 读取响应体（拿文本，同时把 5xx 显式报出来） */
+  /** 读响应体文本；5xx 显式报错（**不把错误页当数据**） */
   async function bodyOf(response: Response, context: string): Promise<string> {
     const text = await response.text()
     if (response.status >= 500) {
@@ -222,223 +179,406 @@ export async function authenticate(options: FudanSessionOptions): Promise<FudanS
     return text
   }
 
-  // ── 第 1 步：GET CAS 登录页，取 lt / execution ────────────────────────────
-  const loginResponse = await request(
-    endpoints.authLogin,
-    { method: 'GET' },
-    'CAS 第 1 步（取登录页）',
-  )
-  const loginHtml = await bodyOf(loginResponse, 'CAS 第 1 步（取登录页）')
-
-  // 若「登录页」本身就是别的登录页，说明地址配错了
-  if (loginHtml.trim().length === 0) {
-    throw new FudanAuthError('CAS 登录页返回空内容，无法取到表单字段', {
-      expected: 'CAS 登录表单 HTML',
-      actual: loginHtml,
-    })
-  }
-
-  const formFields = extractCasLoginForm(loginHtml)
-  if (formFields === null) {
+  /** 取一个 3xx 的 Location；没有就报错并附上响应体（不猜下一步去哪） */
+  async function locationOf(response: Response, context: string): Promise<string> {
+    const location = response.headers.get('location')
+    if (location !== null && location.length > 0) {
+      return new URL(location, response.url || idp.casLogin).toString()
+    }
+    const text = await bodyOf(response, context)
     throw new FudanAuthError(
-      'CAS 登录页里找不到登录表单（缺 `#loginForm` 或 `lt` / `execution` 字段）。' +
-        '可能统一身份认证改版了 —— 需要新的真实样本，不靠猜字段名继续。',
-      { expected: '含 lt / execution 的登录表单', actual: loginHtml.slice(0, 4_000) },
+      `${context}：预期是一次跳转（3xx + Location），实际是 ${response.status} —— ` +
+        `认证入口的结构变了，不猜下一步去哪。`,
+      {
+        expected: '3xx 且带 Location',
+        actual: text.slice(0, 4_000),
+        itemRef: response.url,
+      },
     )
   }
 
-  // ── 第 2 步：GET 教务 SSO 入口（让 CAS 知道 service）────────────────────
-  const serviceUrl = `${endpoints.jwService}?service=${encodeURIComponent(endpoints.courseTable)}`
-  await request(serviceUrl, { method: 'GET' }, 'CAS 第 2 步（教务 SSO 入口）')
-    .then((res) => bodyOf(res, 'CAS 第 2 步（教务 SSO 入口）'))
-    .catch((cause: unknown) => {
-      // 这一步失败通常是网络问题，但要给出可读信息
-      throw cause instanceof FudanFetchError || cause instanceof FudanAuthError
-        ? cause
-        : new FudanFetchError(`CAS 第 2 步失败：${String(cause)}`, {
-            source: 'fudan_course',
-            cause,
-          })
-    })
-
-  // ── 第 3 步：POST 凭据 ──────────────────────────────────────────────────
-  const form = new URLSearchParams()
-  for (const [key, value] of Object.entries(formFields.hidden)) form.set(key, value)
-  form.set('username', options.username)
-  form.set('password', options.password)
-  form.set('_eventId', 'submit')
-  form.set('geolocation', '')
-  form.set('submit', '登录')
-
-  const postUrl = formFields.action ?? endpoints.authLogin
-  const loginPost = await request(
-    postUrl,
-    {
-      method: 'POST',
-      headers: { 'content-type': 'application/x-www-form-urlencoded' },
-      body: form.toString(),
-    },
-    'CAS 第 3 步（提交凭据）',
-  )
-  const postBody = await bodyOf(loginPost, 'CAS 第 3 步（提交凭据）')
-
-  // ── 第 4 步：找 ticket ──────────────────────────────────────────────────
-  // CAS 成功时是 302 + Location 带 ticket；失败时会重新渲染登录页并带错误提示。
-  const ticket = findTicket(loginPost, postBody)
-  if (ticket === null) {
-    const reason = extractCasErrorMessage(postBody)
-    throw new FudanAuthError(
-      `CAS 登录失败：${reason ?? '响应里没有 ticket，且没有可读的错误提示'}。` +
-        `常见原因是用户名或密码不对。`,
+  async function postIdpJson(body: unknown, path: string, context: string): Promise<unknown> {
+    const response = await request(
+      `${idp.idpBase}${path}`,
       {
-        expected: '302 跳转且 Location 带 ticket=ST-…',
-        actual: postBody.slice(0, 4_000),
+        method: 'POST',
+        headers: { 'content-type': 'application/json;charset=UTF-8' },
+        body: JSON.stringify(body),
+      },
+      context,
+    )
+    const text = await bodyOf(response, context)
+    try {
+      return JSON.parse(text)
+    } catch (cause) {
+      throw new FudanAuthError(`${context}：返回的不是 JSON`, {
+        expected: 'application/json',
+        actual: text.slice(0, 4_000),
+        itemRef: response.url,
+        cause,
+      })
+    }
+  }
+
+  // ── 第 1 步：把 service 交给 CAS 入口 ────────────────────────────────────
+  const entry = new URL(idp.casLogin)
+  entry.searchParams.set('service', target.serviceUrl)
+  const entryResponse = await request(entry.toString(), { method: 'GET' }, '认证第 1 步（CAS 入口）')
+  const contextUrl = await locationOf(entryResponse, '认证第 1 步（CAS 入口）')
+
+  // ── 第 2 步：拿这次登录的上下文（lck / entityId）──────────────────────────
+  const contextResponse = await request(contextUrl, { method: 'GET' }, '认证第 2 步（取登录上下文）')
+  const appUrl = await locationOf(contextResponse, '认证第 2 步（取登录上下文）')
+
+  const hashAt = appUrl.indexOf('#')
+  const fragment = hashAt < 0 ? '' : appUrl.slice(hashAt + 1)
+  const queryAt = fragment.indexOf('?')
+  const contextParams = new URLSearchParams(queryAt < 0 ? '' : fragment.slice(queryAt + 1))
+  const lck = contextParams.get('lck')
+  const entityId = contextParams.get('entityId')
+
+  if (lck === null || entityId === null) {
+    throw new FudanAuthError(
+      '认证入口没有给出登录上下文（URL 片段里缺 `lck` / `entityId`）—— ' +
+        '统一身份认证的结构变了，需要重新看一眼真实页面，不靠猜字段名继续。',
+      { expected: '#/index?lck=…&entityId=…', actual: appUrl.slice(0, 500) },
+    )
+  }
+
+  // ── 第 3 步：问有哪些登录方式，取账号密码那条链 ─────────────────────────
+  const methods = await postIdpJson(
+    { lck, entityId },
+    '/authn/queryAuthMethods',
+    '认证第 3 步（查询登录方式）',
+  )
+  const methodList = asArray(asField(methods, 'data'), 'queryAuthMethods.data')
+  const passwordModule = methodList
+    .map((item) => (isRecord(item) ? item : {}))
+    .find((item) => item['moduleCode'] === 'userAndPwd')
+
+  const authChainCode = passwordModule?.['authChainCode']
+  if (typeof authChainCode !== 'string' || authChainCode.length === 0) {
+    const available = methodList
+      .map((item) => (isRecord(item) ? String(item['moduleCode']) : '?'))
+      .join('、')
+    throw new FudanAuthError(
+      `统一身份认证没有提供「账号密码」登录方式（它给的是：${available || '（空）'}）。` +
+        `本实现只做账号密码，不做扫码登录。`,
+      { expected: '含 moduleCode=userAndPwd 的登录方式', actual: JSON.stringify(methods).slice(0, 1_000) },
+    )
+  }
+
+  // ── 第 4 步：这次登录要不要图形验证码（决策 D2：要就整轮失败）────────────
+  const codeCheck = await postIdpJson(
+    {
+      lang: null,
+      loginName: options.username,
+      chainCode: authChainCode,
+      authModuleCode: 'userAndPwd',
+    },
+    '/authn/verifyCodeIsNeed',
+    '认证第 4 步（检查是否需要验证码）',
+  )
+  const needsCode = isRecord(codeCheck) ? codeCheck['result'] : undefined
+  if (typeof needsCode !== 'boolean') {
+    throw new FudanAuthError(
+      '认证服务器没有明确回答「要不要图形验证码」（缺 `result` 布尔值）—— ' +
+        '拿不准就先停下，不带着不确定性往下走。',
+      { expected: '{result: boolean}', actual: JSON.stringify(codeCheck).slice(0, 1_000) },
+    )
+  }
+  if (needsCode) {
+    throw new FudanAuthError(
+      '这次登录需要**图形验证码** —— 自动抓取无法完成（本项目不打码、不绕过，见决策 D2）。' +
+        '可能是学校对这个账号启用了验证码策略。请先确认账号状态，或由人登录一次后再说。',
+      { expected: '不需要图形验证码', actual: JSON.stringify(codeCheck).slice(0, 1_000), itemRef: options.username },
+    )
+  }
+
+  // ── 第 5、6 步：取公钥并加密密码 ─────────────────────────────────────────
+  const keyResponse = await postIdpJson({}, '/authn/getJsPublicKey', '认证第 5 步（取 RSA 公钥）')
+  const publicKey = asField(keyResponse, 'data')
+  if (typeof publicKey !== 'string' || publicKey.length === 0) {
+    throw new FudanAuthError('认证服务器没有返回 RSA 公钥', {
+      expected: '{data: base64 公钥}',
+      actual: JSON.stringify(keyResponse).slice(0, 1_000),
+    })
+  }
+  const encryptedPassword = encryptPkcs1v15(publicKey, options.password)
+
+  // ── 第 7 步：提交凭据 ────────────────────────────────────────────────────
+  const executed = await postIdpJson(
+    {
+      authModuleCode: 'userAndPwd',
+      authChainCode,
+      entityId,
+      requestType: 'chain_type',
+      lck,
+      authPara: {
+        loginName: options.username,
+        password: encryptedPassword,
+        verifyCode: '',
+      },
+    },
+    '/authn/authExecute',
+    '认证第 7 步（提交凭据）',
+  )
+  const executedRecord = isRecord(executed) ? executed : {}
+  const loginToken = executedRecord['loginToken']
+
+  if (typeof loginToken !== 'string' || loginToken.length === 0) {
+    const message = typeof executedRecord['message'] === 'string' ? executedRecord['message'] : null
+    const second = executedRecord['second']
+
+    if (second !== null && second !== undefined) {
+      throw new FudanAuthError(
+        `统一身份认证要求**二次认证**（短信/邮箱等），自动抓取无法完成。服务端原话：${message ?? '（无说明）'}`,
+        {
+          expected: '一次认证即得到 loginToken',
+          actual: JSON.stringify(executed).slice(0, 1_000),
+          itemRef: options.username,
+        },
+      )
+    }
+
+    throw new FudanAuthError(
+      `统一身份认证拒绝了这个凭据：${message ?? '（没有给出原因）'}`,
+      {
+        expected: '含 loginToken 的成功响应',
+        actual: JSON.stringify(executed).slice(0, 1_000),
         itemRef: options.username,
       },
     )
   }
 
-  // ── 第 5 步：带 ticket 换教务会话 ───────────────────────────────────────
-  const ticketUrl = `${endpoints.jwService}?ticket=${encodeURIComponent(ticket)}`
-  const ticketResponse = await request(ticketUrl, { method: 'GET' }, 'CAS 第 5 步（换教务会话）')
-  const ticketBody = await bodyOf(ticketResponse, 'CAS 第 5 步（换教务会话）')
+  // ── 第 8 步：用 loginToken 换票据（前端是「自动提交表单」，这里等价地 POST）──
+  const engineResponse = await request(
+    `${idp.idpBase}/authCenter/authnEngine?locale=zh-CN`,
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ loginToken }).toString(),
+    },
+    '认证第 8 步（换取登录票据）',
+  )
+
+  let serviceUrl = engineResponse.headers.get('location')
+  if (serviceUrl === null || serviceUrl.length === 0) {
+    const text = await bodyOf(engineResponse, '认证第 8 步（换取登录票据）')
+    // 有些实现返回的是「带跳转的 HTML」而不是 3xx —— 从正文里找那一条带 ticket 的地址
+    const found = /https?:\/\/[^\s"'<>]*ticket=ST-[^\s"'<>]*/.exec(text)?.[0]
+    if (found === undefined) {
+      throw new FudanAuthError(
+        `认证第 8 步既没有 3xx 跳转，正文里也找不到带 ticket 的地址（HTTP ${engineResponse.status}）—— ` +
+          `不猜票据在哪，把原文交出来。`,
+        { expected: '302 + Location 或含 ticket 的跳转地址', actual: text.slice(0, 4_000) },
+      )
+    }
+    serviceUrl = found
+  }
+  const ticketUrl = new URL(serviceUrl, `${idp.idpBase}/`).toString()
+
+  // ── 第 9 步：带票据换教务会话，并探一次真实页面 ─────────────────────────
+  await followRedirects(ticketUrl, 6, '认证第 9 步（换取教务会话）')
+  const probe = await followRedirects(target.probeUrl, 6, '认证第 9 步（验证会话）')
+  assertOnJwHost(probe.url, '认证第 9 步（验证会话）')
 
   if (jar.size() === 0) {
-    throw new FudanAuthError(
-      'CAS 第 5 步没有拿到任何 cookie —— 票据可能没被接受。',
-      { expected: '至少一个教务侧 cookie', actual: ticketBody.slice(0, 4_000) },
-    )
+    throw new FudanAuthError('整个认证过程一个 cookie 都没拿到 —— 会话没有真正建立', {
+      expected: '至少一个教务侧 cookie',
+      actual: `最终地址 ${probe.url}`,
+    })
   }
 
-  // ── 第 6 步：探一次真实数据页，确认不是登录页 ─────────────────────────────
-  const probeResponse = await request(
-    endpoints.courseTable,
-    { method: 'GET' },
-    'CAS 第 6 步（验证会话）',
-  )
-  const probeBody = await bodyOf(probeResponse, 'CAS 第 6 步（验证会话）')
-  assertNotLogonPage(probeBody, 'CAS 第 6 步（验证会话）')
+  /** 一路跟随跳转（带 cookie），返回最终响应；跳太多步即报错 */
+  async function followRedirects(
+    startUrl: string,
+    maxHops: number,
+    context: string,
+  ): Promise<{ url: string; text: string }> {
+    let url = startUrl
+    for (let hop = 0; hop <= maxHops; hop += 1) {
+      const response = await request(url, { method: 'GET' }, context)
+      const location = response.headers.get('location')
+      if (response.status >= 300 && response.status < 400 && location !== null) {
+        url = new URL(location, url).toString()
+        continue
+      }
+      const text = await bodyOf(response, context)
+      return { url, text }
+    }
+    throw new FudanFetchError(`${context}：跳转超过 ${maxHops} 步还没到终点`, {
+      itemRef: startUrl,
+      source: 'fudan_course',
+    })
+  }
 
-  if (detectLogonPage(ticketBody) !== null) {
-    throw new FudanAuthError(
-      'CAS 第 5 步拿回的是登录页而不是教务页面 —— 票据交换没有真正生效。',
-      { expected: '教务页面', actual: ticketBody.slice(0, 4_000) },
-    )
+  /** 终点必须落在教务域上；落在认证域说明票据没换成功 */
+  function assertOnJwHost(finalUrl: string, context: string): void {
+    const host = safeHost(finalUrl)
+    const expectedHost = safeHost(target.baseUrl)
+    if (host === null || host !== expectedHost) {
+      throw new FudanAuthError(
+        `${context}：走完一圈没有落到教务系统（最终停在 ${finalUrl.slice(0, 200)}）—— ` +
+          `票据多半没被接受。`,
+        { expected: `最终地址在 ${target.baseUrl} 上`, actual: finalUrl.slice(0, 500) },
+      )
+    }
+  }
+
+  /**
+   * 拿一个数据页面。
+   *
+   * ⚠️ **3xx 一律当登录态过期**：教务的数据接口不会正常跳转，
+   * 跳了就是被踢回认证流程。宁可报「会话失效」，也不把登录页当成数据页解析 ——
+   * 旧项目正是在这一步把 logon 跳转页当普通页面解析，于是「0 门课」被当成
+   * 「这学期没课」。
+   */
+  async function fetchPage(
+    url: string,
+    context: string,
+  ): Promise<{ text: string; nextUrl: string | null }> {
+    const response = await request(url, { method: 'GET' }, context)
+
+    if (response.status >= 300 && response.status < 400) {
+      const location = response.headers.get('location') ?? ''
+      throw new FudanAuthError(
+        `${context}：被重定向了（${response.status} → ${location.slice(0, 120)}）—— ` +
+          `多半是登录态过期。不带着过期会话继续抓。`,
+        { expected: '200 且是数据页', actual: location, itemRef: url },
+      )
+    }
+    if (response.status === 404) {
+      throw new FudanFetchError(`${context}：接口返回 404（地址可能变了）`, {
+        status: 404,
+        itemRef: url,
+        source: 'fudan_course',
+      })
+    }
+
+    const text = await bodyOf(response, context)
+    if (response.status !== 200) {
+      throw new FudanFetchError(`${context}：接口返回 ${response.status}`, {
+        status: response.status,
+        actual: text.slice(0, 4_000),
+        itemRef: url,
+        source: 'fudan_course',
+      })
+    }
+    return { text, nextUrl: parseNextLink(response.headers.get('link'), url) }
+  }
+
+  async function fetchText(url: string, context: string): Promise<string> {
+    return (await fetchPage(url, context)).text
+  }
+
+  async function fetchJson(url: string, context: string): Promise<unknown> {
+    return parseJsonOrThrow(await fetchText(url, context), url, context)
+  }
+
+  async function fetchJsonPage(
+    url: string,
+    context: string,
+  ): Promise<{ body: unknown; nextUrl: string | null }> {
+    const page = await fetchPage(url, context)
+    return { body: parseJsonOrThrow(page.text, url, context), nextUrl: page.nextUrl }
   }
 
   return {
-    endpoints,
-    async fetchText(url: string, context: string): Promise<string> {
-      const response = await request(url, { method: 'GET' }, context)
-      const text = await bodyOf(response, context)
-      if (response.status === 404) {
-        throw new FudanFetchError(`${context}：接口返回 404（地址可能变了）`, {
-          status: 404,
-          itemRef: url,
-          source: 'fudan_course',
-        })
-      }
-      // 每一次出口都判登录页 —— session 可能在任意两次请求之间过期
-      assertNotLogonPage(text, context)
-      return text
-    },
-    cookieHeader(): string {
-      return jar.header()
-    },
+    target,
+    fetchText,
+    fetchJson,
+    fetchJsonPage,
+    cookieHeader: (): string => jar.header(),
   }
 }
 
-interface CasLoginForm {
-  /** 表单 action（可能是相对路径，调用方负责补全） */
-  action: string | null
-  /** 表单里的隐藏字段 */
-  hidden: Record<string, string>
+/** 把 JSON 文本解析出来；不是 JSON 就报错（多半是会话失效回了个登录页） */
+function parseJsonOrThrow(text: string, url: string, context: string): unknown {
+  try {
+    return JSON.parse(text)
+  } catch (cause) {
+    throw new FudanFetchError(
+      `${context}：返回的不是 JSON —— 多半是会话失效（服务端回了登录页或错误页）`,
+      { actual: text.slice(0, 4_000), itemRef: url, source: 'fudan_course', cause },
+    )
+  }
 }
 
 /**
- * 从 CAS 登录页里取出表单 action 与隐藏字段。
+ * 从 `Link` 响应头里取 `rel="next"` 的地址（Canvas 的分页就在这里）。
  *
- * 找 `#loginForm` 优先，找不到就退回「第一个含 `lt` 或 `execution` 的表单」。
- * 两者都没有就返回 `null`，由调用方抛 `FudanAuthError`。
+ * 形如：`<https://…/assignments?page=2&per_page=100>; rel="next", <…>; rel="last"`
+ * 没有 next 就返回 `null`（**不猜**还有没有下一页）。
  */
-function extractCasLoginForm(html: string): CasLoginForm | null {
-  const forms = [...html.matchAll(/<form\b([^>]*)>([\s\S]*?)<\/form>/gi)]
-  if (forms.length === 0) return null
-
-  const picked =
-    forms.find((m) => /id\s*=\s*["']loginForm["']/i.test(m[1] ?? '')) ??
-    forms.find((m) => /name\s*=\s*["'](lt|execution)["']/i.test(m[2] ?? '')) ??
-    null
-
-  if (picked === null) return null
-
-  const attrs = picked[1] ?? ''
-  const inner = picked[2] ?? ''
-  const action = /action\s*=\s*["']([^"']*)["']/i.exec(attrs)?.[1] ?? null
-
-  const hidden: Record<string, string> = {}
-  for (const input of inner.matchAll(/<input\b([^>]*)>/gi)) {
-    const inputAttrs = input[1] ?? ''
-    const name = /\bname\s*=\s*["']([^"']+)["']/i.exec(inputAttrs)?.[1]
-    if (name === undefined) continue
-    const value = /\bvalue\s*=\s*["']([^"']*)["']/i.exec(inputAttrs)?.[1] ?? ''
-    hidden[name] = decodeHtmlEntities(value)
-  }
-
-  // 至少要有一个 CAS 会话字段，否则这个表单不是我们要的
-  if (!('lt' in hidden) && !('execution' in hidden)) return null
-
-  return { action, hidden }
-}
-
-function decodeHtmlEntities(value: string): string {
-  return value
-    .replace(/&amp;/gi, '&')
-    .replace(/&lt;/gi, '<')
-    .replace(/&gt;/gi, '>')
-    .replace(/&quot;/gi, '"')
-    .replace(/&#39;/gi, "'")
-    .replace(/&nbsp;/gi, ' ')
-}
-
-/**
- * 从响应里找 CAS 票据。
- *
- * 三条路，按可靠性排序：
- *   1. `Location` 响应头里的 `ticket=ST-…`
- *   2. 响应体里的 `ticket=ST-…`（有些流程是 200 + JS 跳转）
- *   3. 响应体里的 `ST-…` 裸串（最后兜底）
- *
- * 找到就返回票据；都没有返回 `null`。
- */
-function findTicket(response: Response, body: string): string | null {
-  const location = response.headers.get('location')
-  const candidates = [location, body]
-
-  for (const candidate of candidates) {
-    if (candidate === null) continue
-    const match = /[?&]ticket=(ST-[^&\s"'<>]+)/.exec(candidate)
-    if (match?.[1] !== undefined) return decodeURIComponent(match[1])
-  }
-
-  const bare = /(ST-[0-9A-Za-z._-]{8,})/.exec(body)
-  return bare?.[1] ?? null
-}
-
-/** 从 CAS 失败页里抠出可读的错误提示 */
-function extractCasErrorMessage(body: string): string | null {
-  const patterns = [
-    /id\s*=\s*["']msg["'][^>]*>([\s\S]*?)</i,
-    /class\s*=\s*["'][^"']*error[^"']*["'][^>]*>([\s\S]*?)</i,
-    /<div[^>]*id\s*=\s*["']showErrorTip["'][^>]*>([\s\S]*?)<\/div>/i,
-  ]
-  for (const pattern of patterns) {
-    const match = pattern.exec(body)
-    const text = match?.[1]
-    if (text !== undefined) {
-      const cleaned = text.replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim()
-      if (cleaned.length > 0) return cleaned
-    }
+function parseNextLink(header: string | null, base: string): string | null {
+  if (header === null || header.length === 0) return null
+  for (const part of header.split(',')) {
+    const match = /<([^>]+)>\s*;\s*rel\s*=\s*"?next"?/i.exec(part.trim())
+    if (match?.[1] !== undefined) return new URL(match[1], base).toString()
   }
   return null
+}
+
+/**
+ * 极简 cookie jar：只记「名=值」，每次请求全量回带。
+ *
+ * 不处理 `Domain` / `Path` / `Expires` —— 认证与教务都在复旦自己的域下，
+ * 且一次抓取是连续的几步，不存在跨站泄漏面。**这一步是刻意简化的**，
+ * 如果将来发现需要按 path 区分再补。
+ */
+class CookieJar {
+  private readonly cookies = new Map<string, string>()
+
+  absorb(response: Response): void {
+    const getSetCookie = (response.headers as { getSetCookie?: () => string[] }).getSetCookie
+    const raw = typeof getSetCookie === 'function' ? getSetCookie.call(response.headers) : []
+    const fallback = response.headers.get('set-cookie')
+    const list = raw.length > 0 ? raw : fallback === null ? [] : [fallback]
+
+    for (const line of list) {
+      const first = line.split(';')[0] ?? ''
+      const eq = first.indexOf('=')
+      if (eq <= 0) continue
+      const name = first.slice(0, eq).trim()
+      const value = first.slice(eq + 1).trim()
+      if (name.length === 0) continue
+      if (value.length === 0) this.cookies.delete(name)
+      else this.cookies.set(name, value)
+    }
+  }
+
+  header(): string {
+    return [...this.cookies.entries()].map(([name, value]) => `${name}=${value}`).join('; ')
+  }
+
+  size(): number {
+    return this.cookies.size
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function asField(value: unknown, key: string): unknown {
+  return isRecord(value) ? value[key] : undefined
+}
+
+function asArray(value: unknown, context: string): unknown[] {
+  if (!Array.isArray(value)) {
+    throw new FudanAuthError(`认证响应里的 \`${context}\` 不是数组`, {
+      expected: '数组',
+      actual: JSON.stringify(value)?.slice(0, 1_000) ?? '（缺字段）',
+    })
+  }
+  return value
+}
+
+function safeHost(url: string): string | null {
+  try {
+    return new URL(url).host
+  } catch {
+    return null
+  }
 }

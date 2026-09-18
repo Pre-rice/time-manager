@@ -1,355 +1,266 @@
+import { constants, generateKeyPairSync, privateDecrypt } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
-import { authenticate, FUDAN_ENDPOINTS } from './auth.js'
-import { FudanAuthError } from './errors.js'
+import { FUDAN_IDP, JW_TARGET, authenticate } from './auth.js'
+import { FudanAuthError, FudanFetchError } from './errors.js'
 
 /**
- * CAS 认证流程的单测 —— 用**假 fetch**，不连真实服务器。
+ * `auth.ts` 的单测 —— **用假 fetch 走完 9 步**。
  *
- * ⚠️ 这组测试**不能证明真实认证能成功**（那需要真实凭据，留待联调）。
- * 它能证明的是流程里的分支与失败语义是对的，尤其是：
+ * ## 这里测什么
  *
- *   - 密码被拒 → `FudanAuthError`，不是「登录成功但没数据」
- *   - 第 5 步票据交换后拿回登录页 → `FudanAuthError`
- *   - **第 6 步探数据页拿回登录页 → `FudanAuthError`**
- *     （旧项目缺这一步，于是「认证看似成功、后续抓取拿到登录页」
- *      直到解析出 0 门课才被发现）
- *   - 5xx → `FudanFetchError`
- *   - 找不到 CAS 表单字段 → `FudanAuthError`，并带上原始内容
+ * 客户端这一侧的协议实现：跳转链怎么跟、`lck` / `entityId` 从哪读、
+ * 提交报文长什么样、**密码是不是真的用公钥加密了**（用配对的私钥解回来验）、
+ * 验证码/凭据被拒这些分支会不会如实报错。
  *
- * 假 fetch 按 URL 分派，返回事先写好的响应。
+ * ## 这里不测什么
+ *
+ * **真实服务器**。那需要真实学号密码，测不了（见 `docs/复旦教务抓取设计.md`）。
+ * 已经做到的是：用一个假学号对着真实服务器验过一次协议
+ * （返回「用户名或密码错误」而不是协议错误）。
  */
 
-function fixture(name: string): string {
-  return readFileSync(fileURLToPath(new URL(`./__fixtures__/${name}`, import.meta.url)), 'utf8')
+const { publicKey, privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 })
+const spkiBase64 = publicKey.export({ type: 'spki', format: 'der' }).toString('base64')
+
+const COURSE_TABLE_HTML = readFileSync(
+  fileURLToPath(new URL('./__fixtures__/course-table-page.html', import.meta.url)),
+  'utf8',
+)
+
+const USERNAME = '20302010001'
+const PASSWORD = 'fudan-p@ssw0rd-中文-🔐'
+
+interface RecordedCall {
+  url: string
+  method: string
+  body: string | null
+  cookie: string | null
 }
 
-interface StubRoute {
-  status?: number
-  body?: string
-  headers?: Record<string, string>
+interface StubOptions {
+  /** 认证服务器说这次要图形验证码 */
+  captcha?: boolean
+  /** 认证服务器拒绝凭据 */
+  reject?: boolean
 }
 
-/** 建一个按 URL 子串分派的假 fetch，并记录收到的请求 */
-function makeStubFetch(routes: { match: string; response: StubRoute }[]) {
-  const requests: { url: string; method: string; body: string | null }[] = []
+/**
+ * 一个假的认证 + 教务服务器。
+ *
+ * 路径与状态码**逐条照真实抓包写**（见 `auth.ts` 顶部的表格），
+ * 所以它能测出「我们的客户端有没有按真实协议说话」。
+ */
+function makeServer(options: StubOptions = {}): {
+  fetchImpl: typeof fetch
+  calls: RecordedCall[]
+  submitBody: () => Record<string, unknown>
+} {
+  const calls: RecordedCall[] = []
 
-  const stub = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
-    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+  const redirect = (status: number, location: string): Response =>
+    new Response('', { status, headers: { location } })
+
+  const fetchImpl: typeof fetch = async (input, init) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
     const method = init?.method ?? 'GET'
-    const body =
-      typeof init?.body === 'string' ? init.body : init?.body === undefined ? null : '<non-string>'
-    requests.push({ url, method, body })
+    const headers = new Headers(init?.headers)
+    calls.push({
+      url,
+      method,
+      body: typeof init?.body === 'string' ? init.body : null,
+      cookie: headers.get('cookie'),
+    })
 
-    const route = routes.find((r) => url.includes(r.match))
-    if (route === undefined) {
-      throw new Error(`假 fetch 没有为 ${url} 配置响应`)
+    const json = (value: unknown): Response =>
+      new Response(JSON.stringify(value), {
+        status: 200,
+        headers: { 'content-type': 'application/json', 'set-cookie': 'JSESSIONID=abc123; Path=/' },
+      })
+
+    if (url.startsWith('https://id.fudan.edu.cn/authserver/login')) {
+      return redirect(
+        301,
+        'https://id.fudan.edu.cn/idp/authCenter/authenticate?service=https%3A%2F%2Ffdjwgl.fudan.edu.cn%2Fstudent%2Fsso%2Flogin',
+      )
     }
 
-    return new Response(route.response.body ?? '', {
-      status: route.response.status ?? 200,
-      headers: route.response.headers ?? {},
-    })
+    if (url.startsWith('https://id.fudan.edu.cn/idp/authCenter/authenticate')) {
+      return redirect(
+        302,
+        'https://id.fudan.edu.cn/ac/#/index?lck=context_CAS_LCK1&entityId=https%3A%2F%2Ffdjwgl.fudan.edu.cn&theme=THEME1',
+      )
+    }
+
+    if (url.endsWith('/authn/queryAuthMethods')) {
+      return json({
+        data: [
+          { moduleCode: 'qr', authChainCode: 'CHAIN-QR' },
+          { moduleCode: 'userAndPwd', authChainCode: 'CHAIN-9', moduleName: '密码' },
+        ],
+      })
+    }
+
+    if (url.endsWith('/authn/verifyCodeIsNeed')) {
+      return json({ result: options.captcha === true, pic: null })
+    }
+
+    if (url.endsWith('/authn/getJsPublicKey')) {
+      return json({ code: '200', status: 'success', message: '操作成功!', data: spkiBase64 })
+    }
+
+    if (url.endsWith('/authn/authExecute')) {
+      if (options.reject === true) {
+        return json({
+          code: 4020,
+          moduleCode: 'userAndPwd',
+          message: '认证失败,您还有4次重试机会。原因分析： 用户名或密码错误 ',
+          loginToken: null,
+          second: null,
+        })
+      }
+      return json({ code: '200', status: 'success', loginToken: 'TOKEN-1', second: null })
+    }
+
+    if (url.startsWith('https://id.fudan.edu.cn/idp/authCenter/authnEngine')) {
+      return redirect(
+        302,
+        'https://fdjwgl.fudan.edu.cn/student/sso/login?targetUrl=/student/for-std/course-table&ticket=ST-1',
+      )
+    }
+
+    if (url.startsWith('https://fdjwgl.fudan.edu.cn/student/sso/login')) {
+      return redirect(302, '/student/for-std/course-table')
+    }
+
+    if (url.startsWith('https://fdjwgl.fudan.edu.cn/student/for-std/course-table')) {
+      return new Response(COURSE_TABLE_HTML, {
+        status: 200,
+        headers: { 'content-type': 'text/html' },
+      })
+    }
+
+    throw new Error(`假服务器没有覆盖这个地址：${url}`)
   }
 
-  return { stub: stub as unknown as typeof fetch, requests }
+  const submitBody = (): Record<string, unknown> => {
+    const call = calls.find((item) => item.url.endsWith('/authn/authExecute'))
+    if (call?.body == null) throw new Error('authExecute 没有被调用')
+    return JSON.parse(call.body) as Record<string, unknown>
+  }
+
+  return { fetchImpl, calls, submitBody }
 }
 
-const CAS_LOGIN_HTML = [
-  '<html><body>',
-  '<form id="loginForm" method="post" action="/authserver/login">',
-  '<input type="hidden" name="lt" value="LT-abc-123" />',
-  '<input type="hidden" name="execution" value="e1s1" />',
-  '<input type="hidden" name="_eventId" value="submit" />',
-  '<input type="text" name="username" />',
-  '<input type="password" name="password" />',
-  '</form></body></html>',
-].join('')
+describe('authenticate —— 新版统一身份认证', () => {
+  it('走完 9 步，并且**密码真的是用公钥加密后提交的**', async () => {
+    const server = makeServer()
+    const session = await authenticate({
+      username: USERNAME,
+      password: PASSWORD,
+      fetchImpl: server.fetchImpl,
+    })
 
-const AUTH_OPTIONS = { username: 'someone', password: 'a-valid-password' }
+    // ①② 跳转链被跟对了：lck / entityId 是从 URL 片段里读的
+    const body = server.submitBody()
+    expect(body['authModuleCode']).toBe('userAndPwd')
+    expect(body['authChainCode']).toBe('CHAIN-9') // 取自 queryAuthMethods 里 userAndPwd 那条
+    expect(body['entityId']).toBe('https://fdjwgl.fudan.edu.cn')
+    expect(body['requestType']).toBe('chain_type')
+    expect(body['lck']).toBe('context_CAS_LCK1')
 
-describe('authenticate —— 成功路径', () => {
-  it('6 步全走完，返回一个能抓数据的会话', async () => {
-    const { stub, requests } = makeStubFetch([
-      {
-        match: '/authserver/login',
-        response: {
-          body: CAS_LOGIN_HTML,
-          headers: { 'set-cookie': 'JSESSIONID=cas-1; Path=/; HttpOnly' },
-        },
+    const authPara = body['authPara'] as Record<string, unknown>
+    expect(authPara['loginName']).toBe(USERNAME)
+    expect(authPara['verifyCode']).toBe('') // 这次不需要验证码
+
+    // ★ 明文密码**绝不能**出现在请求体里；密文要能用配对的私钥解回来
+    expect(JSON.stringify(body)).not.toContain(PASSWORD)
+    const decrypted = privateDecrypt(
+      { key: privateKey, padding: constants.RSA_PKCS1_PADDING },
+      Buffer.from(String(authPara['password']), 'base64'),
+    ).toString('utf8')
+    expect(decrypted).toBe(PASSWORD)
+
+    // ⑧⑨ 票据换来的 cookie 被带上了，而且探了一次真实页面
+    expect(session.cookieHeader()).toContain('JSESSIONID=abc123')
+    const probe = server.calls.at(-1)
+    expect(probe?.url).toBe(JW_TARGET.probeUrl)
+    expect(probe?.cookie).toContain('JSESSIONID=abc123')
+  })
+
+  it('会话可用：fetchText 带着 cookie 取数据页', async () => {
+    const server = makeServer()
+    const session = await authenticate({
+      username: USERNAME,
+      password: PASSWORD,
+      fetchImpl: server.fetchImpl,
+    })
+
+    const html = await session.fetchText(session.target.probeUrl, '取课表页')
+    expect(html).toContain('allSemesters')
+  })
+
+  it('需要图形验证码 → **整轮失败**并把这件事说清楚（不打码、不绕过）', async () => {
+    const server = makeServer({ captcha: true })
+    await expect(
+      authenticate({ username: USERNAME, password: PASSWORD, fetchImpl: server.fetchImpl }),
+    ).rejects.toThrowError(/图形验证码/)
+
+    // 而且**没有**走到提交那一步
+    expect(server.calls.some((call) => call.url.endsWith('/authn/authExecute'))).toBe(false)
+  })
+
+  it('凭据被拒 → 把认证服务器的原话带出来（含重试次数）', async () => {
+    const server = makeServer({ reject: true })
+    await expect(
+      authenticate({ username: USERNAME, password: PASSWORD, fetchImpl: server.fetchImpl }),
+    ).rejects.toThrowError(/用户名或密码错误/)
+  })
+
+  it('凭据被拒的错误里**不含明文密码**（原文只带服务器返回的报文）', async () => {
+    const server = makeServer({ reject: true })
+    const error = (await authenticate({
+      username: USERNAME,
+      password: PASSWORD,
+      fetchImpl: server.fetchImpl,
+    }).catch((cause: unknown) => cause)) as FudanAuthError
+
+    expect(error).toBeInstanceOf(FudanAuthError)
+    expect(JSON.stringify({ message: error.message, actual: error.actual })).not.toContain(PASSWORD)
+  })
+
+  it('没有 fetch 的运行环境 → 明确报错', async () => {
+    await expect(
+      authenticate({ username: USERNAME, password: PASSWORD, fetchImpl: null }),
+    ).rejects.toThrowError(FudanFetchError)
+  })
+
+  it('认证入口没有 lck（结构变了）→ 抛错并带上实际 URL', async () => {
+    const brokenFetch: typeof fetch = async () =>
+      new Response('', {
+        status: 302,
+        headers: { location: 'https://id.fudan.edu.cn/ac/#/index?somethingElse=1' },
+      })
+
+    const error = (await authenticate({
+      username: USERNAME,
+      password: PASSWORD,
+      fetchImpl: async (input, init) => {
+        const url = typeof input === 'string' ? input : String(input)
+        if (url.startsWith(FUDAN_IDP.casLogin)) {
+          return new Response('', {
+            status: 301,
+            headers: { location: 'https://id.fudan.edu.cn/idp/authCenter/authenticate?service=x' },
+          })
+        }
+        void init
+        return brokenFetch(input, init)
       },
-      { match: '/student/sso/login', response: { body: '<html>ok</html>' } },
-    ])
+    }).catch((cause: unknown) => cause)) as FudanAuthError
 
-    // ticket>0 需要单独分派：第 3 步 POST 回 302 + ticket，第 5 步换会话
-    const ticketStub = (async (input: string | URL | Request, init?: RequestInit) => {
-      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
-      const method = init?.method ?? 'GET'
-      if (url.includes('/authserver/login') && method === 'POST') {
-        return new Response('', {
-          status: 302,
-          headers: {
-            location: `${FUDAN_ENDPOINTS.jwService}?ticket=ST-1234567890abcdef`,
-            'set-cookie': 'CASPRIVACY=; Path=/',
-          },
-        })
-      }
-      if (url.includes('ticket=ST-')) {
-        return new Response('<html>教务首页</html>', {
-          headers: { 'set-cookie': 'JSESSIONID=jw-1; Path=/' },
-        })
-      }
-      if (url.includes('/student/course-table')) {
-        return new Response(fixture('course-table.html'))
-      }
-      if (url.includes('/authserver/login')) {
-        return new Response(CAS_LOGIN_HTML, {
-          headers: { 'set-cookie': 'JSESSIONID=cas-1; Path=/' },
-        })
-      }
-      if (url.includes('/student/sso/login')) {
-        return new Response('<html>ok</html>')
-      }
-      throw new Error(`假 fetch 没有为 ${url} 配置响应`)
-    }) as unknown as typeof fetch
-
-    const session = await authenticate({ ...AUTH_OPTIONS, fetchImpl: ticketStub })
-
-    expect(session.cookieHeader()).toContain('JSESSIONID')
-    // 第 6 步的探页确实发生了（course-table 被访问过）
-    const probe = await session.fetchText(FUDAN_ENDPOINTS.courseTable, '探页')
-    expect(probe).toContain('var semesters')
-    void stub
-    void requests
-  })
-
-  it('提交的表单里带上 lt / execution / 用户名 / 密码', async () => {
-    let postedBody: string | null = null
-
-    const stub = (async (input: string | URL | Request, init?: RequestInit) => {
-      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
-      const method = init?.method ?? 'GET'
-      if (method === 'POST') {
-        postedBody = typeof init?.body === 'string' ? init.body : null
-        return new Response('', {
-          status: 302,
-          headers: { location: `/x?ticket=ST-abcdefghij` },
-        })
-      }
-      if (url.includes('ticket=ST-')) {
-        return new Response('ok', { headers: { 'set-cookie': 'JSESSIONID=jw-1; Path=/' } })
-      }
-      if (url.includes('/student/course-table')) {
-        return new Response(fixture('course-table.html'))
-      }
-      return new Response(CAS_LOGIN_HTML, {
-        headers: { 'set-cookie': 'JSESSIONID=cas-1; Path=/' },
-      })
-    }) as unknown as typeof fetch
-
-    await authenticate({ ...AUTH_OPTIONS, fetchImpl: stub })
-
-    expect(postedBody).not.toBeNull()
-    const params = new URLSearchParams(postedBody ?? '')
-    expect(params.get('lt')).toBe('LT-abc-123')
-    expect(params.get('execution')).toBe('e1s1')
-    expect(params.get('username')).toBe('someone')
-    expect(params.get('password')).toBe('a-valid-password')
-    expect(params.get('_eventId')).toBe('submit')
-  })
-})
-
-describe('authenticate —— 密码被拒必须是认证失败', () => {
-  it('POST 后重新渲染登录页（无 ticket）→ FudanAuthError', async () => {
-    const errorPage = [
-      '<html><body><form id="loginForm" action="/authserver/login">',
-      '<input type="hidden" name="lt" value="LT-2" />',
-      '<input type="hidden" name="execution" value="e1s2" />',
-      '<div id="msg" style="color:red">用户名或密码错误</div>',
-      '</form></body></html>',
-    ].join('')
-
-    const stub = (async (_input: string | URL | Request, init?: RequestInit) => {
-      const method = init?.method ?? 'GET'
-      if (method === 'POST') return new Response(errorPage, { status: 200 })
-      return new Response(CAS_LOGIN_HTML, {
-        headers: { 'set-cookie': 'JSESSIONID=cas-1; Path=/' },
-      })
-    }) as unknown as typeof fetch
-
-    let caught: unknown
-    try {
-      await authenticate({ ...AUTH_OPTIONS, fetchImpl: stub })
-    } catch (e) {
-      caught = e
-    }
-
-    expect(caught).toBeInstanceOf(FudanAuthError)
-    // 错误信息里要带上页面上的提示文案，人才知道是密码错了
-    expect((caught as Error).message).toContain('用户名或密码错误')
-  })
-})
-
-describe('authenticate —— 第 6 步：会话没真正建立必须被拦住', () => {
-  it('票据换完后访问数据页又拿回登录页 → FudanAuthError', async () => {
-    const logon = fixture('logon-redirect.html')
-
-    const stub = (async (input: string | URL | Request, init?: RequestInit) => {
-      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
-      const method = init?.method ?? 'GET'
-
-      if (method === 'POST') {
-        return new Response('', {
-          status: 302,
-          headers: { location: `/x?ticket=ST-1234567890` },
-        })
-      }
-      if (url.includes('ticket=ST-')) {
-        // 票据「换成功」了，也给了 cookie —— 但 cookie 其实是无效的
-        return new Response('<html>看起来像教务页面</html>', {
-          headers: { 'set-cookie': 'JSESSIONID=stale; Path=/' },
-        })
-      }
-      if (url.includes('/student/course-table')) {
-        // ★ 第 6 步拿回登录页
-        return new Response(logon)
-      }
-      return new Response(CAS_LOGIN_HTML, {
-        headers: { 'set-cookie': 'JSESSIONID=cas-1; Path=/' },
-      })
-    }) as unknown as typeof fetch
-
-    let caught: unknown
-    try {
-      await authenticate({ ...AUTH_OPTIONS, fetchImpl: stub })
-    } catch (e) {
-      caught = e
-    }
-
-    expect(caught).toBeInstanceOf(FudanAuthError)
-    expect((caught as Error).message).toContain('CAS 第 6 步')
-  })
-
-  it('第 5 步拿回登录页 → FudanAuthError', async () => {
-    const stub = (async (input: string | URL | Request, init?: RequestInit) => {
-      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
-      const method = init?.method ?? 'GET'
-      if (method === 'POST') {
-        return new Response('', {
-          status: 302,
-          headers: { location: `/x?ticket=ST-1234567890` },
-        })
-      }
-      if (url.includes('ticket=ST-')) {
-        return new Response(fixture('logon-redirect.html'), {
-          headers: { 'set-cookie': 'JSESSIONID=x; Path=/' },
-        })
-      }
-      if (url.includes('/student/course-table')) {
-        return new Response(fixture('course-table.html'))
-      }
-      return new Response(CAS_LOGIN_HTML, {
-        headers: { 'set-cookie': 'JSESSIONID=cas-1; Path=/' },
-      })
-    }) as unknown as typeof fetch
-
-    await expect(authenticate({ ...AUTH_OPTIONS, fetchImpl: stub })).rejects.toBeInstanceOf(
-      FudanAuthError,
-    )
-  })
-})
-
-describe('authenticate —— 结构不符与网络失败', () => {
-  it('登录页里没有 CAS 表单字段 → FudanAuthError，带上原始内容', async () => {
-    const stub = (async () =>
-      new Response('<html><body>Welcome</body></html>', {
-        headers: { 'set-cookie': 'a=b' },
-      })) as unknown as typeof fetch
-
-    let caught: unknown
-    try {
-      await authenticate({ ...AUTH_OPTIONS, fetchImpl: stub })
-    } catch (e) {
-      caught = e
-    }
-    expect(caught).toBeInstanceOf(FudanAuthError)
-    expect((caught as FudanAuthError).actual).toContain('Welcome')
-  })
-
-  it('登录页返回空内容 → FudanAuthError', async () => {
-    const stub = (async () => new Response('')) as unknown as typeof fetch
-    await expect(authenticate({ ...AUTH_OPTIONS, fetchImpl: stub })).rejects.toBeInstanceOf(
-      FudanAuthError,
-    )
-  })
-
-  it('网络异常 → FudanFetchError', async () => {
-    const stub = (async () => {
-      throw new TypeError('fetch failed')
-    }) as unknown as typeof fetch
-
-    const { FudanFetchError } = await import('./errors.js')
-    await expect(authenticate({ ...AUTH_OPTIONS, fetchImpl: stub })).rejects.toBeInstanceOf(
-      FudanFetchError,
-    )
-  })
-
-  it('5xx → FudanFetchError', async () => {
-    const stub = (async () =>
-      new Response('boom', { status: 503 })) as unknown as typeof fetch
-
-    const { FudanFetchError } = await import('./errors.js')
-    await expect(authenticate({ ...AUTH_OPTIONS, fetchImpl: stub })).rejects.toBeInstanceOf(
-      FudanFetchError,
-    )
-  })
-
-  it('运行环境没有 fetch（显式 null）→ FudanFetchError（不是静默崩溃）', async () => {
-    const { FudanFetchError } = await import('./errors.js')
-    await expect(authenticate({ ...AUTH_OPTIONS, fetchImpl: null })).rejects.toBeInstanceOf(
-      FudanFetchError,
-    )
-  })
-})
-
-describe('authenticate —— 会话过期时后续抓取也要显式失败', () => {
-  it('认证成功后的第二次请求拿回登录页 → FudanAuthError', async () => {
-    let courseTableHits = 0
-
-    const stub = (async (input: string | URL | Request, init?: RequestInit) => {
-      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
-      const method = init?.method ?? 'GET'
-
-      if (method === 'POST') {
-        return new Response('', {
-          status: 302,
-          headers: { location: `/x?ticket=ST-1234567890` },
-        })
-      }
-      if (url.includes('ticket=ST-')) {
-        return new Response('ok', { headers: { 'set-cookie': 'JSESSIONID=jw; Path=/' } })
-      }
-      if (url.includes('/student/course-table')) {
-        courseTableHits += 1
-        // 第一次（第 6 步探页）正常，第二次（真抓取时）会话已过期
-        return courseTableHits === 1
-          ? new Response(fixture('course-table.html'))
-          : new Response(fixture('logon-redirect.html'))
-      }
-      return new Response(CAS_LOGIN_HTML, {
-        headers: { 'set-cookie': 'JSESSIONID=cas-1; Path=/' },
-      })
-    }) as unknown as typeof fetch
-
-    const session = await authenticate({ ...AUTH_OPTIONS, fetchImpl: stub })
-
-    let caught: unknown
-    try {
-      await session.fetchText(FUDAN_ENDPOINTS.courseTable, '取课表页')
-    } catch (e) {
-      caught = e
-    }
-    expect(caught).toBeInstanceOf(FudanAuthError)
+    expect(error).toBeInstanceOf(FudanAuthError)
+    expect(error.message).toContain('没有给出登录上下文')
+    expect(error.actual).toContain('somethingElse')
   })
 })

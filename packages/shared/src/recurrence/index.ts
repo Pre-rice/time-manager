@@ -144,7 +144,170 @@ export interface ExpandedOccurrence {
   startAt: Date
   /** 这一次发生的时长（分钟）。等于源记录的 `durationMin` */
   durationMin: number
+  /**
+   * **这一次的原始时刻** —— 例外行的锚点。
+   *
+   * 规则直接展开出来的发生，它等于 `startAt`；被例外替换掉之后，
+   * `startAt` 是新时刻，而它**仍然是原始时刻**（所以 `applyExceptions`
+   * 之后再做一次合并也能匹配上，而且 `occurrenceId` 不会变）。
+   */
+  recurrenceAt: Date
+  /**
+   * 覆盖这一次的那条**例外行**的 id；`null` = 这一次是规则直接生成的。
+   *
+   * 由 `applyExceptions()` 填。规则展开本身给不出它 —— 库不知道例外的存在。
+   */
+  exceptionId: string | null
+  /**
+   * **这一次被取消了**（「这一次不上了」）。
+   *
+   * ## ⚠️ 2026-09-17：它从「被丢掉」改成了「照样返回、打上标记」
+   *
+   * 在这之前，取消的那一次在 `applyExceptions()` 里是 `continue` —— **直接从结果里消失**。
+   * 后果是三端**根本不知道它存在**，于是界面上做不出「恢复这一次」：
+   * 用户按了「这一次不上了」，那一次就**再也回不来**。
+   *
+   * 现在照样返回，**保留它原本的时刻与时长**（不是取消那条例外行的 ——
+   * 那条例外行的 `startAt` / `durationMin` 都是 null，而成对校验要求时长必须为正）。
+   * 所以这个条目的语义是「**那一次发生，它被取消了**」，而不是「一条没有时间的记录」。
+   *
+   * **客户端负责把它从正常视图里滤掉** —— 用户看到的行为与以前完全一致，
+   * 只是多了一个可以「恢复」的入口（走 `DELETE /events/:id/occurrence`）。
+   */
+  cancelled: boolean
 }
+
+/**
+ * 一条例外行 —— **只声明合并需要的字段**。
+ *
+ * 刻意不 import `contracts`：本模块是纯函数、不依赖契约包，
+ * 这样服务端、Web 的假数据源、移动端才能共用同一份实现
+ * （「同一逻辑只写一处」是这个项目的既有纪律，见 `docs/架构复核.md`）。
+ */
+export interface OccurrenceException {
+  /** 例外行的 id */
+  id: string
+  /**
+   * **锚点**：被它替换的那一次的**原始**时刻。
+   *
+   * 用原始时刻而不是新时刻 —— 挪走一次之后锚点不变，
+   * `<源id>@<原始时刻>` 这个 `occurrenceId` 也就不会变。
+   */
+  recurrenceAt: Date
+  /** `true` = 这一次不上了（其余字段忽略） */
+  cancelled: boolean
+  /** 例外行自己的时刻与时长（`cancelled` 时忽略） */
+  startAt: Date
+  durationMin: number
+}
+
+/** `applyExceptions()` 的结果 */
+export interface ApplyExceptionsResult {
+  occurrences: ExpandedOccurrence[]
+  /**
+   * **锚点对不上任何一次发生**的例外行 id。
+   *
+   * 什么时候会这样：教务把整门课挪了时间 / 用户改了系列的「从」——
+   * 规则变了之后，原来那个原始时刻不再被枚举出来。
+   *
+   * ⚠️ **必须把这个列表交出去让上层报冲突**，不能吞掉：
+   * 那条例外行的数据还在库里，但用户已经看不到它了
+   * （「显示不出来」和「不存在」在界面上没有区别，而它们不是一回事）。
+   * 上层**不得自动重锚** —— 按第 N 次重锚在周次变了之后会错配，那是造数据。
+   */
+  staleExceptionIds: string[]
+}
+
+/**
+ * 把例外行合并进展开结果。
+ *
+ * ## 三件事
+ *
+ * | 例外的状态 | 结果 |
+ * |---|---|
+ * | `cancelled` | 那一次**丢掉** |
+ * | 有覆盖 | 那一次被**整条替换**（用例外行自己的 `startAt` / `durationMin`） |
+ * | 锚点对不上 | 不动发生列表，把 id 收进 `staleExceptionIds` |
+ *
+ * ## 为什么是「整条替换」而不是「逐字段覆盖」
+ *
+ * 例外行是一条**完整的 `events` 行**（建时从系列拷一份，然后改）。
+ * 「逐字段覆盖」表达不了「这一次地点为空」—— `null` 已经被"继承系列"占用了，
+ * 只能再给每个字段配一个 flag，或者上 JSONB。CalDAV / Google 用的也是整条替换。
+ *
+ * ## 锚点匹配用**时刻相等**，不是"第几次"
+ *
+ * 序号会错（`EXDATE` 一插，后面全移位），时刻不会。
+ */
+export function applyExceptions(
+  occurrences: readonly ExpandedOccurrence[],
+  exceptions: readonly OccurrenceException[],
+): ApplyExceptionsResult {
+  if (exceptions.length === 0) {
+    // 绝大多数日程没有例外 —— 这条快路径让它们零成本
+    return {
+      occurrences: occurrences.map((o) => (o.exceptionId === null ? o : { ...o, exceptionId: null })),
+      staleExceptionIds: [],
+    }
+  }
+
+  const byAnchor = new Map<number, OccurrenceException>()
+  for (const exception of exceptions) {
+    const key = exception.recurrenceAt.getTime()
+    if (byAnchor.has(key)) {
+      // 同一锚点两条例外 = 数据错误。不猜哪条算数，直接抛。
+      throw new RecurrenceError(
+        `同一次发生上挂了多条例外行（锚点 ${exception.recurrenceAt.toISOString()}）。` +
+          `哪一条算数是数据问题，本模块不替它选。`,
+        { rrule: null },
+      )
+    }
+    byAnchor.set(key, exception)
+  }
+
+  const merged: ExpandedOccurrence[] = []
+  const matched = new Set<number>()
+
+  for (const occurrence of occurrences) {
+    // 例外的锚点是**原始时刻**；合并之后 `startAt` 可能已经变了，
+    // 所以匹配要用 `recurrenceAt`（没有它时就是 `startAt` 自己）。
+    const anchor = occurrence.recurrenceAt.getTime()
+    const exception = byAnchor.get(anchor)
+
+    if (exception === undefined) {
+      merged.push(occurrence.cancelled ? { ...occurrence, cancelled: false } : occurrence)
+      continue
+    }
+    matched.add(anchor)
+    /*
+     * 「这一次不上了」—— ⚠️ **2026-09-17 起不再丢掉它**。
+     *
+     * 原来这里是 `continue`，那一次直接从结果里消失，于是三端不知道它存在、
+     * 界面上做不出「恢复这一次」。现在**保留发生原本的时刻与时长、只打上取消标记**。
+     *
+     * 为什么用 `occurrence` 而不是例外行的 `startAt` / `durationMin`：
+     * 取消那条例外行的这两个字段都是 `null`（它只表达"不上"，不表达"什么时候"），
+     * 而契约要求时长必须为正 —— 拿它的值会直接违反成对校验。
+     * 语义上也更对：取消的是**那一次发生**，它本来是什么时候、多久，都还成立。
+     */
+    merged.push({
+      startAt: exception.cancelled ? occurrence.startAt : exception.startAt,
+      // 锚点仍是**原始**时刻 —— 所以重复合并、以及 occurrenceId 都稳定
+      recurrenceAt: exception.recurrenceAt,
+      durationMin: exception.cancelled ? occurrence.durationMin : exception.durationMin,
+      exceptionId: exception.id,
+      cancelled: exception.cancelled,
+    })
+  }
+
+  const staleExceptionIds: string[] = []
+  for (const [anchor, exception] of byAnchor) {
+    if (!matched.has(anchor)) staleExceptionIds.push(exception.id)
+  }
+
+  return { occurrences: merged, staleExceptionIds }
+}
+
 
 /**
  * 展开一个日程记录在窗口内的全部发生。
@@ -247,7 +410,8 @@ export function expandOccurrences(
   // ── ② 不重复：直接判相交，不走库 ────────────────────────────────────────
   if (rrule === null) {
     if (overlapsWindow(startMs, durationMin, window)) {
-      return [{ startAt, durationMin }]
+      // 规则直接展开出来的发生不可能是取消态（取消只有例外行能表达）
+      return [{ startAt, durationMin, recurrenceAt: startAt, exceptionId: null, cancelled: false }]
     }
     return []
   }
@@ -318,7 +482,14 @@ export function expandOccurrences(
     previousMs = ms
 
     if (overlapsWindow(ms, durationMin, window)) {
-      result.push({ startAt: new Date(ms), durationMin })
+      // 规则直接展开出来的发生：原始时刻就是它自己的时刻，没有例外、也不可能被取消
+      result.push({
+        startAt: new Date(ms),
+        durationMin,
+        recurrenceAt: new Date(ms),
+        exceptionId: null,
+        cancelled: false,
+      })
     }
   }
 

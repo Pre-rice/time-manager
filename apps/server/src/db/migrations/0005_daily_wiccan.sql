@@ -1,0 +1,2 @@
+ALTER TABLE "tasks" DROP CONSTRAINT "ck_tasks_status";--> statement-breakpoint
+ALTER TABLE "tasks" ADD CONSTRAINT "ck_tasks_status" CHECK ("tasks"."status" in ('todo','in_progress','done','cancelled','missed'));

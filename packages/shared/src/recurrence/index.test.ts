@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { expandOccurrences, fixedOffsetSegmentFor, RecurrenceError } from './index.js'
-import type { ExpansionWindow } from './index.js'
+import { applyExceptions, expandOccurrences, fixedOffsetSegmentFor, RecurrenceError } from './index.js'
+import type { ExpansionWindow, OccurrenceException } from './index.js'
 import type { EventRow } from '../contracts/index.js'
 
 /**
@@ -609,5 +609,177 @@ describe('expandOccurrences —— 长时间日程配稀疏规则（补窗上界
       window('2026-03-01T00:00:00.000Z', '2026-04-15T00:00:00.000Z'),
     )
     expect(starts(result)).toEqual(['2026-01-01T01:00:00.000Z'])
+  })
+})
+
+// ─────────────────────────────────────────────────────────────────────────────
+// applyExceptions —— 例外行合并（2026-09-14 新增，「只改这一次」的地基）
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** 每周一 09:00（北京），共 3 次：3/2、3/9、3/16 */
+function weeklyThrice() {
+  return expandOccurrences(
+    event({ rrule: 'RRULE:FREQ=WEEKLY;BYDAY=MO;COUNT=3' }),
+    window('2026-02-01T00:00:00.000Z', '2026-05-01T00:00:00.000Z'),
+  )
+}
+
+function exception(overrides: Partial<OccurrenceException> = {}): OccurrenceException {
+  const anchor = new Date('2026-03-09T01:00:00.000Z') // 第 2 次
+  return {
+    id: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
+    recurrenceAt: anchor,
+    cancelled: false,
+    startAt: anchor,
+    durationMin: 90,
+    ...overrides,
+  }
+}
+
+describe('applyExceptions —— ① 没有例外', () => {
+  it('原样返回，且每次发生的 exceptionId 都是 null', () => {
+    const result = applyExceptions(weeklyThrice(), [])
+    expect(starts(result.occurrences)).toEqual([
+      '2026-03-02T01:00:00.000Z',
+      '2026-03-09T01:00:00.000Z',
+      '2026-03-16T01:00:00.000Z',
+    ])
+    expect(result.staleExceptionIds).toEqual([])
+    expect(result.occurrences.every((o) => o.exceptionId === null)).toBe(true)
+  })
+
+  it('展开本身就填好了 recurrenceAt = startAt（不靠 applyExceptions 补）', () => {
+    for (const occurrence of weeklyThrice()) {
+      expect(occurrence.recurrenceAt.toISOString()).toBe(occurrence.startAt.toISOString())
+      expect(occurrence.exceptionId).toBeNull()
+    }
+  })
+})
+
+describe('applyExceptions —— ② 取消一次', () => {
+  /*
+   * ⚠️ **2026-09-17 起口径变了：取消的那一次不再消失，而是「照样返回 + 打上 `cancelled` 标记」。**
+   *
+   * 为什么改：以前它在结果里**直接不见**，于是三端**根本不知道它存在** ——
+   * 界面上做不出「恢复这一次」，用户按了「这一次不上了」就**再也回不来**。
+   *
+   * 这两条用例原来是断言「消失」的。**没有删掉它们，而是改成了相反方向** ——
+   * 这样「取消态必须看得见」这件事才有东西钉着。
+   */
+  it('那一次**照样返回**、带上 cancelled 标记，其余两次不受影响', () => {
+    const result = applyExceptions(weeklyThrice(), [exception({ cancelled: true })])
+    expect(starts(result.occurrences)).toEqual([
+      '2026-03-02T01:00:00.000Z',
+      '2026-03-09T01:00:00.000Z',
+      '2026-03-16T01:00:00.000Z',
+    ])
+    expect(result.occurrences.map((o) => o.cancelled)).toEqual([false, true, false])
+    expect(result.staleExceptionIds).toEqual([])
+
+    // ⚠️ 保留的是**那一次发生原本的时刻与时长**，不是取消那条例外行的 ——
+    // 例外行的 startAt / durationMin 都是 null（它只表达"不上"，不表达"什么时候"），
+    // 拿它的值会直接违反契约的「时长必须为正」。
+    const cancelledOne = result.occurrences[1]
+    expect(cancelledOne?.startAt.toISOString()).toBe('2026-03-09T01:00:00.000Z')
+    expect(cancelledOne?.durationMin).toBe(90)
+    // 它挂着那条例外行的 id，所以客户端知道「要恢复就删这一条」
+    expect(cancelledOne?.exceptionId).toBe(exception().id)
+  })
+
+  it('取消**只影响那一次** —— 另外两次的 cancelled 是 false、exceptionId 仍是 null', () => {
+    const result = applyExceptions(weeklyThrice(), [exception({ cancelled: true })])
+    expect(result.occurrences.map((o) => o.exceptionId)).toEqual([null, exception().id, null])
+    expect(result.occurrences.filter((o) => o.cancelled)).toHaveLength(1)
+  })
+})
+
+describe('applyExceptions —— ③ 改一次（挪时间）', () => {
+  it('时刻换成例外行的，但 recurrenceAt（锚点）仍是**原始**时刻', () => {
+    const result = applyExceptions(weeklyThrice(), [
+      exception({ startAt: new Date('2026-03-09T06:00:00.000Z'), durationMin: 45 }),
+    ])
+    expect(starts(result.occurrences)).toEqual([
+      '2026-03-02T01:00:00.000Z',
+      '2026-03-09T06:00:00.000Z', // 挪到了 14:00（北京）
+      '2026-03-16T01:00:00.000Z',
+    ])
+    // ⚠️ 这一条是「挪走一次之后 occurrenceId 不变」的依据
+    expect(result.occurrences[1]?.recurrenceAt.toISOString()).toBe('2026-03-09T01:00:00.000Z')
+    expect(result.occurrences[1]?.durationMin).toBe(45)
+    expect(result.occurrences[1]?.exceptionId).toBe(exception().id)
+  })
+
+  it('**再合并一次仍然匹配得上** —— 锚点用的是原始时刻，不是「第几次」', () => {
+    const once = applyExceptions(weeklyThrice(), [
+      exception({ startAt: new Date('2026-03-09T06:00:00.000Z') }),
+    ])
+    const twice = applyExceptions(once.occurrences, [
+      exception({ startAt: new Date('2026-03-09T09:00:00.000Z') }),
+    ])
+    expect(starts(twice.occurrences)).toEqual([
+      '2026-03-02T01:00:00.000Z',
+      '2026-03-09T09:00:00.000Z',
+      '2026-03-16T01:00:00.000Z',
+    ])
+    expect(twice.staleExceptionIds).toEqual([])
+  })
+
+  it('按**序号**匹配会错 —— 用锚点就不会（第 1 次被取消后，「第 2 次」这个词已经变了）', () => {
+    const result = applyExceptions(weeklyThrice(), [
+      exception({ recurrenceAt: new Date('2026-03-02T01:00:00.000Z'), cancelled: true }),
+      exception({
+        id: 'ffffffff-1111-2222-3333-444444444444',
+        recurrenceAt: new Date('2026-03-09T01:00:00.000Z'),
+        startAt: new Date('2026-03-09T06:00:00.000Z'),
+      }),
+    ])
+    // 取消的是 3/2（照样返回、带标记），改的是 3/9（挪到 14:00 北京）
+    // —— 两者各按各的锚点生效，互不影响。三条都在。
+    expect(starts(result.occurrences)).toEqual([
+      '2026-03-02T01:00:00.000Z',
+      '2026-03-09T06:00:00.000Z',
+      '2026-03-16T01:00:00.000Z',
+    ])
+    expect(result.occurrences.map((o) => o.cancelled)).toEqual([true, false, false])
+  })
+})
+
+describe('applyExceptions —— ④ 锚点对不上（必须报出来，不许吞）', () => {
+  it('锚点不在发生列表里 → 那条 id 进 staleExceptionIds，发生列表一条不少', () => {
+    const result = applyExceptions(weeklyThrice(), [
+      exception({ recurrenceAt: new Date('2026-04-06T01:00:00.000Z') }),
+    ])
+    expect(result.occurrences).toHaveLength(3)
+    expect(result.staleExceptionIds).toEqual([exception().id])
+  })
+
+  it('对得上的不报、对不上的才报', () => {
+    const good = exception()
+    const bad = exception({
+      id: 'ffffffff-1111-2222-3333-444444444444',
+      recurrenceAt: new Date('2026-04-06T01:00:00.000Z'),
+    })
+    const result = applyExceptions(weeklyThrice(), [good, bad])
+    expect(result.staleExceptionIds).toEqual([bad.id])
+  })
+})
+
+describe('applyExceptions —— ⑤ 数据错误不猜', () => {
+  it('同一次发生上挂了两条例外行 → 抛错（不替它选哪条算数）', () => {
+    expect(() =>
+      applyExceptions(weeklyThrice(), [
+        exception(),
+        exception({ id: 'ffffffff-1111-2222-3333-444444444444' }),
+      ]),
+    ).toThrowError(/同一次发生上挂了多条例外行/)
+  })
+
+  it('两次发生在同一个时刻是合法的（不会和上一条混淆）', () => {
+    const twoAtSameTime = [
+      { startAt: new Date('2026-03-02T01:00:00.000Z'), durationMin: 90 },
+      { startAt: new Date('2026-03-02T01:00:00.000Z'), durationMin: 30 },
+    ].map((o) => ({ ...o, recurrenceAt: o.startAt, exceptionId: null, cancelled: false }))
+    const result = applyExceptions(twoAtSameTime, [])
+    expect(result.occurrences).toHaveLength(2)
   })
 })

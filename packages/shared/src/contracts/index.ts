@@ -77,8 +77,31 @@ export type ApiError = z.infer<typeof apiErrorSchema>
  * 旧项目的本地缓存没有版本号，改结构后旧数据被当成新数据解析。
  *
  * **只在「缓存的响应形状发生变化」时递增。** 加接口、改服务端内部实现都不算。
+ *
+ * **1 → 2（2026-09-13）**：日程与待办新增可选字段 `location`，`eventRowSchema` /
+ * `eventOccurrenceSchema` / `taskRowSchema` 都多了一个**必填的键**。于是按行校验时，
+ * 「旧版本写下的缓存」会被判成**内容不符合契约**（听起来像 bug），
+ * 而不是走到这里本该给的「版本不一致，已丢弃并重新拉取」那条路。所以必须递增。
+ *
+ * **2 → 3（2026-09-14）**：重复日程的**单次修改**落地（例外行）。
+ * `eventOccurrenceSchema` 多了 `exceptionId` / `recurrenceAt` 两个**必填的键**，
+ * `eventRowSchema` 多了 `seriesId` / `recurrenceId` / `forOccurrenceAt` 三个必填的键。
+ * 理由与 1 → 2 完全相同：旧缓存会被判成「内容不符合契约」而不是「版本不一致」。
+ *
+ * **3 → 4（2026-09-14，同一天）**：`eventOccurrenceSchema` 又多了**必填键** `forOccurrenceAt`
+ * （准备时段「为父日程的哪一次准备」的锚点）。它是在 2 → 3 之后才补上的，
+ * 但**理由逐字相同**：区间查询的响应形状变了，旧缓存会被误判成「内容不符合契约」。
+ * > 这一版是移动端那条线读代码发现的（「按你们自己写的规则应该再升一版」）——
+ * > 记在这里，因为**漏升正是这个常量存在的意义所在**。
+ *
+ * **4 → 5（2026-09-17）**：取消掉的单次发生**开始返回给客户端**了。
+ * `eventOccurrenceSchema` 多了**必填键** `cancelled`。
+ * 在这之前，取消的那一次被服务端直接从展开结果里丢掉，客户端根本不知道它存在，
+ * 所以做不出「恢复这一次」。现在照样返回、由客户端从正常视图里滤掉。
+ * **理由与前两版逐字相同**：区间查询的响应形状变了，不升版本的话，
+ * 旧缓存会被判成「内容不符合契约」而不是「版本不一致，已丢弃并重新拉取」。
  */
-export const CONTRACT_SCHEMA_VERSION = 1
+export const CONTRACT_SCHEMA_VERSION = 5
 
 // ─────────────────────────────────────────────────────────────────────────────
 // 枚举（与数据库 CHECK 约束逐字一致）
@@ -89,7 +112,15 @@ export const EVENT_TYPES = ['event', 'class', 'exam', 'preparation'] as const
 export const eventTypeSchema = z.enum(EVENT_TYPES)
 export type EventType = z.infer<typeof eventTypeSchema>
 
-export const TASK_STATUSES = ['todo', 'in_progress', 'done', 'cancelled'] as const
+/**
+ * 待办状态。数据库侧是 `ck_tasks_status`，取值必须逐字一致。
+ *
+ * `missed` 是 2026-09-13 用户定案新增的：**界面上那个「取消」按钮**对应的状态 ——
+ * 语义是「**该做但没做成**」，**要计入统计**（完成率的分母）。
+ * 与 `cancelled`（完全取消、不打算做了、**不计入统计**）是两回事，不能混用。
+ * 见 `docs/视图与交互设计.md` §8.3.1。
+ */
+export const TASK_STATUSES = ['todo', 'in_progress', 'done', 'cancelled', 'missed'] as const
 export const taskStatusSchema = z.enum(TASK_STATUSES)
 export type TaskStatus = z.infer<typeof taskStatusSchema>
 
@@ -100,7 +131,7 @@ export type TaskStatus = z.infer<typeof taskStatusSchema>
  * 那时它是用户确认的结果。若 P3 决定「AI 来的要能区分」，加取值必须
  * **同时改数据库 CHECK 约束与这里**（两处都要动，不是只改一边）。
  */
-export const RECORD_SOURCES = ['manual', 'fudan', 'feishu'] as const
+export const RECORD_SOURCES = ['manual', 'fudan', 'elearning', 'feishu'] as const
 export const recordSourceSchema = z.enum(RECORD_SOURCES)
 export type RecordSource = z.infer<typeof recordSourceSchema>
 
@@ -137,6 +168,14 @@ export const eventRowSchema = z.object({
   type: eventTypeSchema,
   title: z.string(),
   description: z.string().nullable(),
+  /**
+   * **地点。可选填**（`null` = 没填）。
+   *
+   * 为什么是可选而不是必填：多数日程本来就没有明确地点（「写作业」「跑步」），
+   * **强制填只会让人瞎填一个**，那样这个字段就失去了信息量。
+   * 界面上也是「有值才显示」——空地点不占一行。
+   */
+  location: z.string().nullable(),
   isAllDay: z.boolean(),
   /** 重点标记 —— 与 `tasks.isImportant` 同构（布尔值，不是优先级数字） */
   isImportant: z.boolean(),
@@ -186,6 +225,34 @@ export const eventRowSchema = z.object({
   parentEventId: z.uuid().nullable(),
   /** 准备时段的父（待办）。与 `parentEventId` 互斥 */
   parentTaskId: z.uuid().nullable(),
+
+  /**
+   * **我属于哪条重复系列**（例外行专用，`null` = 我不是例外行）。
+   *
+   * 例外行 = 系列里**某一次发生的替身**：整条替换那一次的内容。
+   * 删掉系列时它一并消失（应用层级联软删，见 `docs/P1-执行计划.md`）。
+   *
+   * ⚠️ 它**不复用** `parentEventId`：那一列上挂着 `ck_events_parent_required`
+   * （「不是准备时段就必无父」），而那条约束正是防旧项目孤儿准备记录的。
+   * 复用会让它变成一条表达两件事的含混约束。
+   */
+  seriesId: z.uuid().nullable(),
+  /**
+   * **我是系列里哪一次的替身** —— 值是那一次的**原始**时刻（例外行的锚点）。
+   *
+   * 用原始时刻而不是新时刻：挪走一次之后锚点不变，`occurrenceId` 也就不会变
+   * （`occurrenceId` 是 `<源id>@<原始时刻>`，见 `occurrenceId()`）。
+   */
+  recurrenceId: isoDateTime.nullable(),
+  /**
+   * **我为系列里哪一次准备**（准备时段专用）。
+   *
+   * 父是重复日程时**必填**（否则同一条准备会出现在每一次发生的详情里，
+   * 而它是绝对时刻 —— 第 8 次的准备会显示 9 月 14 日，没有意义）。
+   * 父不重复、或是待办时**必须为空**。
+   */
+  forOccurrenceAt: isoDateTime.nullable(),
+
   createdAt: isoDateTime,
   /** 由**数据库触发器**维护，不靠应用层写。乐观更新的冲突检测基线 */
   updatedAt: isoDateTime,
@@ -198,6 +265,8 @@ export const createEventRequestSchema = z.object({
   /** 缺省由服务端填 `event` */
   type: eventTypeSchema.optional(),
   description: z.string().max(20_000).nullish(),
+  /** 地点。**可选填**；`null` / 不传都表示「没填」（理由见 `eventRowSchema.location`） */
+  location: z.string().max(200).nullish(),
   isAllDay: z.boolean().optional(),
   isImportant: z.boolean().optional(),
   /**
@@ -216,6 +285,11 @@ export const createEventRequestSchema = z.object({
    * 例：`RRULE:FREQ=WEEKLY;BYDAY=MO;COUNT=16`
    *
    * `type='preparation'` 时不允许有值（数据库约束 + 服务端校验）。
+   *
+   * ⚠️ **2026-09-14 拆掉了这条**：用户定案「准备日程可以自己重复」
+   * （旧项目硬写 `rrule = None`，导致重复日程的准备只落一次）。
+   * 现在的规则是**三选一**，见 `eventRowSchema.forOccurrenceAt`：
+   * 父不重复 → 准备可重复可不重复；父重复 → 准备要么带锚点、要么自己带 `rrule`。
    */
   rrule: z.string().max(4_000).nullish(),
   /**
@@ -224,6 +298,13 @@ export const createEventRequestSchema = z.object({
    */
   parentEventId: z.uuid().nullish(),
   parentTaskId: z.uuid().nullish(),
+  /**
+   * **为父日程的哪一次发生准备**（锚点 = 那一次的原始时刻）。
+   *
+   * 父是**重复**日程时必填；父不重复、或父是待办时**必须为空**。
+   * 理由见 `eventRowSchema.forOccurrenceAt`。
+   */
+  forOccurrenceAt: isoDateTime.nullish(),
 })
 export type CreateEventRequest = z.infer<typeof createEventRequestSchema>
 
@@ -234,13 +315,26 @@ export type CreateEventRequest = z.infer<typeof createEventRequestSchema>
  *   - 字段**不出现** → 不改这一项
  *   - 字段为 `null`   → 清空这一项
  *
- * `type` / `source` / `externalId` / `userModified` **不可通过接口修改**：
- * 前两个决定记录性质，后两个是抓取模块的内部状态。要改类型就删了重建，
- * 这是刻意的——旧项目允许随改类型，于是「准备时段没有父」的孤儿记录由此产生。
+ * ⚠️ **2026-09-14 用户定案：`type` 改为可修改**，原来那条「不提供改类型」已废除。
+ * 类型与别的属性一样是普通字段。但**服务端必须拦住三种破坏性改法**（不是限制，
+ * 是数据完整性）：
+ *   1. 改成 `preparation` 时，这条下面**还有准备时段** → 拒绝（不能级联删用户的日程）
+ *   2. 改成 `preparation` 时，这条**还有例外行** → 拒绝（系列不再展开，例外会变孤儿）
+ *   3. 不是 `preparation` 时**必须没有父**（`ck_events_parent_required` 保证）
+ *
+ * `source` / `externalId` / `userModified` 仍**不可通过接口修改**：
+ * 它们是抓取模块的内部状态。
  */
 export const updateEventRequestSchema = z.object({
+  /** 改类型。**例外行不能改类型** —— 那是界面与服务端对例外行的额外约束，不是契约的 */
+  type: eventTypeSchema.optional(),
   title: z.string().min(1).max(500).optional(),
   description: z.string().max(20_000).nullable().optional(),
+  /**
+   * 地点。PATCH 语义：**不出现** = 不改；**`null`** = 清空；**字符串** = 改成它。
+   * 界面上「把输入框清空再保存」走的正是 `null` 那条路。
+   */
+  location: z.string().max(200).nullable().optional(),
   isAllDay: z.boolean().optional(),
   isImportant: z.boolean().optional(),
   startAt: isoDateTime.nullable().optional(),
@@ -261,6 +355,83 @@ export const updateEventRequestSchema = z.object({
   clientUpdatedAt: isoDateTime,
 })
 export type UpdateEventRequest = z.infer<typeof updateEventRequestSchema>
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 单次修改 —— 例外行（2026-09-14 新增，方案 4）
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * 「**只改这一次**」的请求体。
+ *
+ * ## 它和 `updateEventRequestSchema` 是两件事
+ *
+ * `updateEventRequestSchema` 改的是**源记录**（整条系列都跟着变）。
+ * 这一个改的是**某一次发生** —— 服务端在一个事务里 upsert 一条**例外行**
+ * （`seriesId` = 源记录、`recurrenceId` = 那一次的原始时刻）。
+ *
+ * ## 为什么单独立一个 schema 而不是给 `updateEventRequestSchema` 加个开关
+ *
+ * 因为**能改的字段不一样，而且是硬约束**：
+ *
+ * | 字段 | 整条系列 | 只改这一次 |
+ * |---|---|---|
+ * | `type` | ✅ 可改 | ❌ **不给**（见下） |
+ * | `rrule` | ✅ 可改 | ❌ **不给**（一次发生改不了它所属的规则） |
+ * | 其余 | ✅ | ✅ |
+ *
+ * 两个 schema 各自表达一种能力，比一个 schema 加一个含义随开关变化的字段清楚得多
+ * ——「一条约束/一个字段表达两件事」是这个项目已经吃过亏的地方。
+ *
+ * ## 为什么例外行不能改 `type`
+ *
+ * 例外行是**某一次发生的替身**，而 `type='preparation'` 的语义是
+ * 「**我不是一次发生**」（不参与展开、且必须有一个父）。两者直接矛盾：
+ * 一条例外行如果变成准备，它就不再替换任何一次，那条例外也就失去了意义。
+ * 用户在界面上看到的规则是：**例外编辑不能动类型，一并编辑才可以**。
+ *
+ * ## 版本基线
+ *
+ * `clientUpdatedAt` 是**源记录**的基线（客户端手上只有源记录的版本）。
+ * ⚠️ 例外行自己的写入**不做乐观锁** —— 它是这个用户的私有数据，
+ * 且写入口只有这一个端点，而「系列在别处被改过」这个主要冲突源已经由
+ * 源记录的版本检查挡住了。**这一条是如实说明的缺口，不是"做了"**。
+ */
+export const occurrencePatchRequestSchema = z.object({
+  /** 这一次发生的**原始**时刻（UTC ISO）—— 例外行的锚点 */
+  recurrenceAt: isoDateTime,
+  /** 源记录的版本基线（`eventRow.updatedAt`），语义同 `updateEventRequestSchema` */
+  clientUpdatedAt: isoDateTime,
+  /**
+   * 只改这一次、不改内容 —— 也就是「**这一次不上了**」。
+   *
+   * `true` 时落一条 `cancelled` 例外行：展开时那一次会被丢掉，
+   * **规则本身一行不动**（所以源记录不会被标 `userModified`，教务照常同步）。
+   * 与 `deleteEvent` 的区别：那是删整条系列。
+   */
+  cancelled: z.boolean().optional(),
+  title: z.string().min(1).max(500).optional(),
+  description: z.string().max(20_000).nullable().optional(),
+  location: z.string().max(200).nullable().optional(),
+  isAllDay: z.boolean().optional(),
+  isImportant: z.boolean().optional(),
+  /** 这一次挪到什么时候。**不出现** = 不改；**`null`** = 清空（变成无时间的记录） */
+  startAt: isoDateTime.nullable().optional(),
+  durationMin: z.number().int().positive().nullable().optional(),
+})
+export type OccurrencePatchRequest = z.infer<typeof occurrencePatchRequestSchema>
+
+/**
+ * 「**撤销单次修改**」的请求体 —— 删掉那条例外行，让这一次回归系列。
+ *
+ * 必须给这个动作：例外行一旦建了，没有它就**回不去**（用户改错了只能删掉整条重建）。
+ *
+ * 版本基线同样是源记录的（理由见 `occurrencePatchRequestSchema`）。
+ */
+export const occurrenceDeleteRequestSchema = z.object({
+  recurrenceAt: isoDateTime,
+  clientUpdatedAt: isoDateTime,
+})
+export type OccurrenceDeleteRequest = z.infer<typeof occurrenceDeleteRequestSchema>
 
 /**
  * **删除请求体** —— 日程 / 待办 / 目标三者共用同一份，放在这个位置以便就近看到。
@@ -308,8 +479,25 @@ export const eventOccurrenceSchema = z.object({
   id: z.string().min(1),
   /** 源记录 —— 修改/删除时用这个 id，不是 `id` */
   sourceEventId: z.uuid(),
+  /**
+   * 这一次发生的**原始**时刻（UTC ISO）—— 例外行的**锚点**。
+   *
+   * 没有例外时它等于 `startAt`；被单独改过时间之后，`startAt` 是新时刻、
+   * 它仍是原始时刻。**`id` 里的时刻用的就是它**，所以挪走一次之后 `id` 不变。
+   */
+  recurrenceAt: isoDateTime,
+  /**
+   * 覆盖这一次的那条**例外行**的 id；`null` = 这一次是规则直接生成的。
+   *
+   * 客户端据此决定「改这一条要打哪个 id、用谁的版本基线」：
+   *   - `null`      → 打 `sourceEventId`（改整条系列），基线是源记录的 `updatedAt`
+   *   - 非 `null`   → 打这个 id（只改这一次），基线是这条例外行自己的 `updatedAt`
+   */
+  exceptionId: z.uuid().nullable(),
   title: z.string(),
   description: z.string().nullable(),
+  /** 地点。**可选填**（理由见 `eventRowSchema.location`）。源记录的属性，每次发生都一样 */
+  location: z.string().nullable(),
   type: eventTypeSchema,
   isAllDay: z.boolean(),
   isImportant: z.boolean(),
@@ -324,6 +512,31 @@ export const eventOccurrenceSchema = z.object({
   missingFromSource: z.boolean(),
   parentEventId: z.uuid().nullable(),
   parentTaskId: z.uuid().nullable(),
+  /**
+   * **这条准备是为父日程的哪一次准备的**（锚点 = 那一次的原始时刻）；不是准备时段时恒为 `null`。
+   *
+   * ⚠️ **必须出现在「发生」对象上**，否则界面上做不出来「这一次的准备时段」：
+   * 准备时段是作为普通 item 混在区间查询结果里回来的，客户端手上只有一串
+   * `EventOccurrence`；拿不到这个锚点，它就**分不清哪条准备属于哪一次发生**。
+   */
+  forOccurrenceAt: isoDateTime.nullable(),
+  /**
+   * **这一次被取消了**（用户按了「这一次不上了」）。
+   *
+   * ## ⚠️ 为什么它必须出现在「发生」对象上（2026-09-17 加）
+   *
+   * 在这之前，取消掉的那一次被服务端**直接从展开结果里丢掉** ——
+   * 于是**三端都不知道它存在**，界面上也就做不出「恢复这一次」：
+   * 用户按了「这一次不上了」，那一次消失，**然后再也回不来**。
+   *
+   * 现在的口径：**取消的发生照样返回**，由客户端决定怎么处理 ——
+   *   - 正常视图（今天页 / 日历页 / 移动端列表）**照旧不显示它**，
+   *     所以用户看到的行为**与以前完全一致**
+   *   - 但客户端**知道它存在**了，所以能给一个「恢复这一次」的入口
+   *
+   * 恢复走 `DELETE /events/:id/occurrence`（删掉那条例外行，这一次回归系列）。
+   */
+  cancelled: z.boolean(),
 })
 export type EventOccurrence = z.infer<typeof eventOccurrenceSchema>
 
@@ -374,6 +587,8 @@ export const taskRowSchema = z.object({
   id: z.uuid(),
   title: z.string(),
   description: z.string().nullable(),
+  /** 地点。**可选填**；`null` = 没填（理由见 `eventRowSchema.location`） */
+  location: z.string().nullable(),
   /** **可空**：没有 DDL 的不进日历，只出现在列表里 */
   deadline: nullableIsoDateTime,
   isImportant: z.boolean(),
@@ -390,6 +605,8 @@ export type TaskRow = z.infer<typeof taskRowSchema>
 export const createTaskRequestSchema = z.object({
   title: z.string().min(1, '标题不能为空').max(500),
   description: z.string().max(20_000).nullish(),
+  /** 地点。**可选填**（理由见 `eventRowSchema.location`） */
+  location: z.string().max(200).nullish(),
   /** 缺省 = 没有 DDL（这是默认路径：只敲标题就能存） */
   deadline: isoDateTime.nullish(),
   isImportant: z.boolean().optional(),
@@ -401,6 +618,8 @@ export type CreateTaskRequest = z.infer<typeof createTaskRequestSchema>
 export const updateTaskRequestSchema = z.object({
   title: z.string().min(1).max(500).optional(),
   description: z.string().max(20_000).nullable().optional(),
+  /** 地点。PATCH 语义同 `updateEventRequestSchema.location` */
+  location: z.string().max(200).nullable().optional(),
   deadline: isoDateTime.nullable().optional(),
   isImportant: z.boolean().optional(),
   status: taskStatusSchema.optional(),
@@ -516,6 +735,51 @@ export const listMarkersResponseSchema = z.object({
 export type ListMarkersResponse = z.infer<typeof listMarkersResponseSchema>
 
 // ─────────────────────────────────────────────────────────────────────────────
+// 当前学期（「第几教学周」的唯一依据）
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * **当前学期** —— 「第几教学周」的唯一依据。
+ *
+ * 它由**最近一次成功的同步**写入（数据来自教务课表页内嵌的 `semesters`），
+ * 客户端只读。为什么不塞进 `job_runs`：那是**运行留痕**（会被清理/轮转），
+ * 而这是**业务数据** —— 今天页每天都要拿它算「第 N 教学周」。
+ *
+ * ⚠️ **`startDate` 是第 1 周的「周日」**，不是周一。
+ * 依据见 `packages/shared/src/fudan/types.ts` 的 `FudanSemester`
+ * （复旦三个学期的起始日实测全是周日，课表页也带 `weekStartOnSunday: true`）。
+ * 按周一算会让整学期的课错位一天 —— 界面上的「第几周」也会跟着错。
+ */
+export const currentSemesterSchema = z.object({
+  /** 教务侧的学期 id（如 `527`）—— 与事件 `external_id` 的第一段同源 */
+  externalId: z.string().min(1),
+  /** 如 `2026-2027学年1学期` */
+  name: z.string().min(1),
+  /** 第 1 周的**周日**（`YYYY-MM-DD`）。**原样保留教务给的值**，不做时区换算 */
+  startDate: businessDateSchema,
+  /** 学期最后一天（`YYYY-MM-DD`） */
+  endDate: businessDateSchema,
+  /** 总周数；教务未给时为 `null`（那时不做上界校验，也不猜一个数） */
+  weekCount: z.number().int().positive().nullable(),
+  /** 这份学期数据是什么时候同步下来的 */
+  updatedAt: isoDateTime,
+})
+export type CurrentSemester = z.infer<typeof currentSemesterSchema>
+
+export const currentSemesterResponseSchema = z.object({
+  /**
+   * 从没成功同步过 → `null`。
+   *
+   * 界面据此显示「未设置学期起始日」，**绝不用估算的日期顶替** ——
+   * 编一个起始日会让整份周次安静地错位（旧项目正是这么错的）。
+   */
+  semester: currentSemesterSchema.nullable(),
+  cachedAt: isoDateTime,
+  schemaVersion: z.number().int().positive(),
+})
+export type CurrentSemesterResponse = z.infer<typeof currentSemesterResponseSchema>
+
+// ─────────────────────────────────────────────────────────────────────────────
 // 同步状态与失败条目（失败可见性 —— 见 ARCHITECTURE.md 安全与数据完整性约定）
 // ─────────────────────────────────────────────────────────────────────────────
 
@@ -610,11 +874,61 @@ export const loginRequestSchema = z.object({
 })
 export type LoginRequest = z.infer<typeof loginRequestSchema>
 
+/**
+ * 注册。
+ *
+ * ⚠️ **2026-09-14 用户定案：`inviteCode` 已去掉**（原：「与环境变量 `INVITE_CODE` 比对」）。
+ * 后果要认下：**能访问到这个服务的人都能注册**。本项目是自用/自托管的个人应用，
+ * 服务不公开；若将来部署到公网，必须先把这道门加回来。
+ *
+ * ## 关于「登录与注册合并」——**已作废**
+ *
+ * 用户曾定案合并成一个 `enter` 入口，**同日又改回来了**，理由（他的原话）：
+ * 「登录注册还是要分开，**避免输错用户名**」——
+ * 合并之后，用户名打错一个字母不会报错，而是**默默建了一个新账号**，
+ * 用户看到空列表会以为「我的数据没了」。这个坑当初就写在下面，
+ * 他选择了用**两个明确的动作**来消灭它，而不是靠一个 `created` 提示去补救。
+ *
+ * 所以 `enterRequestSchema` / `enterResponseSchema` / `POST /auth/enter` **都已删除** ——
+ * 留着它们等于「悄悄建新号」那条路还在服务端敞着，与这个决定矛盾。
+ *
+ * ## ⚠️ 长度约束：**只留「不能为空」**（2026-09-14 用户定案）
+ *
+ * 原来这里是 `username: min(3).max(64)` / `password: min(8).max(256)`。
+ * 用户看过界面后的两步定案：
+ *
+ *   1. 「至少 3 位 / 至少 8 位这种限制要彻彻底底地去掉」（原话）——
+ *      所以**没有 3 位 / 8 位这类门槛**，1 位用户名、1 位密码都能注册；
+ *   2. 紧接着他实测到「用户名和密码都不填就直接注册并登录了」，
+ *      要求补回「**用户名不能为空**」——与登录页同一句提示。
+ *
+ * 所以现在两条约束各司其职，**别再把它们混成一件事**：
+ *
+ *   - `min(1)` = **不能为空**。不是密码策略，是「空用户名不是一个账号」。
+ *     没有它，界面上点一下就能建出一个用户名为空的账号，那个账号既没法再登录
+ *     （登录页要求非空），也占着唯一索引 —— 是一条死记录。
+ *   - `max(64)` / `max(256)` = **防滥用**。请求体里塞一个几十 MB 的字符串
+ *     不该被接受（scrypt 要对着它算）。它同样不是密码策略。
+ *   - **中间没有任何下限**：`1` 与 `64` 之间随便多少位都收。这一条是用户要的，
+ *     别按「密码至少 8 位」那套习惯加回去。
+ *
+ * 提示文案与 `loginRequestSchema` **逐字一致**（都是「用户名不能为空」/
+ * 「密码不能为空」），这样界面上两条路给出的是同一句话。
+ *
+ * ## 为什么这次只改了这一个文件就够
+ *
+ * 这条规则**只有一份事实源**，就是这里：
+ *   - 服务端 `routes/auth.ts` 是 `zValidator('json', registerRequestSchema, …)`，
+ *     没有第二处判断（`apps/server/src/**` 里搜不到任何长度检查）；
+ *   - 假数据源 `mockApiClient.register` 也直接过这份 schema；
+ *   - 数据库 `users.username` / `users.password_hash` 是 `text`，**没有长度约束**
+ *     （见 `apps/server/src/db/schema.ts`），所以不需要迁移。
+ */
 export const registerRequestSchema = z.object({
-  username: z.string().min(3, '用户名至少 3 个字符').max(64),
-  password: z.string().min(8, '密码至少 8 个字符').max(256),
-  /** 邀请码：与环境变量 INVITE_CODE 比对，限制谁能注册 */
-  inviteCode: z.string().min(1, '邀请码不能为空'),
+  /** 非空（同一句文案与登录一致）+ 上限 64（防滥用，不是密码策略） */
+  username: z.string().min(1, '用户名不能为空').max(64),
+  /** 非空 + 上限 256（防滥用）。**中间没有下限**：1 位密码也收 */
+  password: z.string().min(1, '密码不能为空').max(256),
 })
 export type RegisterRequest = z.infer<typeof registerRequestSchema>
 
@@ -633,6 +947,25 @@ export const loginResponseSchema = z.object({
   user: currentUserSchema,
   /** 会话过期时刻（UTC ISO）。客户端据此判断是否需要续期 */
   expiresAt: isoDateTime,
+  /**
+   * **会话 token** —— 原生端（Android）用它，存 `expo-secure-store`。
+   *
+   * ## ⚠️ 2026-09-14 补上的缺口
+   *
+   * `routes/auth.ts` 的注释一直写着「同时写 Cookie **并**在响应体里带 `token`
+   * （`__token` 字段）」，**但代码里没有** —— 那里 `parse({ user, expiresAt })`
+   * 只传了两个字段，token 根本没进响应体。于是 Android 那条路**根本拿不到 token**，
+   * 「用 `expo-secure-store` 存会话」这套设计是死的。这里补上。
+   *
+   * ## 如实说明的取舍
+   *
+   * 把 token 放进响应体，等于**任何能读到响应体的脚本也能拿到它** ——
+   * 对 Web 来说，`httpOnly` 那道防线就**形同虚设**了。
+   * 项目仍然选择「两端都给」（`routes/auth.ts`：「服务端不该猜调用方是哪一端」），
+   * 代价是 **Web / 桌面必须自己保证忽略它**：不许存进 `localStorage` / `sessionStorage`
+   * 这类可读位置，浏览器端只依赖 Cookie。
+   */
+  token: z.string().min(1),
 })
 export type LoginResponse = z.infer<typeof loginResponseSchema>
 
@@ -655,6 +988,53 @@ export type RegisterResponse = LoginResponse
 
 export const meResponseSchema = z.object({ user: currentUserSchema })
 export type MeResponse = z.infer<typeof meResponseSchema>
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 凭据（复旦教务）—— 2026-09-14 新增
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * 存复旦凭据。
+ *
+ * ## 只进不出（这是这一组契约最重要的一条）
+ *
+ * 密码**永远不在任何响应里出现**，连「已保存的密码」都不给回显 ——
+ * 与 `currentUserSchema` 那句「没有 `password_hash`，也永远不会有」是同一条纪律。
+ * 所以读接口返回的是**状态**，不是值：
+ * 「配了没有 / 什么时候更新的」，就这两件事。
+ *
+ * ## 为什么单独一个接口而不是塞进「设置」
+ *
+ * 凭据要**加密落库**（`credentials.encrypted_payload`，AES-256-GCM，密钥来自
+ * `CREDENTIAL_MASTER_KEY`），这条链路的读写、校验、错误语义都和普通设置不是一回事；
+ * 混在一起会让「哪些字段是敏感的」变得靠记忆维持。
+ */
+export const putFudanCredentialRequestSchema = z.object({
+  /** 学号（教务用的是学号，不是用户名） */
+  username: z.string().min(1, '学号不能为空').max(64),
+  password: z.string().min(1, '密码不能为空').max(256),
+})
+export type PutFudanCredentialRequest = z.infer<typeof putFudanCredentialRequestSchema>
+
+/**
+ * 凭据状态。**只有「有没有」和「什么时候更新的」** ——
+ * 故意**不含** `username`：它不是秘密，但「回显凭据的任何一个字段」会让
+ * 「只进不出」这条纪律变成「除了密码都出」，而那种边界迟早会被越过。
+ */
+export const credentialStatusSchema = z.object({
+  kind: z.literal('fudan'),
+  configured: z.boolean(),
+  /** 最后写入时刻；没配过则为 `null` */
+  updatedAt: isoDateTime.nullable(),
+})
+export type CredentialStatus = z.infer<typeof credentialStatusSchema>
+
+export const credentialStatusResponseSchema = z.object({ credential: credentialStatusSchema })
+export type CredentialStatusResponse = z.infer<typeof credentialStatusResponseSchema>
+
+/** 删除凭据的响应 —— 删完就是「没配」，不返回别的东西 */
+export const deleteCredentialResponseSchema = z.object({ ok: z.literal(true) })
+export type DeleteCredentialResponse = z.infer<typeof deleteCredentialResponseSchema>
 
 // ─────────────────────────────────────────────────────────────────────────────
 // 健康检查

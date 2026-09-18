@@ -3,10 +3,12 @@ import { healthResponseSchema } from '@tm/shared/contracts'
 import { requireAuth } from '../middleware/auth.js'
 import { ok } from './_shared.js'
 import { authRoutes } from './auth.js'
+import { credentialsRoutes } from './credentials.js'
 import { eventsRoutes } from './events.js'
 import { tasksRoutes } from './tasks.js'
 import { goalsRoutes } from './goals.js'
 import { markersRoutes } from './markers.js'
+import { semesterRoutes } from './semester.js'
 import { syncRoutes } from './sync.js'
 import { p3StubRoutes } from './p3-stubs.js'
 import type { AppVariables } from '../types.js'
@@ -57,10 +59,12 @@ export const routes = new Hono<{ Variables: AppVariables }>()
    * 迟早出现一处写成 `/api/events`，而客户端会照着那个错路径生成请求。
    */
   .route('/api/v1', authRoutes)
+  .route('/api/v1', credentialsRoutes)
   .route('/api/v1', eventsRoutes)
   .route('/api/v1', tasksRoutes)
   .route('/api/v1', goalsRoutes)
   .route('/api/v1', markersRoutes)
+  .route('/api/v1', semesterRoutes)
   .route('/api/v1', syncRoutes)
   .route('/api/v1', p3StubRoutes)
 

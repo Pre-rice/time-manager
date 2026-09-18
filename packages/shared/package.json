@@ -10,7 +10,9 @@
     "./recurrence": "./src/recurrence/index.ts",
     "./data": "./src/data/index.ts",
     "./fudan": "./src/fudan/index.ts",
-    "./fudan/fetch": "./src/fudan/fetch.ts"
+    "./fudan/fetch": "./src/fudan/fetch.ts",
+    "./elearning": "./src/elearning/index.ts",
+    "./elearning/fetch": "./src/elearning/fetch.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",

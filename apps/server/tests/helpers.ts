@@ -4,7 +4,7 @@ import { createDb, type Database } from '../src/db/client.js'
 import { sessions, users } from '../src/db/schema.js'
 import { createBusinessTimeZone } from '@tm/shared'
 import { generateSessionToken, hashSessionToken } from '../src/lib/session.js'
-import type { AppDeps } from '../src/types.js'
+import type { AppDeps, ElearningFetchFn } from '../src/types.js'
 import type { Env } from '../src/env.js'
 
 /**
@@ -61,7 +61,6 @@ export const testEnv: Env = Object.freeze({
   SESSION_SECRET: process.env['SESSION_SECRET'] ?? 'test-session-secret-not-for-production-use',
   CREDENTIAL_MASTER_KEY:
     process.env['CREDENTIAL_MASTER_KEY'] ?? 'test-credential-key-not-for-production-use',
-  INVITE_CODE: process.env['INVITE_CODE'] ?? 'test-invite-code',
   APP_TIMEZONE: process.env['APP_TIMEZONE'] ?? 'Asia/Shanghai',
   PUBLIC_BASE_URL: process.env['PUBLIC_BASE_URL'] ?? 'http://localhost:3000',
   WEB_BASE_URL: process.env['WEB_BASE_URL'] ?? 'http://localhost:5173',
@@ -85,8 +84,74 @@ export const testDb: Database = hasDatabase
 /** 业务时区换算器 —— 测试里算「业务日边界」要用，与生产同一份实现 */
 export const testTz = createBusinessTimeZone(testEnv.APP_TIMEZONE)
 
-export function makeTestDeps(db: Database = testDb): AppDeps {
-  return { db, env: testEnv, tz: testTz }
+/**
+ * 收后台任务的容器。
+ *
+ * `POST /sync/fudan` 的契约是「**已被接受**，不是已完成」—— 真抓取在后台跑。
+ * 那在测试里就带来一个问题：断言「抓完之后库里有什么」时，后台任务可能还没跑完，
+ * 于是用例变成**看运气**（跑得快就绿，跑得慢就红）。
+ *
+ * 所以测试用的依赖容器把后台任务收进这里，用例显式 `await flushBackground()`
+ * 再断言 —— 「后台」这件事在实现里保留，在测试里变成确定的。
+ * （生产路径不传 `background`，由路由层就地 fire-and-forget。）
+ */
+const pendingBackground = new Set<Promise<unknown>>()
+
+/** 与 `AppDeps.background` 同形：收下任务，并在它结束时从集合里摘掉 */
+export function collectBackground(task: Promise<unknown>): void {
+  pendingBackground.add(task)
+  void task.finally(() => pendingBackground.delete(task)).catch(() => {
+    // 任务的失败已经由被测代码自己记进 job_runs / ingest_failures；
+    // 这里只是收集器的收尾，不能让它变成一条 unhandled rejection。
+  })
+}
+
+/**
+ * 等当前所有后台任务结束。
+ *
+ * 循环而不是只 `await` 一次：任务自己也可能再派发后台任务
+ * （本轮用不到，但只 `await` 一次的话那种情况会静默漏掉）。
+ */
+export async function flushBackground(): Promise<void> {
+  while (pendingBackground.size > 0) {
+    await Promise.allSettled([...pendingBackground])
+  }
+}
+
+/**
+ * 测试用依赖容器。
+ *
+ * @param db 默认用共享的真实库客户端
+ * @param overrides 覆盖任意字段（如注入假的抓取函数 `fudanFetch`）
+ */
+export function makeTestDeps(db: Database = testDb, overrides: Partial<AppDeps> = {}): AppDeps {
+  return {
+    db,
+    env: testEnv,
+    tz: testTz,
+    background: collectBackground,
+    elearningFetch: stubElearningFetch,
+    ...overrides,
+  }
+}
+
+/**
+ * 默认的假 eLearning 抓取函数。
+ *
+ * ⚠️ **这个默认值不是可选的**：不注入就会去连复旦的认证与 Canvas，
+ * 而单元测试不该碰网络（慢、会失败、还会真的登录你的账号）。
+ *
+ * 默认返回「这个学期存在、一条作业都没有」——
+ * 既不连网，也不会给既有用例平添失败条目。
+ */
+export const stubElearningFetch: ElearningFetchFn = async () => {
+  const term = {
+    id: 'stub-term',
+    name: '（测试占位学期）',
+    startAt: new Date('2026-09-01T00:00:00Z'),
+    endAt: new Date('2027-01-31T00:00:00Z'),
+  }
+  return { term, availableTerms: [term], courses: [], assignments: [] }
 }
 
 /**

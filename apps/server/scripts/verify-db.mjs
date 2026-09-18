@@ -106,9 +106,11 @@ await tryInsert(
   { shouldFail: true },
 )
 
-// 3.3 准备时段不得重复（rrule 必须为空）
+// 3.3 准备时段**可以**自己重复了（2026-09-14 用户定案，原来那条
+//     「准备时段不得带 rrule」的 CHECK 已拆掉）。
+//     这里同时验证「新列与新 CHECK 都在」+「例外行不许带 rrule」。
 await tryInsert(
-  '「准备时段带 rrule」应被拒绝',
+  '「准备时段带 rrule」现在应当**通过**（准备可以自己重复）',
   async () => {
     const p = await sql`
       insert into events (user_id, type, title, start_at, duration_min)
@@ -116,7 +118,105 @@ await tryInsert(
     `
     return sql`
       insert into events (user_id, type, title, start_at, duration_min, rrule, parent_event_id)
-      values (${userId}, 'preparation', '重复的准备时段', now(), 60, 'FREQ=WEEKLY', ${p[0].id})
+      values (${userId}, 'preparation', '重复的准备时段', now(), 60, 'RRULE:FREQ=WEEKLY', ${p[0].id})
+      returning id
+    `
+  },
+  { shouldFail: false },
+)
+
+// 3.3·B5 **父是重复日程 + 准备自己带 rrule（不带锚点）** 应当通过 ——
+//       这就是「每次都要准备」（`docs/视图与交互设计.md` §9.11 的 B5）。
+//       数据库侧对它没有额外约束（服务端那条「锚点与自己的 rrule 至少要有一个」
+//       是跨行判断，写不进 CHECK），所以这里只验「库不拦它」。
+await tryInsert(
+  '「父重复 + 准备自己带 rrule、不带锚点」应当**通过**（B5：每次都要准备）',
+  async () => {
+    const p = await sql`
+      insert into events (user_id, type, title, start_at, duration_min, rrule)
+      values (${userId}, 'event', 'B5 的父（每周）', now(), 60, 'RRULE:FREQ=WEEKLY;COUNT=4')
+      returning id
+    `
+    return sql`
+      insert into events (user_id, type, title, start_at, duration_min, rrule, parent_event_id)
+      values (${userId}, 'preparation', 'B5 每次都要准备', now(), 30,
+              'RRULE:FREQ=WEEKLY;BYDAY=SU;COUNT=4', ${p[0].id})
+      returning id
+    `
+  },
+  { shouldFail: false },
+)
+
+// 3.3a 例外行不许再带规则（防嵌套：例外行是「某一次的替身」，本身不再展开）
+await tryInsert(
+  '「例外行带 rrule」应被拒绝（ck_events_occurrence_rrule）',
+  async () => {
+    const s = await sql`
+      insert into events (user_id, type, title, start_at, duration_min, rrule)
+      values (${userId}, 'event', '系列', now(), 60, 'RRULE:FREQ=WEEKLY;COUNT=4') returning id
+    `
+    return sql`
+      insert into events (user_id, type, title, start_at, duration_min, rrule, series_id, recurrence_id)
+      values (${userId}, 'event', '例外行还带规则', now(), 60, 'RRULE:FREQ=DAILY',
+              ${s[0].id}, now())
+      returning id
+    `
+  },
+  { shouldFail: true },
+)
+
+// 3.3b 「每次都要准备」与「只为某一次准备」互斥（ck_events_prep_anchor）
+await tryInsert(
+  '「准备时段同时带 rrule 与 for_occurrence_at」应被拒绝（ck_events_prep_anchor）',
+  async () => {
+    const p = await sql`
+      insert into events (user_id, type, title, start_at, duration_min)
+      values (${userId}, 'event', '父日程2b', now(), 60) returning id
+    `
+    return sql`
+      insert into events (user_id, type, title, start_at, duration_min, rrule, for_occurrence_at, parent_event_id)
+      values (${userId}, 'preparation', '又每次又那一次', now(), 60, 'RRULE:FREQ=WEEKLY', now(), ${p[0].id})
+      returning id
+    `
+  },
+  { shouldFail: true },
+)
+
+// 3.3c 父是待办时锚点必须为空（ck_events_for_occurrence_task）
+await tryInsert(
+  '「准备时段挂在待办下却带锚点」应被拒绝（ck_events_for_occurrence_task）',
+  async () => {
+    const t = await sql`
+      insert into tasks (user_id, title) values (${userId}, '待办') returning id
+    `
+    return sql`
+      insert into events (user_id, type, title, start_at, duration_min, for_occurrence_at, parent_task_id)
+      values (${userId}, 'preparation', '给待办准备却带锚点', now(), 60, now(), ${t[0].id})
+      returning id
+    `
+  },
+  { shouldFail: true },
+)
+
+// 3.3d 同一次发生的两条例外行应被唯一索引挡住（那会让 applyExceptions 抛错）
+await tryInsert(
+  '「同一次发生挂两条例外行」应被拒绝（uq_events_series_recurrence）',
+  async () => {
+    const s = await sql`
+      insert into events (user_id, type, title, start_at, duration_min, rrule)
+      values (${userId}, 'event', '系列2', now(), 60, 'RRULE:FREQ=WEEKLY;COUNT=4') returning id
+    `
+    // ⚠️ 锚点必须是**同一个时刻**：两次 `now()` 是两个不同的瞬间
+    // （每条语句各自一个事务），拿它们当锚点等于在比两条不同的记录 ——
+    // 唯一索引当然不会拦。这不是索引没生效，是这条校验自己写错了。
+    const anchor = new Date('2026-03-02T01:00:00.000Z')
+    await sql`
+      insert into events (user_id, type, title, start_at, duration_min, series_id, recurrence_id)
+      values (${userId}, 'event', '例外行 A', now(), 60, ${s[0].id}, ${anchor})
+    `
+    return sql`
+      insert into events (user_id, type, title, start_at, duration_min, series_id, recurrence_id)
+      values (${userId}, 'event', '例外行 B', now(), 60, ${s[0].id}, ${anchor})
       returning id
     `
   },
@@ -152,6 +252,44 @@ await tryInsert(
   { shouldFail: true },
 )
 
+console.log('\n=== 3.6 单次修改与锚点的新列 ===')
+const evCols = await sql`
+  select column_name, is_nullable, data_type
+  from information_schema.columns
+  where table_schema = 'public' and table_name = 'events'
+  order by column_name
+`
+for (const name of ['series_id', 'recurrence_id', 'for_occurrence_at', 'occurrence_cancelled']) {
+  const col = evCols.find((r) => r.column_name === name)
+  if (col === undefined) {
+    fail(`缺列：events.${name}`)
+    continue
+  }
+  // 前三列必须可空（普通日程 / 准备时段 / 例外行共用一张表）；
+  // occurrence_cancelled 必须 NOT NULL DEFAULT false
+  const wantNullable = name !== 'occurrence_cancelled'
+  const actualNullable = col.is_nullable === 'YES'
+  if (wantNullable === actualNullable) ok(`列存在且可空性正确：events.${name}（${col.data_type}）`)
+  else fail(`events.${name} 的可空性不对：期望 ${wantNullable ? '可空' : 'NOT NULL'}`)
+}
+
+console.log('\n=== 3.7 旧 CHECK 已拆掉（准备可以自己重复）===')
+const droppedCheck = await sql`
+  select conname from pg_constraint
+  where conrelid = 'public.events'::regclass and conname = 'ck_events_preparation_no_rrule'
+`
+if (droppedCheck.length === 0) ok('ck_events_preparation_no_rrule 已不存在')
+else fail('ck_events_preparation_no_rrule 还在 —— 准备日程无法自己重复')
+const newChecks = await sql`
+  select conname from pg_constraint
+  where conrelid = 'public.events'::regclass and conname like 'ck_events_%'
+  order by conname
+`
+for (const name of ['ck_events_occurrence_rrule', 'ck_events_prep_anchor', 'ck_events_for_occurrence_task']) {
+  if (newChecks.some((r) => r.conname === name)) ok(`CHECK 存在：${name}`)
+  else fail(`缺 CHECK：${name}`)
+}
+
 console.log('\n=== 4. 结束时刻表达式 ===')
 // 注意：这里只验证表达式**可用**，不验证它有索引。
 // 原因（实测确认）：`timestamptz + interval` 在 Postgres 里是 **STABLE** 而非
@@ -180,6 +318,9 @@ const needed = [
   'idx_events_parent_event',
   'idx_events_parent_task',
   'uq_events_external',
+  // 单次修改（例外行）用：自引用外键的索引 + 「同一次发生只许一条活着的例外行」
+  'idx_events_series',
+  'uq_events_series_recurrence',
 ]
 for (const n of needed) {
   if (evIdx.some((r) => r.indexname === n)) ok(`索引存在：${n}`)

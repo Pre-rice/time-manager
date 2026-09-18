@@ -29,6 +29,48 @@
       "when": 1789197804133,
       "tag": "0003_absent_felicia_hardy",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1789267947459,
+      "tag": "0004_wonderful_union_jack",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1789277821423,
+      "tag": "0005_daily_wiccan",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1789284125180,
+      "tag": "0006_magenta_gateway",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1789709908167,
+      "tag": "0007_fluffy_toxin",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1789712020853,
+      "tag": "0008_short_northstar",
+      "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1789712200000,
+      "tag": "0009_semesters_updated_at_trigger",
+      "breakpoints": true
     }
   ]
 }

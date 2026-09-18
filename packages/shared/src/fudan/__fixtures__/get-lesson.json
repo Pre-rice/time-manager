@@ -1,0 +1,80 @@
+{
+  "statusMap": { "9000014": "已选", "9000015": "已选", "9000016": "已选", "9000017": "已选" },
+  "teacherMap": {
+    "9000014": "张三",
+    "9000015": "李四",
+    "9000016": "王五",
+    "9000017": "钱七"
+  },
+  "pnpMap": { "9000014": false, "9000015": true },
+  "map": { "9000014": "允许", "9000015": "允许" },
+  "plusMap": { "9000014": "否", "9000015": "否" },
+  "lessons": [
+    {
+      "code": "MATH10001.01",
+      "examMode": { "nameZh": "闭卷" },
+      "gradeCalcRuleName": "等级制",
+      "examStartDate": "2026-12-30 08:30:00",
+      "examEndDate": "2026-12-30 10:30:00",
+      "course": { "credits": 5.0, "nameZh": "高等数学 A" },
+      "remark": null,
+      "teachLang": { "name": "中文" },
+      "id": 9000014
+    },
+    {
+      "code": "CS99901.04",
+      "examMode": { "nameZh": "闭卷" },
+      "gradeCalcRuleName": "等级制",
+      "examStartDate": "2026-12-31 13:00:00",
+      "examEndDate": "2026-12-31 15:00:00",
+      "course": { "credits": 4.0, "nameZh": "数据结构" },
+      "remark": null,
+      "teachLang": { "name": "中文" },
+      "id": 9000015
+    },
+    {
+      "code": "GEIP99905.16",
+      "examMode": { "nameZh": "开卷" },
+      "gradeCalcRuleName": "等级制",
+      "examStartDate": "2026-12-29 13:00:00",
+      "examEndDate": "2026-12-29 15:00:00",
+      "course": { "credits": 3.0, "nameZh": "思想道德与法治" },
+      "remark": null,
+      "teachLang": { "name": "中文" },
+      "id": 9000016
+    },
+    {
+      "code": "GEPE99906.01",
+      "examMode": { "nameZh": "其他" },
+      "gradeCalcRuleName": "等级制",
+      "examStartDate": null,
+      "examEndDate": "2026-12-25 15:00:00",
+      "course": { "credits": 1.0, "nameZh": "段位剑术二段" },
+      "remark": "体育课：考试方式是「其他」= 没有统一考试，只给了一个提交截止时间",
+      "teachLang": { "name": "中文" },
+      "id": 9000017
+    },
+    {
+      "code": "ENG10001.01",
+      "examMode": { "nameZh": "开卷" },
+      "gradeCalcRuleName": "等级制",
+      "examStartDate": null,
+      "examEndDate": "2026-12-24 15:00:00",
+      "course": { "credits": 2.0, "nameZh": "大学英语" },
+      "remark": "开卷考却没给开始时间 —— 这是异常，必须报出来",
+      "teachLang": { "name": "中文" },
+      "id": 9000018
+    },
+    {
+      "code": "GESP99907.609",
+      "examMode": { "nameZh": "其他" },
+      "gradeCalcRuleName": "等级制",
+      "examStartDate": null,
+      "examEndDate": null,
+      "course": { "credits": 0.5, "nameZh": "强国之路" },
+      "remark": null,
+      "teachLang": { "name": "" },
+      "id": 9000019
+    }
+  ]
+}

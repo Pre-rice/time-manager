@@ -54,21 +54,16 @@ export function generateSessionToken(): string {
   return [...bytes].map((b) => b.toString(16).padStart(2, '0')).join('')
 }
 
-/**
- * 恒定时间字符串比较 —— 用于邀请码这类秘密的比对，避免时序侧信道。
+/*
+ * ⚠️ **`timingSafeEqual` 已删除**（2026-09-17）。
  *
- * 为什么不用 `===`：字符串比较在首个不同字符处就返回，
- * 攻击者可据响应时间逐字符猜出正确值。
+ * 它原来在这里，用于「邀请码」的恒定时间比对。邀请码随「登录与注册合并」
+ * 一起被删掉之后，这个函数**再也没有调用点**（`grep` 全 `apps/server/src` 只剩
+ * `lib/password.ts` 里一句提到它名字的注释）。
+ *
+ * 留着它的坏处不是几行代码，而是**它会让人以为"项目里有恒定时间比较这件工具"**，
+ * 从而在真正需要的地方（比如以后加回邀请码）懒得重写、直接抄一份走样的。
+ *
+ * **真要加回邀请码时**：这里是重新实现的正确位置，做法照 `lib/password.ts`
+ * 里那次调用 Node `crypto.timingSafeEqual` 的写法（那一条是有真实调用点的）。
  */
-export function timingSafeEqual(a: string, b: string): boolean {
-  const enc = new TextEncoder()
-  const ab = enc.encode(a)
-  const bb = enc.encode(b)
-  // 长度不同也要走完整轮，避免靠耗时区分长度
-  const len = Math.max(ab.length, bb.length)
-  let diff = ab.length ^ bb.length
-  for (let i = 0; i < len; i++) {
-    diff |= (ab[i] ?? 0) ^ (bb[i] ?? 0)
-  }
-  return diff === 0
-}

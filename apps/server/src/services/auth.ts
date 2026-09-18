@@ -1,7 +1,7 @@
 import { and, eq, sql } from 'drizzle-orm'
 import type { CurrentUser, LoginResponse } from '@tm/shared/contracts'
 import { sessions, users } from '../db/schema.js'
-import { generateSessionToken, hashSessionToken, timingSafeEqual } from '../lib/session.js'
+import { generateSessionToken, hashSessionToken } from '../lib/session.js'
 import { hashPassword, verifyPassword } from '../lib/password.js'
 import { ValidationError, UnauthorizedError } from '../lib/errors.js'
 import type { AppDeps } from '../types.js'
@@ -35,23 +35,17 @@ export class AuthService {
   constructor(private readonly deps: AppDeps) {}
 
   /**
-   * 注册。需**邀请码**（与环境变量 `INVITE_CODE` 比对）。
+   * 注册。
+   *
+   * ⚠️ **2026-09-14 用户定案：邀请码已去掉。** 后果要认下：**能访问到这个服务的人都能注册**。
+   * 本项目是自用/自托管、服务不公开；**若将来部署到公网，必须先把那道门加回来**
+   * （`docs/客户端主干与鉴权设计.md` 的「注册方式」一条已同样修订）。
    *
    * 用户名**大小写不敏感唯一**（数据库层是 `lower(username)` 唯一索引）。
    * 这里先查一次给出可读的 400，但**真正的保证在数据库**——
    * 「先查后插」在并发下有竞态窗口，靠唯一索引兜底并转成同一个 400。
    */
-  async register(
-    username: string,
-    password: string,
-    inviteCode: string,
-  ): Promise<LoginResponseWithToken> {
-    const expectedInvite = this.deps.env.INVITE_CODE
-    if (!timingSafeEqual(inviteCode, expectedInvite)) {
-      // 不说是「邀请码错」还是「格式错」—— 只说这一件事不通过
-      throw new ValidationError('邀请码不正确', { field: 'inviteCode' })
-    }
-
+  async register(username: string, password: string): Promise<LoginResponseWithToken> {
     const name = username.trim()
     if (name.length === 0) {
       throw new ValidationError('用户名不能为空', { field: 'username' })
@@ -77,7 +71,7 @@ export class AuthService {
     }
 
     const { token, expiresAt } = await this.issueSession(created.id)
-    return { user: toCurrentUser(created), expiresAt, __token: token }
+    return { user: toCurrentUser(created), expiresAt, token, __token: token }
   }
 
   /**
@@ -109,7 +103,7 @@ export class AuthService {
     }
 
     const { token, expiresAt } = await this.issueSession(row.id)
-    return { user: toCurrentUser(row), expiresAt, __token: token }
+    return { user: toCurrentUser(row), expiresAt, token, __token: token }
   }
 
   /**
@@ -187,9 +181,19 @@ export class AuthService {
  * （Web 放 `httpOnly` Cookie、移动端/桌面放响应体由客户端存进安全存储）。
  * 服务层只负责签发，不决定传输方式 —— 那是路由层的事。
  *
- * 下划线前缀是刻意的：它提醒「这个字段不属于契约响应体」，
- * 路由层必须把它取出来、**不能原样 JSON 返回**（否则 token 会出现在响应体里，
- * 而 Web 端的会话设计是 `httpOnly` Cookie —— 那就等于把它暴露给了 JS）。
+ * 下划线前缀是刻意的：它提醒「**这个字段是 service 层的内部中转，不属于契约响应体**」。
+ *
+ * ⚠️ **2026-09-17 更正：这里原来写的是「路由层必须把它取出来、不能原样 JSON 返回
+ * （否则 token 会出现在响应体里，而 Web 端的会话设计是 httpOnly Cookie ——
+ * 那就等于把它暴露给了 JS）」。那句话现在不成立了。**
+ *
+ * 契约 `loginResponseSchema` 里**有** `token` 字段，而且路由层是**刻意**把它返回给
+ * 客户端的 —— 因为 Android 端不走 Cookie，它靠响应体里的 token 存 `expo-secure-store`。
+ *
+ * **代价是认下的**：token 进响应体，任何能读到响应体的脚本也能拿到它，
+ * `httpOnly` 那道防线对 Web 就形同虚设了。所以 **Web 必须自己保证忽略它**
+ * （不许落进 `localStorage` / `sessionStorage`）。这条取舍在
+ * `packages/shared/src/contracts/index.ts` 的 `loginResponseSchema` 上有完整说明。
  */
 export interface LoginResponseWithToken extends LoginResponse {
   __token: string

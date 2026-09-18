@@ -1,12 +1,6 @@
 import { createBusinessTimeZone } from '../time/index.js'
 import { FudanValidationError } from './errors.js'
-import {
-  CLASS_PERIOD_SCHEDULE,
-  FUDAN_TZID,
-  MINUTES_PER_CLASS_PERIOD,
-  type FudanCourseActivity,
-  type FudanSemester,
-} from './types.js'
+import { FUDAN_TZID, type FudanCourseActivity, type FudanPeriod, type FudanSemester } from './types.js'
 
 /**
  * 复旦侧的**纯时间换算与重复规则生成**。
@@ -120,7 +114,16 @@ export function wallClockToUtc(dateIso: string, wallClock: string, context: stri
   return new Date(start.getTime() + minutes * 60_000)
 }
 
-/** 该周次的周一起始日（`semesterStart` 就是第 1 周的周一） */
+/**
+ * 该周次的**周日起始日**（`semesterStart` 就是第 1 周的周日）。
+ *
+ * ⚠️ 复旦的周次从**周日**算起，不是周一。依据见 `types.ts` 的 `FudanSemester`：
+ * 三个学期的 `startDate` 全是周日，页面也带 `weekStartOnSunday: true`，
+ * 且与「今天 2026-09-18 是第 2 周的周五」交叉验证一致。
+ *
+ * 这里顺带**校验**起始日确实是周日：不是就抛错。宁可整轮失败，
+ * 也不能按错误的周历排出一份「看着都合理」的课表。
+ */
 export function weekStartDate(semesterStartIso: string, week: number): string {
   if (!Number.isInteger(week) || week < 1) {
     throw new FudanValidationError(`周次必须是 ≥1 的整数，实为 ${String(week)}`, {
@@ -128,7 +131,15 @@ export function weekStartDate(semesterStartIso: string, week: number): string {
       actual: String(week),
     })
   }
-  const ms = parseIsoDate(semesterStartIso, '学期起始日') + (week - 1) * 7 * MS_PER_DAY
+  const base = parseIsoDate(semesterStartIso, '学期起始日')
+  if (new Date(base).getUTCDay() !== 0) {
+    throw new FudanValidationError(
+      `学期起始日 ${semesterStartIso} 不是周日。复旦的周次从周日算起（见 types.ts 的 FudanSemester），` +
+        `按周一起算会让整学期的课错位一天。所以这里整轮失败，等确认周历后再抓。`,
+      { expected: '周日', actual: `${semesterStartIso}（星期${'日一二三四五六'[new Date(base).getUTCDay()]}）` },
+    )
+  }
+  const ms = base + (week - 1) * 7 * MS_PER_DAY
   return new Date(ms).toISOString().slice(0, 10)
 }
 
@@ -144,48 +155,40 @@ export function dateOfWeekday(semesterStartIso: string, week: number, weekday: n
       actual: String(weekday),
     })
   }
+  // 周日起算：周日是本周第 1 天（偏移 0），周一是第 2 天（偏移 1）……
+  // 所以偏移是 `weekday % 7`，不是 `weekday - 1`。
   const ms =
-    parseIsoDate(weekStartDate(semesterStartIso, week), '周起始日') + (weekday - 1) * MS_PER_DAY
+    parseIsoDate(weekStartDate(semesterStartIso, week), '周起始日') + (weekday % 7) * MS_PER_DAY
   return new Date(ms).toISOString().slice(0, 10)
 }
 
 /**
- * 起始节次的开始时刻（`HH:MM`）。查不到该节次即抛错，**不猜一个默认值**。
+ * 在教务返回的作息表里找某一节次。查不到即抛错，**不猜一个默认值**。
  *
  * 旧项目在这里硬编码过 `08:00`（`fudan_service.py:1226-1231`），
  * 于是「解析不出时间」变成「凭空造出一个 08:00 的考试」。
+ *
+ * 本实现连作息表本身都改成读教务的 `print-data.timeTableLayout.courseUnitList` ——
+ * 旧实现自己写的那张表第 4、5、9、10 节是错的（见 `types.ts` 的 `FudanPeriod`）。
  */
-export function classPeriodStartWallClock(unit: number): string {
-  const value = CLASS_PERIOD_SCHEDULE[unit]
-  if (value === undefined) {
+export function findPeriod(
+  periods: readonly FudanPeriod[],
+  unit: number,
+  context: string,
+): FudanPeriod {
+  const found = periods.find((period) => period.unit === unit)
+  if (found === undefined) {
     throw new FudanValidationError(
-      `节次 ${unit} 不在「节次 → 时刻」对照表里（已知 ${Object.keys(CLASS_PERIOD_SCHEDULE).length} 节）。` +
-        `这张表是外部约定（见 types.ts 的 CLASS_PERIOD_SCHEDULE 说明），` +
-        `遇到表外的节次应当**补表**，而不是猜一个时刻。`,
+      `${context}：节次 ${unit} 不在教务返回的作息表里` +
+        `（表里是 ${periods.map((p) => p.unit).join('、') || '空'}）。` +
+        `教务没给这一节，就不猜它的时刻。`,
       {
-        expected: `1–${Object.keys(CLASS_PERIOD_SCHEDULE).length}`,
+        expected: `作息表含第 ${unit} 节`,
         actual: String(unit),
       },
     )
   }
-  return value
-}
-
-/** 某个节次区间的时长（分钟）—— 起止时刻之差，不是「每节 45 分钟 × 节数」 */
-export function classPeriodDurationMin(startUnit: number, endUnit: number): number {
-  if (!Number.isInteger(startUnit) || !Number.isInteger(endUnit) || endUnit < startUnit) {
-    throw new FudanValidationError(
-      `节次区间不合法：startUnit=${String(startUnit)}、endUnit=${String(endUnit)}`,
-      { expected: 'startUnit ≤ endUnit，且都是整数', actual: `${startUnit}-${endUnit}` },
-    )
-  }
-
-  const startWall = parseWallClock(classPeriodStartWallClock(startUnit), '起始节次时刻')
-  // 结束时刻 = 最后一节的开始 + 一节时长
-  const endWall =
-    parseWallClock(classPeriodStartWallClock(endUnit), '结束节次时刻') + MINUTES_PER_CLASS_PERIOD
-
-  return endWall - startWall
+  return found
 }
 
 /** 一个上课时间槽换算出来的**日期时间结果** —— 全部是 UTC */
@@ -209,11 +212,22 @@ export interface ActivitySchedule {
  * @throws {FudanValidationError} 周次越界、节次不在表里、星期几非法
  */
 export function scheduleActivity(
-  activity: Pick<FudanCourseActivity, 'weekday' | 'startUnit' | 'endUnit' | 'weeks'>,
+  activity: Pick<
+    FudanCourseActivity,
+    'weekday' | 'startUnit' | 'endUnit' | 'weeks' | 'startWallClock' | 'endWallClock'
+  >,
   semester: Pick<FudanSemester, 'startDate' | 'weekCount'>,
+  periods: readonly FudanPeriod[],
   context: string,
 ): ActivitySchedule {
   const { weekday, startUnit, endUnit, weeks } = activity
+
+  if (!Number.isInteger(startUnit) || !Number.isInteger(endUnit) || endUnit < startUnit) {
+    throw new FudanValidationError(
+      `${context}：节次区间不合法（startUnit=${String(startUnit)}、endUnit=${String(endUnit)}）`,
+      { expected: 'startUnit ≤ endUnit，且都是整数', actual: `${startUnit}-${endUnit}` },
+    )
+  }
 
   if (weeks.length === 0) {
     throw new FudanValidationError(
@@ -237,8 +251,62 @@ export function scheduleActivity(
     }
   }
 
-  const durationMin = classPeriodDurationMin(startUnit, endUnit)
-  const startWallClock = classPeriodStartWallClock(startUnit)
+  // ── 起止时刻：以 activity 自带的为准，作息表只做一致性校验 ──────────────
+  //
+  // 依据：2026-09-18 真机核对发现旧实现硬编码的作息表第 4、5、9、10 节是错的，
+  // 而 activity 自带的 startTime / endTime 与教务自己的作息表**逐条一致**。
+  // 所以「哪一刻上课」以 activity 为准（决策 D5 甲）。
+  const activityStart = activity.startWallClock
+  const activityEnd = activity.endWallClock
+
+  if ((activityStart === null) !== (activityEnd === null)) {
+    throw new FudanValidationError(
+      `${context}：教务只给了半个时间（开始 ${String(activityStart)}、结束 ${String(activityEnd)}），` +
+        `不拿节次表补另一半 —— 那就等于替它编一个时刻。`,
+      { expected: '开始与结束都给，或都不给', actual: `start=${String(activityStart)} end=${String(activityEnd)}` },
+    )
+  }
+
+  let startWallClock: string
+  let endWallClock: string
+
+  if (activityStart !== null && activityEnd !== null) {
+    startWallClock = activityStart
+    endWallClock = activityEnd
+
+    // 与教务自己的作息表对照。对不上说明我们理解错了 —— 报出来，不挑一个用。
+    const tableStart = periods.find((period) => period.unit === startUnit)
+    const tableEnd = periods.find((period) => period.unit === endUnit)
+    if (tableStart !== undefined && tableStart.startWallClock !== startWallClock) {
+      throw new FudanValidationError(
+        `${context}：教务给的开始时刻（${startWallClock}）与它自己的作息表（第 ${startUnit} 节 ${tableStart.startWallClock}）不一致。` +
+          `两处都是教务的数据，对不上必须查清，不替它挑一个。`,
+        { expected: tableStart.startWallClock, actual: startWallClock },
+      )
+    }
+    if (tableEnd !== undefined && tableEnd.endWallClock !== endWallClock) {
+      throw new FudanValidationError(
+        `${context}：教务给的结束时刻（${endWallClock}）与它自己的作息表（第 ${endUnit} 节 ${tableEnd.endWallClock}）不一致。` +
+          `两处都是教务的数据，对不上必须查清，不替它挑一个。`,
+        { expected: tableEnd.endWallClock, actual: endWallClock },
+      )
+    }
+  } else {
+    // 教务没给 activity 自己的时刻 → 用它自己的作息表。**仍然不猜**：
+    // 表里没有这一节就抛错，而不是填一个默认时刻。
+    startWallClock = findPeriod(periods, startUnit, context).startWallClock
+    endWallClock = findPeriod(periods, endUnit, context).endWallClock
+  }
+
+  const durationMin =
+    parseWallClock(endWallClock, `${context}：结束时刻`) -
+    parseWallClock(startWallClock, `${context}：开始时刻`)
+  if (durationMin <= 0) {
+    throw new FudanValidationError(
+      `${context}：结束时刻（${endWallClock}）不晚于开始时刻（${startWallClock}）`,
+      { expected: '结束 > 开始', actual: `${startWallClock}–${endWallClock}` },
+    )
+  }
 
   const occurrenceStarts = weeks.map((week) =>
     wallClockToUtc(dateOfWeekday(semester.startDate, week, weekday), startWallClock, context),

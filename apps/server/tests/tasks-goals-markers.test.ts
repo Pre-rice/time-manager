@@ -63,6 +63,52 @@ describe.skipIf(!hasDatabase)('待办 / 目标 / 日历标识（真实数据库�
     expect(body.task['isImportant']).toBe(false)
   })
 
+  /**
+   * **地点**：与日程同一套语义（用户要求「日程和待办都要再添加一个地点属性，可选填」）。
+   * 待办这边特别要钉住的是**列表接口也带地点** —— 今天页的待办行会用它，
+   * 只在单条读回里带上、列表里漏掉，是这类字段最常见的漏法。
+   */
+  it('待办·地点：创建写入 → 列表与读回都带上 → 传 null 清空 → 不填为 null', async () => {
+    const mark = `地点${Date.now()}`
+    const created = await post('/api/v1/tasks', {
+      title: `${mark}-有地点`,
+      deadline: '2026-06-18T09:00:00.000Z',
+      location: '光华楼 302',
+    })
+    expect(created.status).toBe(200)
+    const task = ((await created.json()) as { task: Record<string, unknown> }).task
+    const id = task['id'] as string
+    expect(task['location']).toBe('光华楼 302')
+
+    // 列表接口必须也带 —— 今天页的待办行是走列表渲染的
+    const listed = await get('/api/v1/tasks?status=open')
+    const listedBody = (await listed.json()) as { tasks: { id: string; location: string | null }[] }
+    expect(listedBody.tasks.find((t) => t.id === id)?.location).toBe('光华楼 302')
+
+    // 改成别的地点
+    const renamed = await patch(`/api/v1/tasks/${id}`, {
+      location: '光华楼 405',
+      clientUpdatedAt: task['updatedAt'],
+    })
+    expect(renamed.status).toBe(200)
+    const renamedBody = (await renamed.json()) as { task: Record<string, unknown> }
+    expect(renamedBody.task['location']).toBe('光华楼 405')
+
+    // 传 null = 清空（PATCH 语义里最容易写反的一半）
+    const cleared = await patch(`/api/v1/tasks/${id}`, {
+      location: null,
+      clientUpdatedAt: renamedBody.task['updatedAt'],
+    })
+    expect(cleared.status).toBe(200)
+    const clearedBody = (await cleared.json()) as { task: Record<string, unknown> }
+    expect(clearedBody.task['location']).toBeNull()
+
+    // 不填 = null，不是空字符串（空串会在界面上被当成「有值」而渲染出一行空地点）
+    const noLocation = await post('/api/v1/tasks', { title: `${mark}-没地点` })
+    const noLocationBody = (await noLocation.json()) as { task: Record<string, unknown> }
+    expect(noLocationBody.task['location']).toBeNull()
+  })
+
   it('待办：排序为「有 DDL 的按时间升序，无 DDL 的排最后」', async () => {
     const mark = `排序${Date.now()}`
     await post('/api/v1/tasks', { title: `${mark}-无DDL` })

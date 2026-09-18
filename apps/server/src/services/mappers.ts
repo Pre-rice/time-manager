@@ -37,6 +37,7 @@ export function toEventRow(row: typeof events.$inferSelect): EventRow {
     type: row.type as EventRow['type'],
     title: row.title,
     description: row.description,
+    location: row.location,
     isAllDay: row.isAllDay,
     isImportant: row.isImportant,
     startAt: row.startAt === null ? null : row.startAt.toISOString(),
@@ -49,6 +50,12 @@ export function toEventRow(row: typeof events.$inferSelect): EventRow {
     missingFromSource: row.missingFromSource,
     parentEventId: row.parentEventId,
     parentTaskId: row.parentTaskId,
+    // 单次修改（例外行）与准备时段的锚点 —— 见 contracts 里各自字段的注释。
+    // `occurrenceCancelled` **刻意不在这里**：它是合并算法内部的标记，
+    // 被取消的那一次根本不会出现在响应里（见 schema.ts 里该列的说明）。
+    seriesId: row.seriesId,
+    recurrenceId: row.recurrenceId === null ? null : row.recurrenceId.toISOString(),
+    forOccurrenceAt: row.forOccurrenceAt === null ? null : row.forOccurrenceAt.toISOString(),
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
   }
@@ -59,6 +66,7 @@ export function toTaskRow(row: typeof tasks.$inferSelect): TaskRow {
     id: row.id,
     title: row.title,
     description: row.description,
+    location: row.location,
     deadline: row.deadline === null ? null : row.deadline.toISOString(),
     isImportant: row.isImportant,
     status: row.status as TaskRow['status'],

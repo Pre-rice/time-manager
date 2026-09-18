@@ -98,6 +98,13 @@ export const events = pgTable(
     type: text('type').notNull().default('event'),
     title: text('title').notNull(),
     description: text('description'),
+    /**
+     * **地点。可空** —— 用户要求「日程和待办都加一个地点属性，可选填」。
+     *
+     * 为什么不做成必填：多数日程本来就没有明确地点，强制填只会让人瞎填一个，
+     * 那样这个字段就没有信息量了。契约与界面都按「有值才显示」处理。
+     */
+    location: text('location'),
 
     isAllDay: boolean('is_all_day').notNull().default(false),
 
@@ -116,9 +123,16 @@ export const events = pgTable(
     startAt: timestamp('start_at', { withTimezone: true, mode: 'date' }),
     durationMin: integer('duration_min'),
 
-    /** IANA 时区标识，展开重复时用于还原本地墙钟时间 */
+    /**
+     * IANA 时区标识，展开重复时用于还原本地墙钟时间
+     */
     tzid: text('tzid').notNull().default('Asia/Shanghai'),
-    /** null = 不重复。准备时段必须为 null（约束保证） */
+    /**
+     * RFC 5545 重复规则；`null` = 不重复。
+     *
+     * 准备时段**可以**自己重复（2026-09-14 拆掉了原来那条「准备时段不得带 rrule」）。
+     * 例外行**不许**带（`ck_events_occurrence_rrule`）—— 它是某一次的替身，不再展开。
+     */
     rrule: text('rrule'),
 
     /** manual | fudan | feishu */
@@ -142,12 +156,58 @@ export const events = pgTable(
     }),
     parentTaskId: uuid('parent_task_id'),
 
+    // ── 单次修改（例外行）与准备时段的锚点（2026-09-14 定案）──────────────
+    //
+    // 一条重复日程 = 一条源记录（带 rrule）。「只改这一次」= 建一条**例外行**：
+    // 一条**普通的 events 行**，用下面两列把自己钉在系列里的某一次发生上。
+    /**
+     * **我属于哪条重复系列**（例外行专用，`null` = 我不是例外行）。
+     *
+     * ⚠️ **不复用 `parentEventId`**：那一列上挂着 `ck_events_parent_required`
+     * （「不是准备时段就必无父」），而那条约束正是防旧项目孤儿准备记录的。
+     * 复用会让它变成一条表达两件事的含混约束。
+     *
+     * 自引用外键**必须用 `AnyPgColumn` 标注返回类型**，理由与 `parentEventId`
+     * 完全相同（写成 `(): typeof events.id => events.id` 会报 TS7022 / TS2577）。
+     */
+    seriesId: uuid('series_id').references((): AnyPgColumn => events.id, {
+      onDelete: 'cascade',
+    }),
+    /**
+     * **我是系列里哪一次的替身** —— 值是那一次的**原始**时刻（例外行的锚点）。
+     *
+     * 用原始时刻而不是新时刻：挪走一次之后锚点不变，`occurrenceId` 也就不变
+     * （`occurrenceId` = `<源 id>@<原始时刻>`，契约里已有这一条）。
+     */
+    recurrenceId: timestamp('recurrence_id', { withTimezone: true, mode: 'date' }),
+    /**
+     * **我为系列里哪一次准备**（准备时段专用）。
+     *
+     * 父是**重复**日程时必填 —— 否则同一条准备会出现在每一次发生的详情里，
+     * 而它是绝对时刻（第 8 次的准备会显示第一次的日期，没有意义）。
+     * 父不重复、或父是待办时**必须为空**。跨行校验写不进 CHECK，由服务端做
+     * （见 `services/events.ts` 的 `assertPrepAnchorRules`）。
+     */
+    forOccurrenceAt: timestamp('for_occurrence_at', { withTimezone: true, mode: 'date' }),
+    /**
+     * **这一次不上了**（例外行专用）。
+     *
+     * 为什么不复用 `deleted_at`：软删除的语义是「这条记录没了」，而这里是
+     * 「这一次不上了，规则本身一行不动」（所以源记录不会被标 `userModified`，
+     * 教务照常同步）。两者混用之后，`alive()` 这个到处都在用的过滤器
+     * 会突然变成「也过滤掉被取消的发生」，而那不是它该管的事。
+     *
+     * 为什么加列而不是约定 `title` 之类的哨兵值：哨兵值等于让「用户真的把标题
+     * 改成那个值」变成一种看不见的取消，而 `applyExceptions` 需要一个**布尔**。
+     */
+    occurrenceCancelled: boolean('occurrence_cancelled').notNull().default(false),
+
     createdAt,
     updatedAt,
   },
   (t) => [
     check('ck_events_type', sql`${t.type} in ('event','class','exam','preparation')`),
-    check('ck_events_source', sql`${t.source} in ('manual','fudan','feishu')`),
+    check('ck_events_source', sql`${t.source} in ('manual','fudan','elearning','feishu')`),
 
     // ① 互斥：不得同时挂两个父（旧项目只有这一条）
     check(
@@ -162,9 +222,23 @@ export const events = pgTable(
           or (${t.type} <> 'preparation' and ${t.parentEventId} is null and ${t.parentTaskId} is null)`,
     ),
     // 准备时段是具体时刻，本身不重复
+    //
+    // ⚠️ **2026-09-14 拆掉了这条**（原 `ck_events_preparation_no_rrule`）：
+    // 用户定案「准备日程可以自己重复」——旧项目硬写 `rrule = None`，
+    // 导致重复日程的准备只落一次。现在的规则是**三选一**：
+    // 父不重复 → 准备可重复可不重复；父重复 → 准备带锚点（`for_occurrence_at`）
+    // 且自己不带规则。锚点与规则互斥由下面的 `ck_events_prep_anchor` 保证，
+    // 「父重复时锚点必填」是跨行判断，写不进 CHECK，由服务端做。
+    //
+    // 例外行不许再带规则（防嵌套：例外行是「某一次的替身」，本身不再展开）
+    check('ck_events_occurrence_rrule', sql`${t.seriesId} is null or ${t.rrule} is null`),
+    // 「每次都要准备」与「只为某一次准备」互斥：同时给两者，第 8 次的准备
+    // 会既按规则出现、又挂在第 1 次上 —— 那是两件事挤在一个字段里。
+    check('ck_events_prep_anchor', sql`${t.rrule} is null or ${t.forOccurrenceAt} is null`),
+    // 父是待办时锚点必须为空：待办没有「发生」，没有可供锚定的时刻
     check(
-      'ck_events_preparation_no_rrule',
-      sql`${t.type} <> 'preparation' or ${t.rrule} is null`,
+      'ck_events_for_occurrence_task',
+      sql`${t.parentTaskId} is null or ${t.forOccurrenceAt} is null`,
     ),
     // 有时间就必须有时长（结束时刻由两者算出，缺一就算不出来）
     check(
@@ -197,6 +271,23 @@ export const events = pgTable(
     // 父列必须建索引：PG 外键不自动建索引，缺了会让级联删除全表扫描
     index('idx_events_parent_event').on(t.parentEventId),
     index('idx_events_parent_task').on(t.parentTaskId),
+    // 同上：`series_id` 也是自引用外键，不建索引同样会让级联删除全表扫描
+    index('idx_events_series').on(t.seriesId),
+    /**
+     * **同一次发生只允许有一条例外行**（活着的那些）。
+     *
+     * 为什么必须有：`applyExceptions` 在同一锚点撞见两条例外时**直接抛错**
+     * （「哪一条算数是数据问题，本模块不替它选」）—— 也就是说重复的例外行
+     * 会让整个日历查询 400。所以这条唯一性是**数据完整性**，不是优化。
+     *
+     * 为什么带 `deleted_at is null` 的部分条件：软删除是「撤销单次修改」的
+     * 落地方式（见 `services/events.ts` 的 `deleteOccurrence`），撤销之后
+     * 用户还可以再改这一次。不带这个条件的话，那条例外行会被**永久占位**，
+     * 后续的 upsert 全部撞唯一键 —— 表现为「撤销过一次就再也改不了这一次」。
+     */
+    uniqueIndex('uq_events_series_recurrence')
+      .on(t.seriesId, t.recurrenceId)
+      .where(sql`${t.seriesId} is not null and ${t.deletedAt} is null`),
   ],
 )
 
@@ -237,6 +328,8 @@ export const tasks = pgTable(
 
     title: text('title').notNull(),
     description: text('description'),
+    /** 地点。**可空**（理由见 `events.location`） */
+    location: text('location'),
 
     /** DDL 可选：没有 DDL 的不进日历，只出现在列表里 */
     deadline: timestamp('deadline', { withTimezone: true, mode: 'date' }),
@@ -257,9 +350,14 @@ export const tasks = pgTable(
   (t) => [
     check(
       'ck_tasks_status',
-      sql`${t.status} in ('todo','in_progress','done','cancelled')`,
+      /*
+       * 取值必须与 `TASK_STATUSES` 逐字一致。
+       * `missed` = 「该做但没做成」（界面上的「取消」按钮），与 `cancelled` 不同：
+       * 前者计入完成率的分母，后者不计入。见 `docs/视图与交互设计.md` §8.3.1。
+       */
+      sql`${t.status} in ('todo','in_progress','done','cancelled','missed')`,
     ),
-    check('ck_tasks_source', sql`${t.source} in ('manual','fudan','feishu')`),
+    check('ck_tasks_source', sql`${t.source} in ('manual','fudan','elearning','feishu')`),
     uniqueIndex('uq_tasks_external')
       .on(t.userId, t.source, t.externalId)
       .where(sql`${t.externalId} is not null`),
@@ -297,6 +395,57 @@ export const goals = pgTable(
 // ─────────────────────────────────────────────────────────────────────────────
 // 日历标识（节日预设 + 自定义特殊日期）
 // ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * **当前学期** —— 每个用户一行，由**最近一次成功同步**写入（教务给出）。
+ *
+ * ## 为什么不塞进 `job_runs`
+ *
+ * `job_runs` 是**运行留痕**（失败可见性的载体，将来会被清理/轮转），
+ * 而「学期起始日」是**业务数据**：今天页每天都要拿它算「第 N 教学周」。
+ * 把业务数据挂在运行记录上，等于让「今天页显示什么」取决于留痕还在不在。
+ *
+ * ## 为什么 `start_date` / `end_date` 是 **text** 而不是 timestamptz
+ *
+ * 与 `calendar_markers.date` 的取舍不同（那里存的是 timestamptz + 当日 00:00，
+ * 因为它要按年份做区间查询）。这里的两列是**教务给的业务日期字符串**
+ * （`2026-09-06`），我们从不拿它做 SQL 日期运算，只用它算「第几周」——
+ * 存成 text 就是**原样保留**：不经过任何时区换算，也就没有「差一天」的可能。
+ * `packages/shared/src/fudan/types.ts` 的 `FudanSemester` 也是这么处理的。
+ *
+ * ## 为什么 `user_id` 上有唯一索引
+ *
+ * 一个用户**只有一个当前学期**（每次同步覆盖）。不加唯一索引的话，
+ * 并发同步可能插出两行，之后「读第一行」就成了看运气 ——
+ * 与 `credentials` 的 `uq_credentials_user_kind` 同一个理由。
+ */
+export const semesters = pgTable(
+  'semesters',
+  {
+    id: uuid('id').primaryKey().default(sql`gen_random_uuid()`),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+
+    /** 教务侧的学期 id（如 `527`）—— 与 `events.external_id` 的第一段同源 */
+    externalId: text('external_id').notNull(),
+    /** 如 `2026-2027学年1学期` */
+    name: text('name').notNull(),
+    /** 第 1 周的**周日**（`YYYY-MM-DD`，业务日期原文） */
+    startDate: text('start_date').notNull(),
+    /** 学期最后一天（`YYYY-MM-DD`） */
+    endDate: text('end_date').notNull(),
+    /** 总周数；教务未给时为 null */
+    weekCount: integer('week_count'),
+
+    createdAt,
+    updatedAt,
+  },
+  (t) => [
+    uniqueIndex('uq_semesters_user').on(t.userId),
+    check('ck_semesters_week_count', sql`${t.weekCount} is null or ${t.weekCount} > 0`),
+  ],
+)
 
 /**
  * `user_id` 为 null = **系统预设**（全局共享一份）；非空 = **用户自定义**。

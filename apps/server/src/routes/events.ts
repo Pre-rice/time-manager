@@ -7,6 +7,8 @@ import {
   listEventsQuerySchema,
   listEventsResponseSchema,
   eventResponseSchema,
+  occurrenceDeleteRequestSchema,
+  occurrencePatchRequestSchema,
   updateEventRequestSchema,
   CONTRACT_SCHEMA_VERSION,
   type ListEventsResponse,
@@ -41,10 +43,28 @@ export const eventsRoutes = new Hono<{ Variables: AppVariables }>()
     try {
       const query = parseQuery(listEventsQuerySchema, c.req.queries())
       const service = new EventsService(c.get('deps'))
-      const instances = await service.listInstances(currentUserId(c), {
-        from: new Date(query.from),
-        to: new Date(query.to),
-      })
+      const { instances, staleExceptionIds } = await service.listInstancesDetailed(
+        currentUserId(c),
+        {
+          from: new Date(query.from),
+          to: new Date(query.to),
+        },
+      )
+
+      // ⚠️ 「锚点对不上任何一次发生」的例外行**只在这里可见**。
+      //
+      // 它到不了客户端：区间查询的响应形状由共享契约 `listEventsResponseSchema`
+      // 固定（instances / tzid / cachedAt / schemaVersion），`packages/shared`
+      // 不在本次改动范围内，加不了字段 —— 硬塞进去只会被 zod 剥掉。
+      // 所以先让它在**服务端日志**里可见（含原始 id，便于定位是哪一条记录），
+      // 而不是静默消失。要送到界面上，得先改契约再加字段。
+      if (staleExceptionIds.length > 0) {
+        console.warn(
+          `[events] ${staleExceptionIds.length} 条例外行（「只改这一次」）的锚点对不上` +
+            `本窗口内的任何一次发生，它们不会出现在结果里：${staleExceptionIds.join(', ')}。` +
+            `原因通常是系列的重复规则被改过或教务挪了时间 —— 不自动重锚（按第 N 次重锚会错配）。`,
+        )
+      }
 
       const body: ListEventsResponse = listEventsResponseSchema.parse({
         instances,
@@ -123,6 +143,58 @@ export const eventsRoutes = new Hono<{ Variables: AppVariables }>()
           currentUserId(c),
           c.req.param('id'),
           c.req.valid('json').clientUpdatedAt,
+        )
+        return ok(c, eventResponseSchema.parse({ event: eventRowSchema.parse(serializeRow(row)) }))
+      } catch (cause) {
+        return handleServiceError(c, cause)
+      }
+    },
+  )
+
+  // ── 单次修改：「只改这一次」──────────────────────────────────────────────
+  //
+  // 路径里的 `:id` 是**源记录（系列）**的 id，不是某一次发生的 id：
+  // 「这一次」由请求体里的 `recurrenceAt`（那一次的**原始**时刻）指定。
+  // 为什么不用 `occurrenceId`（`<源id>@<时刻>`）当路径参数：那要把一个复合字符串
+  // 塞进 path，还得处理 URL 编码与 `@`/`:` 的歧义；两个字段本来就都在请求体里，
+  // 拆成两处只会多一种不一致的可能。
+  //
+  // 返回的是**例外行**（一条普通的 `events` 行，含它自己的 `updatedAt`）——
+  // 与其它写接口同形，客户端不用为它学第二种响应形状。
+  .post(
+    '/events/:id/occurrence',
+    requireAuth,
+    zValidator('json', occurrencePatchRequestSchema, checkValidation),
+    async (c) => {
+      try {
+        const service = new EventsService(c.get('deps'))
+        const row = await service.patchOccurrence(
+          currentUserId(c),
+          c.req.param('id'),
+          c.req.valid('json'),
+        )
+        return ok(c, eventResponseSchema.parse({ event: eventRowSchema.parse(serializeRow(row)) }))
+      } catch (cause) {
+        return handleServiceError(c, cause)
+      }
+    },
+  )
+
+  // ── 撤销单次修改（删掉那条例外行，让这一次回归系列）──────────────────────
+  // 版本基线同样走**请求体**（与上面的 DELETE /events/:id 同一种做法）：
+  // 一是 Hono 推导 DELETE 响应类型的老问题，二是 DELETE 带 body 在本项目里
+  // 已经有先例，客户端只记一套写法。
+  .delete(
+    '/events/:id/occurrence',
+    requireAuth,
+    zValidator('json', occurrenceDeleteRequestSchema, (result, c) => checkValidation(result, c)),
+    async (c) => {
+      try {
+        const service = new EventsService(c.get('deps'))
+        const row = await service.deleteOccurrence(
+          currentUserId(c),
+          c.req.param('id'),
+          c.req.valid('json'),
         )
         return ok(c, eventResponseSchema.parse({ event: eventRowSchema.parse(serializeRow(row)) }))
       } catch (cause) {

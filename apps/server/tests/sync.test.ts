@@ -6,6 +6,7 @@ import { JobsService, LEASE_MS, truncateToBytes } from '../src/services/jobs.js'
 import {
   createTestActor,
   deleteTestActor,
+  flushBackground,
   hasDatabase,
   makeTestDeps,
   testDb,
@@ -17,10 +18,16 @@ import {
  *
  * 这一块是「数据完整性铁律」在代码里的落点，所以验的都是**结构性**的东西：
  *
+ *  - 端点语义：`POST /sync/fudan` 返回的是「**已被接受**」而不是「已完成」
  *  - 幂等锁：同一用户同一任务同时只允许一次运行，第二次要**明确告知**而不是静默排队
  *  - 租约：崩溃留下的 `running` 行必须能被回收，否则系统静默瘫痪
  *  - **4 KB 截断必须留痕**：截断而不标注，比不存更糟（看起来像完整内容）
  *  - **部分失败不等于成功**：有失败条目时 `success` 必须被降级成 `partial`
+ *
+ * ⚠️ **真实抓取本身不在这里测**：本文件里的用户都没有配复旦凭据，
+ * 所以每次同步都必然以「尚未配置凭据」失败 —— 那正好用来验
+ * 「抓不到就明确报错并记录」这条铁律。抓取链路（fixture 注入）在
+ * `fudan-sync.test.ts` 里测。
  */
 const deps = makeTestDeps()
 const app = createApp(deps)
@@ -46,7 +53,7 @@ describe.skipIf(!hasDatabase)('同步 / 任务运行记录（真实数据库）'
     })
   }
 
-  it('POST /sync/fudan 如实报告「尚未接入」，不假装成功', async () => {
+  it('POST /sync/fudan 立刻返回「已被接受」（running），抓取落在后台', async () => {
     const res = await post('/api/v1/sync/fudan')
     expect(res.status).toBe(200)
     const body = (await res.json()) as {
@@ -55,13 +62,21 @@ describe.skipIf(!hasDatabase)('同步 / 任务运行记录（真实数据库）'
       alreadyRunning: boolean
     }
     expect(body.alreadyRunning).toBe(false)
-    // P1 不做真实抓取，所以状态必须是 failed —— 不能是 success
-    expect(body.status).toBe('failed')
+    // 契约说的是「已被接受」，不是「已完成」—— 所以这一瞬间它就是 running
+    expect(body.status).toBe('running')
     expect(body.jobRunId).toMatch(/^[0-9a-f-]{36}$/)
+
+    // 后台任务跑完之后，这次运行必须**落地成一个明确的状态**，
+    // 不能永远挂在 running（那正是当初不做「只建 running 就返回」的理由）
+    await flushBackground()
+    const rows = await testDb.select().from(jobRuns).where(eq(jobRuns.id, body.jobRunId))
+    expect(rows[0]?.status).toBe('failed')
+    expect(rows[0]?.finishedAt).not.toBeNull()
   })
 
   it('同步状态能回答三个问题：上次什么时候、成没成、为什么没成', async () => {
     await post('/api/v1/sync/fudan')
+    await flushBackground()
     const res = await get('/api/v1/sync/status')
     expect(res.status).toBe(200)
     const body = (await res.json()) as {
@@ -77,8 +92,9 @@ describe.skipIf(!hasDatabase)('同步 / 任务运行记录（真实数据库）'
     expect(typeof body.lastRun?.startedAt).toBe('string')
     // 「为什么没成」必须能答：失败条目里要有环节与原因
     expect(body.failures.length).toBeGreaterThan(0)
-    expect(body.failures[0]?.stage).toBe('fetch')
-    expect(body.failures[0]?.message).toContain('尚未接入')
+    // 这几个用户都没配复旦凭据 → 失败发生在认证那一步，且原因必须说清是「没配」
+    expect(body.failures[0]?.stage).toBe('auth')
+    expect(body.failures[0]?.message).toContain('凭据')
     expect(body.running).toBe(false)
     expect(typeof body.cachedAt).toBe('string')
   })
@@ -221,6 +237,7 @@ describe.skipIf(!hasDatabase)('同步 / 任务运行记录（真实数据库）'
   it('租户隔离：同步状态只看自己的运行记录', async () => {
     // 先让本 actor 有一次运行
     await post('/api/v1/sync/fudan')
+    await flushBackground()
 
     const stranger = await createTestActor(testDb)
     try {

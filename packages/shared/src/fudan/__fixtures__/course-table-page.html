@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <title>课表</title>
+  </head>
+  <body>
+    <!--
+      课表页 fixture（2026-09-18 按真实响应结构整理，**已脱敏**）。
+
+      保留的都是解析器真正依赖的东西：
+        - `var semesters = JSON.parse('…')`：外层单引号、内层 `\"` 转义、`\uXXXX` 中文
+        - `#allSemesters`：**三个选项、一个都不带 `selected`**（真实页面就是这样，
+          当前学期是页面 JS 用 `currentSemester.id` 设的）—— 别"修"成带 selected 的样子，
+          那会掩盖真实行为
+        - `currentSemester` 里混着别的 id（`calendarAssoc.id`），当前学期 id 必须靠
+          「能对上学期列表」筛出来
+        - `personId` / `studentIds`
+      改这些转义写法就等于改了被测对象，别顺手"美化"。
+    -->
+    <div>
+      <select class="form-control" name="allSemesters" id="allSemesters">
+        <option value="527">2026-2027学年1学期</option>
+        <option value="505">2025-2026学年2学期</option>
+        <option value="504">2025-2026学年1学期</option>
+      </select>
+    </div>
+
+    <script type="text/javascript">
+      const bizTypeId = 2;
+      var baseURI = '/for-std/course-table';
+      var semesters = JSON.parse(
+          '[{\"startDate\":\"2026-09-06\",\"endDate\":\"2027-01-09\",\"name\":\"2026-2027\u5B66\u5E741\u5B66\u671F\",\"id\":527},{\"startDate\":\"2026-03-01\",\"endDate\":\"2026-07-04\",\"name\":\"2025-2026\u5B66\u5E742\u5B66\u671F\",\"id\":505},{\"startDate\":\"2025-09-07\",\"endDate\":\"2026-01-10\",\"name\":\"2025-2026\u5B66\u5E741\u5B66\u671F\",\"id\":504}]'
+      );
+      var currentSemester = {'approvedYear':'2026','calendarAssoc':{'id':1},'code':'2026202701','endDate':{'dayOfMonth':9},'fileInfoAssoc':null,'id':527,'transient':false,'weekStartOnSunday':true};
+      var semesterId = currentSemester.id;
+      var personId = 900003;
+      var studentIds = [900002];
+    </script>
+  </body>
+</html>

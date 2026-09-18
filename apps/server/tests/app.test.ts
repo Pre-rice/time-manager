@@ -24,7 +24,6 @@ const testEnv: Env = Object.freeze({
   DATABASE_URL: 'postgresql://test:test@localhost:5432/test',
   SESSION_SECRET: 'x'.repeat(32),
   CREDENTIAL_MASTER_KEY: 'y'.repeat(32),
-  INVITE_CODE: 'invite-for-test',
   APP_TIMEZONE: 'Asia/Shanghai',
   PUBLIC_BASE_URL: 'http://localhost:3000',
   WEB_BASE_URL: 'http://localhost:5173',
@@ -134,14 +133,31 @@ describe('请求校验 —— 不合契约即 400，且逐条列出问题', () =
     expect(body.error.details.length).toBeGreaterThanOrEqual(2)
   })
 
-  it('密码过短时返回 400，不静默接受', async () => {
+  /**
+   * 这一条验的是「**校验发生在服务层之前**」——不合契约的请求不该进到
+   * `services/auth.ts` 里再被拒。
+   *
+   * ⚠️ 2026-09-14 换过输入：原来用的是 `password: 'short'`（赌 `min(8)`），
+   * 而长度下限已按用户定案从契约里删掉 —— 短密码现在是**合法**的，
+   * 再用它就变成赌「服务能连上数据库」了，覆盖点会悄悄变味。
+   * 现在换成 **257 位密码**：`max(256)` 还在（那是防滥用，不是密码策略），
+   * 所以它仍然必然被契约挡在服务层之外，这条用例的**目的一个字没变**。
+   */
+  it('密码超过 256 位时返回 400，且逐条列出问题（校验在服务层之前）', async () => {
     const app = makeApp()
     const res = await app.request('/api/v1/auth/register', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ username: 'someone', password: 'short', inviteCode: 'x' }),
+      body: JSON.stringify({ username: 'someone', password: 'p'.repeat(257) }),
     })
+
     expect(res.status).toBe(400)
+    const body = (await res.json()) as {
+      error: { code: string; details: unknown[] }
+    }
+    expect(body.error.code).toBe('validation_failed')
+    // 逐条 issue 里要指名是**密码**这个字段，不是笼统报一句
+    expect(JSON.stringify(body.error.details)).toContain('password')
   })
 
   it('请求体不是合法 JSON 时返回 400，而不是 500', async () => {

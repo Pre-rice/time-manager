@@ -4,7 +4,7 @@ import { eq, like, or } from 'drizzle-orm'
 import { createApp } from '../src/app.js'
 import { users } from '../src/db/schema.js'
 import { hashPassword, verifyPassword } from '../src/lib/password.js'
-import { hasDatabase, makeTestDeps, testDb, testEnv } from './helpers.js'
+import { hasDatabase, makeTestDeps, testDb } from './helpers.js'
 
 /**
  * 鉴权集成测试 —— 连真实库，走真实路由。
@@ -47,7 +47,7 @@ async function registerRandom(): Promise<{
   const res = await app.request('/api/v1/auth/register', {
     method: 'POST',
     headers: headers(),
-    body: JSON.stringify({ username, password, inviteCode: testEnv.INVITE_CODE }),
+    body: JSON.stringify({ username, password }),
   })
   expect(res.status, `注册应当成功，实际 ${String(res.status)}`).toBe(200)
   const body = (await res.json()) as { user: { id: string }; expiresAt: string }
@@ -151,7 +151,6 @@ describe.skipIf(!hasDatabase)('注册', () => {
       body: JSON.stringify({
         username,
         password: 'correct-horse-battery-staple',
-        inviteCode: testEnv.INVITE_CODE,
       }),
     })
     const setCookie = res.headers.get('set-cookie') ?? ''
@@ -166,16 +165,24 @@ describe.skipIf(!hasDatabase)('注册', () => {
     createdUserIds.push(body.user.id)
   })
 
-  it('邀请码不对 → 400，且**不创建用户**', async () => {
+  it('⚠️ 邀请码已废除：**不带邀请码也能注册**（2026-09-14 用户定案）', async () => {
+    // 这条原来断言的是「邀请码不对 → 400，且不创建用户」。
+    // 用户定案去掉邀请码之后，那条断言已经不成立了，这里**改成相反方向**的断言，
+    // 而不是删掉它 —— 让「邀请码这道门确实没了」这件事有东西钉着。
+    // 后果已在 `docs/客户端主干与鉴权设计.md` 记下：能访问到服务的人都能注册；
+    // 部署到公网前必须把门加回来。
     const username = `__authtest_${randomUUID()}`
     const res = await app.request('/api/v1/auth/register', {
       method: 'POST',
       headers: headers(),
-      body: JSON.stringify({ username, password: 'long-enough-password', inviteCode: 'wrong' }),
+      body: JSON.stringify({ username, password: 'long-enough-password' }),
     })
-    expect(res.status).toBe(400)
+    expect(res.status).toBe(200)
+    const body = (await res.json()) as { user: { id: string; username: string } }
+    expect(body.user.username).toBe(username)
+    createdUserIds.push(body.user.id)
     const rows = await testDb.select({ id: users.id }).from(users).where(eq(users.username, username))
-    expect(rows).toHaveLength(0)
+    expect(rows).toHaveLength(1)
   })
 
   it('用户名重复（**大小写不敏感**）→ 400，不是 500', async () => {
@@ -186,7 +193,6 @@ describe.skipIf(!hasDatabase)('注册', () => {
       body: JSON.stringify({
         username: username.toUpperCase(),
         password: 'another-long-password',
-        inviteCode: testEnv.INVITE_CODE,
       }),
     })
     // 靠数据库的 lower(username) 唯一索引兜底，并转成可读的 400
@@ -195,17 +201,28 @@ describe.skipIf(!hasDatabase)('注册', () => {
     expect(body.error.code).toBe('validation_failed')
   })
 
-  it('密码太短 → 400（契约层就挡住）', async () => {
+  it('⚠️ 长度下限已废除：**短密码（3 位）也能注册**（2026-09-14 用户定案）', async () => {
+    // 这条原来断言的是「密码太短 → 400（契约层就挡住）」，钉的是
+    // `registerRequestSchema` 的 `min(8)`。
+    // 用户定案「至少 3 位 / 至少 8 位这种限制要彻彻底底地去掉」之后，
+    // `min(8)` 已从契约里删掉，那条断言不再成立。
+    //
+    // 所以这里**改成相反方向**的断言（与上面「邀请码已废除」那条同一个做法），
+    // 而不是删掉它 —— 让「长度下限确实没了」这件事有东西钉着：
+    // 将来谁把 `min(8)` 加回去，这条会红。
+    //
+    // ⚠️ 留着的是 `min(1)`：**空**仍然不合法（用户紧接着实测出来的要求：
+    // 「怎么用户名和密码都不填就直接注册并登录了？」）。所以下面用 3 位而**不是** 0 位。
+    const username = `__authtest_${randomUUID()}`
     const res = await app.request('/api/v1/auth/register', {
       method: 'POST',
       headers: headers(),
-      body: JSON.stringify({
-        username: `__authtest_${randomUUID()}`,
-        password: 'short',
-        inviteCode: testEnv.INVITE_CODE,
-      }),
+      body: JSON.stringify({ username, password: 'sh0' }),
     })
-    expect(res.status).toBe(400)
+
+    expect(res.status).toBe(200)
+    const body = (await res.json()) as { user: { id: string } }
+    createdUserIds.push(body.user.id)
   })
 })
 

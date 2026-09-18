@@ -28,7 +28,14 @@ import type { AppDeps } from '../types.js'
 import type { Database } from '../db/client.js'
 
 /** `GET /tasks?status=` 的取值。`open` = 未结束的（`todo` + `in_progress`） */
-export type TaskListFilter = 'todo' | 'in_progress' | 'done' | 'cancelled' | 'all' | 'open'
+export type TaskListFilter =
+  | 'todo'
+  | 'in_progress'
+  | 'done'
+  | 'cancelled'
+  | 'missed'
+  | 'all'
+  | 'open'
 
 /** 未结束的状态 —— `open` 与契约里的默认值用它 */
 const OPEN_STATUSES = ['todo', 'in_progress'] as const
@@ -90,6 +97,7 @@ export class TasksService {
         userId,
         title: input.title,
         description: input.description ?? null,
+        location: input.location ?? null,
         deadline: parseNullableDate(input.deadline ?? null),
         isImportant: input.isImportant ?? false,
         status: input.status ?? 'todo',
@@ -112,13 +120,14 @@ export class TasksService {
     const patch: Record<string, unknown> = {}
     if (input.title !== undefined) patch['title'] = input.title
     if (input.description !== undefined) patch['description'] = input.description
+    if (input.location !== undefined) patch['location'] = input.location
     if (input.deadline !== undefined) patch['deadline'] = parseNullableDate(input.deadline)
     if (input.isImportant !== undefined) patch['isImportant'] = input.isImportant
     if (input.status !== undefined) patch['status'] = input.status
 
     if (Object.keys(patch).length === 0) {
       throw new ValidationError('修改请求里没有任何可改字段', {
-        allowed: ['title', 'description', 'deadline', 'isImportant', 'status'],
+        allowed: ['title', 'description', 'location', 'deadline', 'isImportant', 'status'],
         notAllowed: ['source', 'externalId', 'userModified'],
       })
     }

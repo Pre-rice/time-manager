@@ -1,0 +1,24 @@
+[
+  {
+    "id": 900010,
+    "name": "Lab 1",
+    "due_at": "2026-09-15T15:59:59Z",
+    "lock_at": "2026-09-15T15:59:59Z",
+    "unlock_at": "2026-09-07T16:00:00Z",
+    "points_possible": 100,
+    "submission_types": ["online_upload"],
+    "html_url": "https://elearning.fudan.edu.cn/courses/900004/assignments/900010",
+    "submission": { "workflow_state": "submitted", "submitted_at": "2026-09-11T08:00:00Z" }
+  },
+  {
+    "id": 900011,
+    "name": "Lab 2",
+    "due_at": "2026-09-22T15:59:59Z",
+    "lock_at": "2026-09-29T15:59:59Z",
+    "unlock_at": null,
+    "points_possible": 100,
+    "submission_types": ["online_upload"],
+    "html_url": "https://elearning.fudan.edu.cn/courses/900004/assignments/900011",
+    "submission": { "workflow_state": "unsubmitted", "submitted_at": null }
+  }
+]

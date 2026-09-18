@@ -1,502 +1,487 @@
-import { FudanParseError, FudanValidationError } from '../errors.js'
-import type { FudanCourse, FudanCourseActivity } from '../types.js'
-import { assertNotLogonPage } from './logon.js'
+import { FudanParseError } from '../errors.js'
+import type { FudanCourse, FudanCourseActivity, FudanPeriod } from '../types.js'
 
 /**
- * `print-data` 接口的解析器 —— **纯函数**：JSON 字符串 → 结构化课程。
+ * `print-data` 解析器 —— 课表的事实源。
  *
- * ⚠️ **本文件里的字段名尚未经真实样本确认。**
- * 现在的字段名来自旧项目 Python 代码里读取的键名（`studentTableVms[].activities[]`
- * 的 `lessonId` / `weekday` / `startUnit` / `endUnit` / `weekIndexes` / `room` /
- * `teachers` / `courseName`），**不是看到真实响应确认的**。
- * 真实样本取法见 `docs/数据一致性与任务可靠性设计.md` §2.5 末表。
- * 拿到样本后要做的只有一件事：核对字段名，然后改这个文件里的常量。
+ * 地址：`GET /student/for-std/course-table/semester/<学期 id>/print-data?semesterId=<id>&hasExperiment=true`
+ * 实测样本：`__fixtures__/print-data.json`（2026-09-18 抓的真响应，已脱敏）
  *
- * 失败语义（铁律）：
- *   - JSON 不合法 → `FudanParseError`
- *   - 结构不符 / 必需字段缺失 → `FudanParseError`，**错误信息里指明字段名与位置**
- *   - 值能解析但没意义（周次为 0、节次倒序）→ `FudanValidationError`
- *   - **绝不**返回 `[]` 表示失败、绝不硬编码默认值顶替缺失字段
+ * 返回两样东西：
+ *   - `courses`：按 `types.ts` 的归并规则整理好的课程与时间槽
+ *   - `periods`：**教务自己的节次作息表**（`timeTableLayout.courseUnitList`）
+ *
+ * ⚠️ 节次表为什么从数据里读、不再硬编码：见 `types.ts` 的 `FudanPeriod`。
+ * 旧实现硬编码的表第 4、5、9、10 节是错的。
  */
-
-/** 顶层数组的字段名。换样本时只需改这里 */
-const ROOT_ARRAY_KEYS = ['studentTableVms', 'tableVms', 'lessons'] as const
-
-/**
- * 解析 `print-data` 的 JSON 响应。
- *
- * @param raw 响应体原文
- * @throws {FudanAuthError} 响应体是登录跳转页（session 已失效）
- * @throws {FudanParseError} JSON 不合法、顶层结构不符、必需字段缺失
- * @throws {FudanValidationError} 字段值不合理（周次为 0、节次倒序等）
- */
-export function parsePrintData(raw: string): FudanCourse[] {
-  // ① 先判是不是登录跳转页 —— 这一步必须在 JSON 解析**之前**。
-  //
-  // 顺序很重要：登录页不是 JSON，若先走 JSON 解析，报出来的是
-  // 「不是合法 JSON」，调用方会以为是教务改版，而不是「会话过期了」。
-  // 这两件事的处理方式完全不同（一个要重新登录，一个要改解析器）。
-  assertNotLogonPage(raw, 'print-data')
-
-  if (raw.trim().length === 0) {
-    // 空响应是失败，不是「没有课」。旧项目在这里 `return []`，
-    // 于是网络故障和「这学期没课」在界面上长得一模一样。
-    throw new FudanParseError('print-data 响应体为空，无法解析', {
-      expected: '包含课程列表的 JSON 对象',
-      actual: raw,
-      source: 'fudan_course',
-    })
-  }
-
-  let root: unknown
-  try {
-    root = JSON.parse(raw) as unknown
-  } catch (cause) {
-    throw new FudanParseError(
-      `print-data 响应不是合法 JSON：${cause instanceof Error ? cause.message : String(cause)}`,
-      {
-        expected: '合法 JSON',
-        actual: raw.slice(0, 2_000),
-        source: 'fudan_course',
-        cause,
-      },
-    )
-  }
-
-  const record = asRecord(root, 'print-data 响应根对象', raw)
-
-  const arrayKey = ROOT_ARRAY_KEYS.find((key) => Array.isArray(record[key]))
-  if (arrayKey === undefined) {
-    throw new FudanParseError(
-      `print-data 响应里找不到课程列表字段。` +
-        `尝试过的键名：${ROOT_ARRAY_KEYS.join('、')}；` +
-        `根对象的实际键名：${Object.keys(record).join('、') || '（无）'}。` +
-        `这说明教务接口改了结构，或字段名与我预期不同 —— 需要新的真实样本。`,
-      {
-        expected: ROOT_ARRAY_KEYS.map((k) => `${k}: 数组`).join(' 或 '),
-        actual: raw.slice(0, 2_000),
-        source: 'fudan_course',
-      },
-    )
-  }
-
-  const list = record[arrayKey]
-  if (!Array.isArray(list)) {
-    // 上面已判过，这里只是给 TS 收窄
-    throw new FudanParseError(`print-data 的 ${arrayKey} 不是数组`, {
-      expected: '数组',
-      actual: raw.slice(0, 500),
-      source: 'fudan_course',
-    })
-  }
-
-  return list.map((entry, index) => parseCourse(entry, `${arrayKey}[${index}]`))
+export interface ParsedPrintData {
+  courses: FudanCourse[]
+  periods: FudanPeriod[]
 }
 
-/** 解析一门课 */
-function parseCourse(entry: unknown, path: string): FudanCourse {
-  const record = asRecord(entry, path, JSON.stringify(entry))
+export function parsePrintData(raw: string): ParsedPrintData {
+  const root = asRecord(parseJson(raw, 'print-data'), 'print-data 根节点')
 
-  const lessonId = requireString(record, ['lessonId', 'id'], path)
-  const courseName = requireString(record, ['courseName', 'name', 'title'], path)
-
-  const activitiesRaw = record['activities'] ?? record['activityList']
-  if (!Array.isArray(activitiesRaw)) {
+  const tables = root['studentTableVms']
+  if (!Array.isArray(tables) || tables.length === 0) {
     throw new FudanParseError(
-      `${path} 的 \`activities\` 缺失或不是数组（课程：${courseName}）。` +
-        `一门课必须带上课时间槽 —— 没有时间槽就排不出日程。`,
-      {
-        expected: 'activities: 数组',
-        actual: JSON.stringify(record).slice(0, 2_000),
-        itemRef: courseName,
-        source: 'fudan_course',
-      },
+      '`print-data` 里没有 `studentTableVms`（或它是空的）—— 拿不到课表，' +
+        '不把「没有数据」当成「这学期没课」。',
+      { expected: '非空的 studentTableVms 数组', actual: raw.slice(0, 1_000) },
     )
   }
 
-  const courseTeachers = readStringArray(record['teachers'], `${path}.teachers`)
+  const periods = parsePeriods(tables)
+  const merged = new Map<string, FudanCourseActivity>()
+  const courseMeta = new Map<string, { courseName: string; courseCode: string | null }>()
 
-  const activities = mergeActivities(
-    activitiesRaw.map((activity, index) =>
-      parseActivity(activity, `${path}.activities[${index}]`, lessonId, courseName),
-    ),
+  for (const [index, table] of tables.entries()) {
+    const record = asRecord(table, `studentTableVms[${index}]`)
+    const activities = record['activities']
+    if (!Array.isArray(activities)) {
+      throw new FudanParseError(`studentTableVms[${index}].activities 不是数组`, {
+        expected: '数组',
+        actual: JSON.stringify(record['activities'])?.slice(0, 300) ?? '（缺字段）',
+      })
+    }
+
+    for (const [activityIndex, activity] of activities.entries()) {
+      const where = `studentTableVms[${index}].activities[${activityIndex}]`
+      const parsed = parseActivity(asRecord(activity, where), where)
+
+      courseMeta.set(parsed.lessonId, {
+        courseName: parsed.courseName,
+        courseCode: parsed.courseCode,
+      })
+
+      // ── 归并（见 types.ts 的说明 / 设计文档 D4）─────────────────────────
+      // 键里**必须含周次**：真实数据里同一门课、同一槽位、不同周次是不同的事
+      // （思想道德与法治在周二 11-13 节有三条，周次分别是单周、4/8/12/15、6/9/13）。
+      const key = [
+        parsed.activity.lessonId,
+        parsed.activity.weekday,
+        parsed.activity.startUnit,
+        parsed.activity.endUnit,
+        parsed.activity.weeks.join(','),
+      ].join('|')
+
+      const existing = merged.get(key)
+      if (existing === undefined) {
+        merged.set(key, parsed.activity)
+        continue
+      }
+
+      // 同一槽位、同一周次、**两个教室**：教室合并，其余必须一致
+      for (const room of parsed.activity.rooms) {
+        if (!existing.rooms.includes(room)) existing.rooms.push(room)
+      }
+      for (const teacher of parsed.activity.teachers) {
+        if (!existing.teachers.includes(teacher)) existing.teachers.push(teacher)
+      }
+      if (
+        existing.startWallClock !== parsed.activity.startWallClock ||
+        existing.endWallClock !== parsed.activity.endWallClock
+      ) {
+        throw new FudanParseError(
+          `${where}：同一门课同一槽位的两条记录，上课时刻却不一样` +
+            `（${String(existing.startWallClock)}–${String(existing.endWallClock)} vs ` +
+            `${String(parsed.activity.startWallClock)}–${String(parsed.activity.endWallClock)}）` +
+            `—— 不替它挑一个。`,
+          {
+            expected: `${String(existing.startWallClock)}–${String(existing.endWallClock)}`,
+            actual: `${String(parsed.activity.startWallClock)}–${String(parsed.activity.endWallClock)}`,
+            itemRef: parsed.courseName,
+          },
+        )
+      }
+    }
+  }
+
+  const courses = buildCourses(merged, courseMeta)
+
+  if (courses.length === 0) {
+    throw new FudanParseError(
+      '`print-data` 解析完一门课都没有。**不把它当成「这学期没课」** —— ' +
+        '要么你确实没有课，要么数据结构变了，需要人看一眼。',
+      { expected: '至少一门课', actual: raw.slice(0, 1_000) },
+    )
+  }
+
+  return { courses, periods }
+}
+
+/** 按 lessonId 归拢 activity（顺序稳定，便于测试与幂等对比） */
+function buildCourses(
+  merged: Map<string, FudanCourseActivity>,
+  meta: Map<string, { courseName: string; courseCode: string | null }>,
+): FudanCourse[] {
+  const byLesson = new Map<string, FudanCourseActivity[]>()
+  for (const activity of merged.values()) {
+    const list = byLesson.get(activity.lessonId)
+    if (list === undefined) byLesson.set(activity.lessonId, [activity])
+    else list.push(activity)
+  }
+
+  const courses: FudanCourse[] = []
+  for (const [lessonId, activities] of byLesson) {
+    const info = meta.get(lessonId)
+    if (info === undefined) continue
+
+    activities.sort(compareActivities)
+    const teachers: string[] = []
+    for (const activity of activities) {
+      for (const teacher of activity.teachers) {
+        if (!teachers.includes(teacher)) teachers.push(teacher)
+      }
+    }
+
+    courses.push({
+      lessonId,
+      courseName: info.courseName,
+      courseCode: info.courseCode,
+      // 学分/课程性质要等 `getLesson` 的数据补全，见 fetch.ts
+      credits: null,
+      courseType: null,
+      teachers,
+      semesterName: null,
+      activities,
+    })
+  }
+
+  courses.sort((a, b) =>
+    a.courseName === b.courseName
+      ? a.lessonId.localeCompare(b.lessonId)
+      : a.courseName.localeCompare(b.courseName, 'zh-Hans-CN'),
   )
+  return courses
+}
 
-  if (activities.length === 0) {
-    throw new FudanValidationError(
-      `${path}（课程：${courseName}）带了 activities 字段但里面一个有效时间槽都没有。` +
-        `这可能是教务数据异常，也可能是解析漏了 —— 无论哪种都必须先查清，` +
-        `不能当成「这门课没有排课」放过去。`,
-      {
-        expected: '至少一个上课时间槽',
-        actual: JSON.stringify(activitiesRaw).slice(0, 2_000),
-        itemRef: courseName,
-        source: 'fudan_course',
-      },
+function compareActivities(a: FudanCourseActivity, b: FudanCourseActivity): number {
+  return (
+    a.weekday - b.weekday ||
+    a.startUnit - b.startUnit ||
+    a.endUnit - b.endUnit ||
+    (a.weeks[0] ?? 0) - (b.weeks[0] ?? 0) ||
+    a.weeks.length - b.weeks.length
+  )
+}
+
+interface ParsedActivity {
+  lessonId: string
+  courseName: string
+  courseCode: string | null
+  activity: FudanCourseActivity
+}
+
+function parseActivity(record: Record<string, unknown>, where: string): ParsedActivity {
+  const lessonId = requireId(record['lessonId'], `${where}.lessonId`)
+  const courseName = requireText(record['courseName'], `${where}.courseName`)
+  const courseCode = optionalText(record['courseCode'])
+
+  const weekday = requireInteger(record['weekday'], `${where}.weekday`)
+  if (weekday < 1 || weekday > 7) {
+    throw new FudanParseError(`${where}.weekday 不在 1–7（实为 ${weekday}）`, {
+      expected: '1–7',
+      actual: String(weekday),
+      itemRef: courseName,
+    })
+  }
+
+  const startUnit = requireInteger(record['startUnit'], `${where}.startUnit`)
+  const endUnit = requireInteger(record['endUnit'], `${where}.endUnit`)
+  if (startUnit < 1 || endUnit < startUnit) {
+    throw new FudanParseError(
+      `${where} 的节次区间不合法（startUnit=${startUnit}、endUnit=${endUnit}）`,
+      { expected: '1 ≤ startUnit ≤ endUnit', actual: `${startUnit}-${endUnit}`, itemRef: courseName },
     )
   }
+
+  const { weeks, raw: weekIndexesRaw } = resolveWeeks(record, where, courseName)
+
+  const room = optionalText(record['room'])
+  const rooms = room === null ? [] : [room]
+
+  const teachersRaw = record['teachers']
+  const teachers = Array.isArray(teachersRaw)
+    ? teachersRaw.map((t) => optionalText(t)).filter((t): t is string => t !== null)
+    : []
 
   return {
     lessonId,
     courseName,
-    courseCode: optionalString(record['courseCode'] ?? record['code']),
-    credits: optionalString(record['credits']),
-    courseType: optionalString(record['courseType'] ?? record['type']),
-    teachers: courseTeachers,
-    semesterName: optionalString(record['semesterName'] ?? record['semester']),
-    activities,
-  }
-}
-
-/** 解析一个上课时间槽 */
-function parseActivity(
-  entry: unknown,
-  path: string,
-  courseLessonId: string,
-  courseName: string,
-): FudanCourseActivity {
-  const record = asRecord(entry, path, JSON.stringify(entry))
-
-  // activity 上的 lessonId 若存在则必须与外层一致；不一致说明数据错乱，不猜哪个对
-  const ownLessonId = optionalString(record['lessonId'])
-  if (ownLessonId !== null && ownLessonId !== courseLessonId) {
-    throw new FudanValidationError(
-      `${path}（课程：${courseName}）的 lessonId 是 ${ownLessonId}，` +
-        `与外层课程的 lessonId ${courseLessonId} 不一致。` +
-        `归并键依赖 lessonId，两者不一致时归并结果没有意义 —— 不猜哪个对。`,
-      {
-        expected: `lessonId = ${courseLessonId}`,
-        actual: ownLessonId,
-        itemRef: courseName,
-        source: 'fudan_course',
-      },
-    )
-  }
-
-  const weekday = requireInt(record, ['weekday'], path, courseName)
-  if (weekday < 1 || weekday > 7) {
-    throw new FudanValidationError(
-      `${path}（课程：${courseName}）的 weekday 是 ${weekday}，超出 1–7。` +
-        `注意教务系统里 1 = 周一；若实际是 0 = 周日，说明字段语义与预期不同，需要核对样本。`,
-      { expected: '1–7', actual: String(weekday), itemRef: courseName, source: 'fudan_course' },
-    )
-  }
-
-  const startUnit = requireInt(record, ['startUnit'], path, courseName)
-  const endUnit = requireInt(record, ['endUnit'], path, courseName)
-  if (startUnit < 1) {
-    throw new FudanValidationError(
-      `${path}（课程：${courseName}）的 startUnit 是 ${startUnit}，节次从 1 起算。`,
-      { expected: '≥1', actual: String(startUnit), itemRef: courseName, source: 'fudan_course' },
-    )
-  }
-  if (endUnit < startUnit) {
-    throw new FudanValidationError(
-      `${path}（课程：${courseName}）的节次区间倒序：startUnit=${startUnit}、endUnit=${endUnit}。`,
-      {
-        expected: 'startUnit ≤ endUnit',
-        actual: `${startUnit}-${endUnit}`,
-        itemRef: courseName,
-        source: 'fudan_course',
-      },
-    )
-  }
-
-  const weekIndexesRaw = requireWeekIndexesText(record, path, courseName)
-  const weeks = parseWeekIndexes(weekIndexesRaw, `${path}.weekIndexes`, courseName)
-
-  return {
-    lessonId: courseLessonId,
-    weekday,
-    startUnit,
-    endUnit,
-    weekIndexesRaw,
-    weeks,
-    room: optionalString(record['room'] ?? record['classroom'] ?? record['location']),
-    teachers: readStringArray(record['teachers'], `${path}.teachers`),
+    courseCode,
+    activity: {
+      lessonId,
+      lessonCode: optionalText(record['lessonCode']),
+      weekday,
+      startUnit,
+      endUnit,
+      weekIndexesRaw,
+      weeks,
+      rooms,
+      teachers,
+      startWallClock: optionalWallClock(record['startTime'], `${where}.startTime`, courseName),
+      endWallClock: optionalWallClock(record['endTime'], `${where}.endTime`, courseName),
+    },
   }
 }
 
 /**
- * 按 `(lessonId, weekday, startUnit, endUnit)` 归并同一时间槽的多个 activity。
+ * 周次：优先用教务展开好的 `weekIndexes`，并与 `weeksStr` **交叉核对**。
  *
- * ⚠️ **这条规则是从旧项目继承的两样东西之一**（另一样是 CAS 6 步认证）。
- * 它解决的是真实问题：一门课在教务侧会因为「多个教室 / 多个教师 / 分段排课」
- * 变成若干条几乎相同的 activity，不归并的话日历上会出现一堆重叠的块。
- *
- * 归并时**周次取并集**（不是取第一条）：同一时间槽的不同 activity 可能带着
- * 不同的周次段（例如「1-8 周在 A 教室，10-16 周在 B 教室」）。取并集才对 ——
- * 取第一条会丢周次，正是铁律禁止的。
- *
- * 教室冲突时保留**第一个**，并在 `weekIndexesRaw` 里保留两份原文，
- * 使「原始信息没有丢」这条性质仍然成立。
+ * 两者都在时**必须一致**：不一致说明我们对周次写法的理解有偏差，
+ * 那次课就可能排错 —— 所以报错，而不是挑一个用。
  */
-function mergeActivities(activities: FudanCourseActivity[]): FudanCourseActivity[] {
-  const merged = new Map<string, FudanCourseActivity>()
-
-  for (const activity of activities) {
-    const key = `${activity.lessonId}|${activity.weekday}|${activity.startUnit}|${activity.endUnit}`
-    const existing = merged.get(key)
-
-    if (existing === undefined) {
-      merged.set(key, { ...activity, weeks: [...activity.weeks] })
-      continue
-    }
-
-    const weekUnion = [...new Set([...existing.weeks, ...activity.weeks])].sort((a, b) => a - b)
-    const teachers = [...new Set([...existing.teachers, ...activity.teachers])]
-
-    merged.set(key, {
-      ...existing,
-      weeks: weekUnion,
-      // 周次原文也合并，保持「原文能还原出周次」这条性质
-      weekIndexesRaw:
-        existing.weekIndexesRaw === activity.weekIndexesRaw
-          ? existing.weekIndexesRaw
-          : `${existing.weekIndexesRaw};${activity.weekIndexesRaw}`,
-      teachers,
-      room: existing.room ?? activity.room,
-    })
-  }
-
-  return [...merged.values()]
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// 字段读取（全部是「缺失就抛错、并指明字段名」）
-// ─────────────────────────────────────────────────────────────────────────────
-
-function asRecord(value: unknown, path: string, raw: string): Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
-    throw new FudanParseError(`${path} 应当是对象，实际是 ${describeType(value)}`, {
-      expected: '对象',
-      actual: raw.slice(0, 2_000),
-      source: 'fudan_course',
-    })
-  }
-  return value as Record<string, unknown>
-}
-
-/** 从若干个候选键名里取第一个存在的字符串；都不存在就抛错并**列出试过哪些键名** */
-function requireString(
+function resolveWeeks(
   record: Record<string, unknown>,
-  keys: readonly string[],
-  path: string,
-): string {
-  for (const key of keys) {
-    const value = record[key]
-    if (typeof value === 'string' && value.trim().length > 0) return value
-    if (typeof value === 'number' && Number.isFinite(value)) return String(value)
-  }
-  throw new FudanParseError(
-    `${path} 缺少必需字段 \`${keys.join(' 或 ')}\`（或它为空）。` +
-      `该对象实际的键名：${Object.keys(record).join('、') || '（无）'}。`,
-    {
-      expected: `${keys.join(' 或 ')}: 非空字符串`,
-      actual: JSON.stringify(record).slice(0, 2_000),
-      source: 'fudan_course',
-    },
-  )
-}
+  where: string,
+  courseName: string,
+): { weeks: number[]; raw: string } {
+  const rawStr = optionalText(record['weeksStr'])
+  const rawIndexes = record['weekIndexes']
 
-/** 取一个整数；缺失或不是整数就抛错并指明字段名 */
-function requireInt(
-  record: Record<string, unknown>,
-  keys: readonly string[],
-  path: string,
-  itemRef: string,
-): number {
-  for (const key of keys) {
-    const value = record[key]
-    if (typeof value === 'number' && Number.isInteger(value)) return value
-    if (typeof value === 'string' && /^-?\d+$/.test(value.trim())) return Number(value.trim())
-  }
-  throw new FudanParseError(
-    `${path} 缺少必需字段 \`${keys.join(' 或 ')}\`（或它不是整数）。` +
-      `该对象实际的键名：${Object.keys(record).join('、') || '（无）'}。`,
-    {
-      expected: `${keys.join(' 或 ')}: 整数`,
-      actual: JSON.stringify(record).slice(0, 2_000),
-      itemRef,
-      source: 'fudan_course',
-    },
-  )
-}
+  const fromIndexes =
+    Array.isArray(rawIndexes) && rawIndexes.length > 0
+      ? [
+          ...new Set(
+            rawIndexes.map((value) => {
+              const unit = requireInteger(value, `${where}.weekIndexes[]`)
+              if (unit < 1) {
+                throw new FudanParseError(`${where}.weekIndexes 里出现了第 ${unit} 周`, {
+                  expected: '≥1 的周次',
+                  actual: String(unit),
+                  itemRef: courseName,
+                })
+              }
+              return unit
+            }),
+          ),
+        ].sort((a, b) => a - b)
+      : null
 
-function optionalString(value: unknown): string | null {
-  if (typeof value === 'string' && value.trim().length > 0) return value
-  if (typeof value === 'number' && Number.isFinite(value)) return String(value)
-  return null
-}
+  const fromString = rawStr === null ? null : parseWeeksStr(rawStr, where, courseName)
 
-/** 接受数组、单个字符串、或 null；其他类型抛错（不静默当成空数组） */
-function readStringArray(value: unknown, path: string): string[] {
-  if (value === undefined || value === null) return []
-  if (typeof value === 'string') {
-    return value.trim().length === 0 ? [] : [value.trim()]
-  }
-  if (Array.isArray(value)) {
-    return value.map((item, index) => {
-      if (typeof item === 'string') return item
-      if (typeof item === 'number' && Number.isFinite(item)) return String(item)
+  if (fromIndexes !== null && fromString !== null) {
+    const same =
+      fromIndexes.length === fromString.length &&
+      fromIndexes.every((week, index) => week === fromString[index])
+    if (!same) {
       throw new FudanParseError(
-        `${path}[${index}] 应当是字符串，实际是 ${describeType(item)}`,
-        { expected: '字符串', actual: JSON.stringify(item), source: 'fudan_course' },
-      )
-    })
-  }
-  throw new FudanParseError(`${path} 应当是字符串数组或字符串，实际是 ${describeType(value)}`, {
-    expected: '字符串数组、字符串，或 null',
-    actual: JSON.stringify(value).slice(0, 500),
-    source: 'fudan_course',
-  })
-}
-
-/** 取周次原文：接受字符串（`1-8,10-16`）或数字数组（`[1,2,…,8,10]`） */
-function requireWeekIndexesText(
-  record: Record<string, unknown>,
-  path: string,
-  itemRef: string,
-): string {
-  const value = record['weekIndexes'] ?? record['weeks'] ?? record['weekIndex']
-  if (typeof value === 'string' && value.trim().length > 0) return value.trim()
-
-  if (Array.isArray(value)) {
-    if (value.length === 0) {
-      throw new FudanValidationError(`${path} 的周次是空数组，排不出任何一次课。`, {
-        expected: '至少一个周次',
-        actual: '[]',
-        itemRef,
-        source: 'fudan_course',
-      })
-    }
-    const numbers = value.map((item, index) => {
-      if (typeof item === 'number' && Number.isInteger(item)) return item
-      if (typeof item === 'string' && /^\d+$/.test(item.trim())) return Number(item.trim())
-      throw new FudanParseError(
-        `${path}.weekIndexes[${index}] 不是整数：${JSON.stringify(item)}`,
+        `${where}：\`weeksStr\`（${rawStr}）与 \`weekIndexes\`（[${fromIndexes.join(',')}]）对不上 —— ` +
+          `同一个星期两处说法不同，不能挑一个用。`,
         {
-          expected: '整数周次',
-          actual: JSON.stringify(item),
-          itemRef,
-          source: 'fudan_course',
+          expected: `[${fromIndexes.join(',')}]`,
+          actual: `[${fromString.join(',')}]`,
+          itemRef: courseName,
         },
       )
-    })
-    // 还原成规范原文，保证「原文能还原周次」这条性质仍成立
-    return numbers.join(',')
+    }
   }
 
-  throw new FudanParseError(
-    `${path} 缺少必需字段 \`weekIndexes\`（或它不是字符串 / 数字数组）。` +
-      `该对象实际的键名：${Object.keys(record).join('、') || '（无）'}。`,
-    {
-      expected: 'weekIndexes: 字符串（如 "1-8,10-16"）或数字数组',
-      actual: JSON.stringify(record).slice(0, 2_000),
-      itemRef,
-      source: 'fudan_course',
-    },
-  )
+  const weeks = fromIndexes ?? fromString
+  if (weeks === null || weeks.length === 0) {
+    throw new FudanParseError(
+      `${where} 既没有可用的 \`weekIndexes\`，也没有可解析的 \`weeksStr\` —— ` +
+        `没有周次就排不出课，不生成一条「无时间的日程」顶替。`,
+      { expected: 'weekIndexes 或 weeksStr', actual: JSON.stringify({ rawStr, rawIndexes }), itemRef: courseName },
+    )
+  }
+
+  return { weeks, raw: rawStr ?? weeks.join(',') }
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// 周次解析
-// ─────────────────────────────────────────────────────────────────────────────
-
 /**
- * 把周次原文解析成升序、去重的周次数组。
+ * 解析教务的周次写法。2026-09-18 实测出现过这三种：
  *
- * 支持的写法：`1-16`、`1,3,5`、`1-8,10-16`、`1-8;10-16`（分号也当分隔符）。
- * 全角数字、`第1周` 这类写法**抛错** —— 它们说明字段语义与预期不同，
- * 需要核对真实样本，而不是我在这里顺手兼容一下。
+ * | 形态 | 例子 |
+ * |---|---|
+ * | 连续 | `1~16` |
+ * | 隔周 | `1~5(单),9~13(单)` |
+ * | 离散 | `4,8,12,15`、`6,9,13` |
  *
- * ⚠️ **不连续的周次一个都不能丢**。旧项目在 `fudan_service.py:1101-1108`
- * 用连续性判断决定是否生成 RRULE，不连续就整条放弃；
- * 本函数只负责**如实解析**，如何表达交给 `buildRecurrence`。
- *
- * @throws {FudanParseError} 写法无法识别
- * @throws {FudanValidationError} 周次为 0 或倒序区间
+ * `~` 与 `-` 都当作区间分隔符。
  */
-export function parseWeekIndexes(text: string, path: string, itemRef: string): number[] {
-  const trimmed = text.trim()
-  if (trimmed.length === 0) {
-    throw new FudanParseError(`${path} 是空字符串，无法解析周次`, {
-      expected: '如 "1-8,10-16"',
-      actual: text,
-      itemRef,
-      source: 'fudan_course',
-    })
-  }
-
+export function parseWeeksStr(raw: string, where = 'weeksStr', itemRef?: string): number[] {
   const weeks = new Set<number>()
 
-  for (const rawSegment of trimmed.split(/[,;，]/)) {
-    const segment = rawSegment.trim()
-    if (segment.length === 0) continue
+  for (const token of raw.split(',')) {
+    const text = token.trim()
+    if (text.length === 0) continue
 
-    const rangeMatch = /^(\d+)\s*[-–~]\s*(\d+)$/.exec(segment)
-    if (rangeMatch !== null) {
-      const from = Number(rangeMatch[1])
-      const to = Number(rangeMatch[2])
-      if (from < 1 || to < 1) {
-        throw new FudanValidationError(
-          `${path} 里的周次区间 ${segment} 含第 0 周或负数 —— 周次从 1 起算。`,
-          { expected: '≥1', actual: segment, itemRef, source: 'fudan_course' },
-        )
-      }
-      if (to < from) {
-        throw new FudanValidationError(`${path} 里的周次区间倒序：${segment}`, {
-          expected: '起 ≤ 止',
-          actual: segment,
-          itemRef,
-          source: 'fudan_course',
+    const range = /^(\d+)\s*[~-]\s*(\d+)\s*(?:\(([单双])\))?$/.exec(text)
+    if (range !== null) {
+      const from = Number(range[1])
+      const to = Number(range[2])
+      const parity = range[3] ?? null
+      if (from < 1 || to < from) {
+        throw new FudanParseError(`${where} 里的区间不合法：${text}`, {
+          expected: '1 ≤ 起周 ≤ 止周',
+          actual: text,
+          itemRef: itemRef ?? null,
         })
       }
-      for (let week = from; week <= to; week++) weeks.add(week)
+      for (let week = from; week <= to; week += 1) {
+        if (parity === '单' && week % 2 === 0) continue
+        if (parity === '双' && week % 2 === 1) continue
+        weeks.add(week)
+      }
       continue
     }
 
-    const singleMatch = /^(\d+)$/.exec(segment)
-    if (singleMatch !== null) {
-      const week = Number(singleMatch[1])
+    const single = /^(\d+)\s*(?:\(([单双])\))?$/.exec(text)
+    if (single !== null) {
+      const week = Number(single[1])
       if (week < 1) {
-        throw new FudanValidationError(
-          `${path} 里的周次 ${segment} 非法 —— 周次从 1 起算。`,
-          { expected: '≥1', actual: segment, itemRef, source: 'fudan_course' },
-        )
+        throw new FudanParseError(`${where} 里出现了第 ${week} 周`, {
+          expected: '≥1 的周次',
+          actual: text,
+          itemRef: itemRef ?? null,
+        })
       }
       weeks.add(week)
       continue
     }
 
     throw new FudanParseError(
-      `${path} 里的周次片段 ${JSON.stringify(segment)} 无法识别。` +
-        `已知写法：\`1-16\`、\`1,3,5\`、\`1-8,10-16\`。` +
-        `原文：${JSON.stringify(text)}。` +
-        `若教务实际用的是别的写法（如「第1-8周」），请提供真实样本后再改解析器。`,
-      {
-        expected: '如 "1-8,10-16"',
-        actual: text,
-        itemRef,
-        source: 'fudan_course',
-      },
+      `${where} 里有一段读不懂的周次写法：${JSON.stringify(text)}。` +
+        `已知写法是「1~16」「1~5(单),9~13(单)」「4,8,12,15」这类 —— ` +
+        `读不懂就报出来，不猜它指的是哪几周。`,
+      { expected: '连续/隔周/离散三种写法之一', actual: raw, itemRef: itemRef ?? null },
     )
-  }
-
-  if (weeks.size === 0) {
-    throw new FudanParseError(`${path} 解析后没有任何周次。原文：${JSON.stringify(text)}`, {
-      expected: '至少一个周次',
-      actual: text,
-      itemRef,
-      source: 'fudan_course',
-    })
   }
 
   return [...weeks].sort((a, b) => a - b)
 }
 
-function describeType(value: unknown): string {
-  if (value === null) return 'null'
-  if (Array.isArray(value)) return '数组'
-  return typeof value
+/** 教务自己的节次作息表：`timeTableLayout.courseUnitList` */
+function parsePeriods(tables: unknown[]): FudanPeriod[] {
+  const periods = new Map<number, FudanPeriod>()
+
+  for (const [index, table] of tables.entries()) {
+    const record = asRecord(table, `studentTableVms[${index}]`)
+    const layout = record['timeTableLayout']
+    if (layout === undefined || layout === null) continue
+
+    const units = asRecord(layout, `studentTableVms[${index}].timeTableLayout`)['courseUnitList']
+    if (!Array.isArray(units)) continue
+
+    for (const unit of units) {
+      const entry = asRecord(unit, `studentTableVms[${index}].timeTableLayout.courseUnitList[]`)
+      const unitIndex = requireInteger(entry['indexNo'], 'courseUnitList[].indexNo')
+      periods.set(unitIndex, {
+        unit: unitIndex,
+        startWallClock: hhmmToWallClock(entry['startTime'], `第 ${unitIndex} 节 startTime`),
+        endWallClock: hhmmToWallClock(entry['endTime'], `第 ${unitIndex} 节 endTime`),
+      })
+    }
+  }
+
+  return [...periods.values()].sort((a, b) => a.unit - b.unit)
+}
+
+/** 教务把时刻写成 `800` / `1230` 这样的十进制数（就是 `08:00` / `12:30`） */
+function hhmmToWallClock(value: unknown, context: string): string {
+  const digits =
+    typeof value === 'number' && Number.isInteger(value)
+      ? String(value)
+      : typeof value === 'string' && /^\d{3,4}$/.test(value.trim())
+        ? value.trim()
+        : null
+
+  if (digits === null) {
+    throw new FudanParseError(`${context} 不是 \`HHMM\` 形式的数字`, {
+      expected: '如 800 / 1230',
+      actual: JSON.stringify(value)?.slice(0, 100) ?? '（缺字段）',
+    })
+  }
+
+  const padded = digits.padStart(4, '0')
+  const hours = Number(padded.slice(0, 2))
+  const minutes = Number(padded.slice(2, 4))
+  if (hours > 23 || minutes > 59) {
+    throw new FudanParseError(`${context} 不是合法时刻：${digits}`, {
+      expected: '00:00 – 23:59',
+      actual: digits,
+    })
+  }
+  return `${padded.slice(0, 2)}:${padded.slice(2, 4)}`
+}
+
+/** 教务给的时刻是 `"8:00"` / `"15:25"`（位数不固定），统一成 `HH:MM` */
+function optionalWallClock(value: unknown, context: string, itemRef: string): string | null {
+  const text = optionalText(value)
+  if (text === null) return null
+
+  const match = /^(\d{1,2}):(\d{2})$/.exec(text)
+  if (match === null) {
+    throw new FudanParseError(`${context} 不是 \`HH:MM\` 形式：${JSON.stringify(text)}`, {
+      expected: 'HH:MM',
+      actual: text,
+      itemRef,
+    })
+  }
+  const hours = Number(match[1])
+  const minutes = Number(match[2])
+  if (hours > 23 || minutes > 59) {
+    throw new FudanParseError(`${context} 不是合法时刻：${text}`, {
+      expected: '00:00 – 23:59',
+      actual: text,
+      itemRef,
+    })
+  }
+  return `${String(hours).padStart(2, '0')}:${match[2]}`
+}
+
+function parseJson(raw: string, context: string): unknown {
+  try {
+    return JSON.parse(raw)
+  } catch (cause) {
+    throw new FudanParseError(`${context} 不是合法 JSON`, {
+      expected: 'JSON',
+      actual: raw.slice(0, 1_000),
+      cause,
+    })
+  }
+}
+
+function asRecord(value: unknown, context: string): Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw new FudanParseError(`${context} 不是对象`, {
+      expected: '对象',
+      actual: JSON.stringify(value)?.slice(0, 300) ?? '（无法序列化）',
+    })
+  }
+  return value as Record<string, unknown>
+}
+
+/** 教务把 id 写成数字，统一转字符串（避免 `527` 与 `"527"` 两种形态互不相等） */
+function requireId(value: unknown, context: string): string {
+  if (typeof value === 'number' && Number.isFinite(value)) return String(value)
+  if (typeof value === 'string' && value.length > 0) return value
+  throw new FudanParseError(`${context} 不是合法的 id`, {
+    expected: '数字或非空字符串',
+    actual: JSON.stringify(value)?.slice(0, 100) ?? '（缺字段）',
+  })
+}
+
+function requireText(value: unknown, context: string): string {
+  if (typeof value === 'string' && value.trim().length > 0) return value.trim()
+  throw new FudanParseError(`${context} 不是非空字符串`, {
+    expected: '非空字符串',
+    actual: JSON.stringify(value)?.slice(0, 200) ?? '（缺字段）',
+  })
+}
+
+function optionalText(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const text = value.trim()
+  return text.length === 0 ? null : text
+}
+
+function requireInteger(value: unknown, context: string): number {
+  if (typeof value === 'number' && Number.isInteger(value)) return value
+  throw new FudanParseError(`${context} 不是整数`, {
+    expected: '整数',
+    actual: JSON.stringify(value)?.slice(0, 100) ?? '（缺字段）',
+  })
 }
