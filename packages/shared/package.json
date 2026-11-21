@@ -12,7 +12,9 @@
     "./fudan": "./src/fudan/index.ts",
     "./fudan/fetch": "./src/fudan/fetch.ts",
     "./elearning": "./src/elearning/index.ts",
-    "./elearning/fetch": "./src/elearning/fetch.ts"
+    "./elearning/fetch": "./src/elearning/fetch.ts",
+    "./elearning/materials": "./src/elearning/materials.ts",
+    "./elearning/submissions": "./src/elearning/submissions.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
@@ -21,6 +23,7 @@
     "lint": "echo \"暂无 lint：仓库没装 eslint、也没有配置（见 docs/PROGRESS.md 的已知缺口）\""
   },
   "dependencies": {
+    "parse5": "8.0.0",
     "rrule-temporal": "2.2.5",
     "zod": "^4.6.2"
   }

@@ -1,18 +1,18 @@
 /*
  * 刻度带下方的事项列表 —— 当天具体有什么，全在这里。
- * 规格：`docs/视图与交互设计.md` §8.2（列表）与 §8.3（就地展开）。
+ * 规格：`docs/视图与交互设计.md` §8.2（列表）与 §8.3（覆盖详情）。
  *
  * 一行是**五列**，列宽固定，所以时间一定对齐：
  *   时间 78 ｜ 标记 16 ｜ 标题 1fr ｜ 地点 auto ｜ 类型描述 auto
  * 左边留 12px —— 用户：「时间紧贴框的左端很难看」。
  *
- * 行高由 `--row-h`（= tokens 的 DAY_ROW_HEIGHT_PX）**固定**，
- * 展开后下方那一半是 `--detail-h`，两者都由 TS 常量注入，CSS 不写死 px。
+ * 桌面行高由 `--row-h`（= tokens 的 DAY_ROW_HEIGHT_PX）固定，选中不改变几何量。
  */
 
 .wrap {
   display: flex;
   flex-direction: column;
+  container-type: inline-size;
   /* 上方的间距由共用的 `.day-view` 容器给（见 global.css）——
      写在这里会让两页不一致，那正是「日历页挤成一坨」的成因。 */
 }
@@ -25,18 +25,9 @@
   flex-direction: column;
 }
 
-/* ── 就地展开：外面一个大框 ────────────────────────────────────────────────
- * 用 `inset box-shadow` 而不是 `border` —— 一样画出细线，但**不占布局**，
- * 所以展开时整行不发生任何位移（用 border 会让行左移 1px、宽度少 2px）。
- */
-.item[data-open='true'] {
-  background: var(--c-card);
-  box-shadow: inset 0 0 0 1px var(--c-hairline);
-  border-radius: var(--radius-card);
-  overflow: hidden;
-}
-.item[data-open='true'] .row {
-  border-radius: 0;
+.item[data-selected='true'] {
+  background: var(--c-accent-wash);
+  border-radius: var(--radius-control);
 }
 
 /*
@@ -184,84 +175,47 @@
   white-space: nowrap;
 }
 
-/* ── 展开区 ───────────────────────────────────────────────────────────── */
-/*
- * 展开/收起用 `grid-template-rows: 0fr → 1fr` 过渡到内容自己的高度，
- * 不用去量、也不写死 px。**不做位移** —— 夹在密集行中间，一 translate 整列都在抖。
- */
-.reveal {
-  display: grid;
-  grid-template-rows: 0fr;
-  opacity: 0;
-  transition:
-    grid-template-rows var(--dur-detail) var(--ease),
-    opacity var(--dur-detail) var(--ease);
-}
-.item[data-open='true'] .reveal {
-  grid-template-rows: 1fr;
-  opacity: 1;
-}
-/* 只负责裁剪：高度归零时，里面的东西（含那条分隔线）一并被裁掉 */
-.clip {
-  overflow: hidden;
-  min-height: 0;
-}
-
-/*
- * 下方那一半：比上面那一行**略高**（--detail-h 40 vs --row-h 34）。
- * 上半与下半之间一条线，**颜色与外面那个框一致**；
- * 因为全局是 `border-box`，这 1px 从它自己身上出，不改变总高。
- * 文字**略偏上**（用户定的）→ 底部留 2px，居中之后就往上偏一点点。
- */
-.detail {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  height: var(--detail-h);
-  padding: 0 10px 2px 12px;
-  border-top: 1px solid var(--c-hairline);
-}
-/* 描述过长就省略号，**绝不换行**（用户：鼓励描述写短） */
-.desc {
-  flex: 1;
-  min-width: 0;
-  margin: 0;
-  color: var(--c-text-secondary);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.actions {
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: 2px;
-}
-
-/*
- * 按钮：**没有边框，就是几个字**；鼠标悬浮时用**整块底色**标出按钮位置。
- * 删除仍是危险色（不可逆，不该和别的混在一起）。
- */
-.textBtn {
-  border: 0;
-  background: none;
-  padding: 4px 10px;
-  border-radius: var(--radius-control);
-  color: var(--c-text-secondary);
-  cursor: pointer;
-  transition: background 120ms var(--ease);
-}
-.textBtn:hover {
-  background: var(--c-card-sunken);
-  color: var(--c-text);
-}
-.dangerBtn {
-  color: var(--c-danger);
-}
-
 .empty {
   margin: 0;
   font-size: var(--font-size-label);
   color: var(--c-text-tertiary);
+}
+
+/* 分栏中的窄列表优先保留时间与标题；完整地点、所属事项在详情中查看。 */
+@container (width < 480px) {
+  .loc,
+  .parent {
+    display: none;
+  }
+}
+
+@media (max-width: 760px) {
+  .row,
+  .rowWrap {
+    grid-template-columns: 78px 16px minmax(0, 1fr);
+  }
+  .row {
+    height: auto;
+    min-height: var(--row-h);
+    padding-top: 4px;
+    padding-bottom: 4px;
+  }
+  .rowWrap > .row {
+    padding-top: 4px;
+    padding-bottom: 4px;
+  }
+  .titleText {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .title {
+    flex-wrap: wrap;
+  }
+  .loc,
+  .kind {
+    display: none;
+  }
+  .parent {
+    white-space: normal;
+  }
 }

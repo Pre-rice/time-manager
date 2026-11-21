@@ -879,6 +879,141 @@ describe.skipIf(!hasDatabase)('日程 API（真实数据库）', () => {
     expect(inApril[0]?.startAt).toBe('2026-04-06T05:00:00.000Z')
   })
 
+  it.each([
+    {
+      clock: '10:00',
+      startAt: '2026-03-02T02:00:00.000Z',
+      recurrenceAt: '2026-03-09T02:00:00.000Z',
+    },
+    {
+      clock: '01:00（跨 UTC 日期）',
+      startAt: '2026-03-01T17:00:00.000Z',
+      recurrenceAt: '2026-03-08T17:00:00.000Z',
+    },
+  ])('系列改钟点为 $clock：单独改成 11:00 的那次保留，继续编辑及撤销仍有效', async (next) => {
+    const series = await makeWeeklySeries('集成测试·系列改钟点', {
+      startAt: '2026-03-02T01:00:00.000Z',
+      byDay: 'MO',
+      count: 4,
+      durationMin: 60,
+    })
+    const modified = await post(`/api/v1/events/${series.id}/occurrence`, {
+      recurrenceAt: '2026-03-09T01:00:00.000Z',
+      clientUpdatedAt: series.updatedAt,
+      startAt: '2026-03-09T03:00:00.000Z',
+      durationMin: 45,
+      title: '单独调整的那次',
+      location: '保留地点',
+    })
+    expect(modified.status).toBe(200)
+    const exception = ((await modified.json()) as { event: { id: string } }).event
+
+    const changed = await patch(`/api/v1/events/${series.id}`, {
+      startAt: next.startAt,
+      // 与原规则同义，但书写顺序不同，不能只凭字符串相等判断。
+      rrule: 'RRULE:COUNT=4;BYDAY=MO;FREQ=WEEKLY',
+      clientUpdatedAt: series.updatedAt,
+    })
+    expect(changed.status).toBe(200)
+    const updated = ((await changed.json()) as { event: { updatedAt: string } }).event
+    const instances = (await listWindow('2026-03-01T00:00:00.000Z', WINDOW_TO)).filter(
+      (i) => i.sourceEventId === series.id,
+    )
+    expect(instances).toHaveLength(4)
+    expect(instances.find((i) => i.exceptionId === exception.id)).toMatchObject({
+      startAt: '2026-03-09T03:00:00.000Z',
+      recurrenceAt: next.recurrenceAt,
+      durationMin: 45,
+      title: '单独调整的那次',
+    })
+    expect(instances.find((i) => i.exceptionId === null)?.startAt).toBe(next.startAt)
+    expect(await getRow(exception.id)).toMatchObject({
+      recurrenceId: next.recurrenceAt,
+      startAt: '2026-03-09T03:00:00.000Z',
+      location: '保留地点',
+    })
+
+    const editedAgain = await post(`/api/v1/events/${series.id}/occurrence`, {
+      recurrenceAt: next.recurrenceAt,
+      clientUpdatedAt: updated.updatedAt,
+      title: '仍是同一次调整',
+    })
+    expect(editedAgain.status).toBe(200)
+    expect(((await editedAgain.json()) as { event: { id: string } }).event.id).toBe(exception.id)
+
+    const changedAgain = await patch(`/api/v1/events/${series.id}`, {
+      startAt: '2026-03-02T04:00:00.000Z',
+      clientUpdatedAt: updated.updatedAt,
+    })
+    expect(changedAgain.status).toBe(200)
+    const updatedAgain = ((await changedAgain.json()) as { event: { updatedAt: string } }).event
+    expect(await getRow(exception.id)).toMatchObject({
+      recurrenceId: '2026-03-09T04:00:00.000Z',
+      startAt: '2026-03-09T03:00:00.000Z',
+      title: '仍是同一次调整',
+    })
+    const restored = await del(`/api/v1/events/${series.id}/occurrence`, {
+      recurrenceAt: '2026-03-09T04:00:00.000Z',
+      clientUpdatedAt: updatedAgain.updatedAt,
+    })
+    expect(restored.status).toBe(200)
+    const restoredInstances = (await listWindow()).filter((i) => i.sourceEventId === series.id)
+    expect(restoredInstances).toHaveLength(4)
+    expect(
+      restoredInstances.find((i) => i.recurrenceAt === '2026-03-09T04:00:00.000Z'),
+    ).toMatchObject({ startAt: '2026-03-09T04:00:00.000Z', exceptionId: null })
+  })
+
+  it('系列改钟点：取消状态及专属准备保留，恢复取消回到新时间', async () => {
+    const series = await makeWeeklySeries('集成测试·系列改钟点·取消与准备', {
+      startAt: '2026-03-02T01:00:00.000Z',
+      byDay: 'MO',
+      count: 4,
+    })
+    const cancelled = await post(`/api/v1/events/${series.id}/occurrence`, {
+      recurrenceAt: '2026-03-09T01:00:00.000Z',
+      clientUpdatedAt: series.updatedAt,
+      cancelled: true,
+    })
+    expect(cancelled.status).toBe(200)
+    const preparation = await post('/api/v1/events', {
+      type: 'preparation',
+      title: '这一次的准备',
+      startAt: '2026-03-16T00:00:00.000Z',
+      durationMin: 30,
+      parentEventId: series.id,
+      forOccurrenceAt: '2026-03-16T01:00:00.000Z',
+    })
+    expect(preparation.status).toBe(200)
+    const prep = ((await preparation.json()) as { event: { id: string } }).event
+    const changed = await patch(`/api/v1/events/${series.id}`, {
+      startAt: '2026-03-02T02:00:00.000Z',
+      clientUpdatedAt: series.updatedAt,
+    })
+    expect(changed.status).toBe(200)
+    const updated = ((await changed.json()) as { event: { updatedAt: string } }).event
+    const instances = (await listWindow()).filter((i) => i.sourceEventId === series.id)
+    expect(instances).toHaveLength(4)
+    expect(instances.find((i) => i.recurrenceAt === '2026-03-09T02:00:00.000Z')).toMatchObject({
+      cancelled: true,
+    })
+    expect(await getRow(prep.id)).toMatchObject({
+      forOccurrenceAt: '2026-03-16T02:00:00.000Z',
+      startAt: '2026-03-16T00:00:00.000Z',
+      durationMin: 30,
+    })
+    const restored = await del(`/api/v1/events/${series.id}/occurrence`, {
+      recurrenceAt: '2026-03-09T02:00:00.000Z',
+      clientUpdatedAt: updated.updatedAt,
+    })
+    expect(restored.status).toBe(200)
+    expect(
+      (await listWindow()).find(
+        (i) => i.sourceEventId === series.id && i.recurrenceAt === '2026-03-09T02:00:00.000Z',
+      ),
+    ).toMatchObject({ startAt: '2026-03-09T02:00:00.000Z', cancelled: false })
+  })
+
   it('失配的例外行：系列规则改过之后必须**报出来**（不是静默消失），且不摆到日历上', async () => {
     const service = new EventsService(makeTestDeps())
     const series = await makeWeeklySeries('集成测试·例外·失配', {

@@ -1,0 +1,223 @@
+.cell {
+  position: relative;
+  container-type: size;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 8px;
+  border-right: 1px solid var(--c-hairline);
+  border-bottom: 1px solid var(--c-hairline);
+}
+.openDay {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border-radius: 0;
+}
+.openDay:hover {
+  background: var(--c-card-sunken);
+}
+.top {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  flex: none;
+  margin-bottom: 4px;
+  pointer-events: none;
+  position: relative;
+}
+.date {
+  font-weight: 500;
+  font-size: var(--font-size-label);
+}
+.star {
+  color: var(--c-type-exam);
+}
+.marker {
+  margin-left: auto;
+  font-size: var(--font-size-label);
+  color: var(--c-marker-text);
+}
+.cell[data-outside='true'] {
+  color: var(--c-text-tertiary);
+}
+.cell[data-outside='true'] .summary {
+  opacity: 0.6;
+}
+.cell[data-marker='holiday'] {
+  background: var(--c-holiday-tint);
+}
+.cell[data-marker='adjusted_workday'] {
+  background: var(--c-workday-tint);
+}
+.cell[data-today='true'] .date {
+  color: var(--c-accent);
+  font-weight: 600;
+}
+.cell[data-selected='true'] {
+  box-shadow: inset 0 0 0 1px var(--c-accent);
+}
+.summaries {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+  overflow: hidden;
+  pointer-events: none;
+}
+.summary,
+.more,
+.probe {
+  height: 20px;
+  line-height: 20px;
+  font-size: var(--font-size-label);
+}
+.summary {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  min-width: 0;
+  text-align: left;
+  position: relative;
+  pointer-events: auto;
+  border-radius: var(--radius-control);
+}
+.summary:hover,
+.more:hover {
+  background: var(--c-card-sunken);
+}
+.summary time {
+  flex: none;
+  width: 36px;
+  color: var(--c-text-secondary);
+}
+.text {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.summary[data-kind='task'] .text,
+.summary[data-type='exam'] .text {
+  color: var(--c-danger);
+}
+.dot {
+  display: inline-block;
+  width: 4px;
+  height: 4px;
+  flex: none;
+  border-radius: 50%;
+}
+.check {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  flex: none;
+  border: 1px solid var(--c-text-tertiary);
+  border-radius: 2px;
+}
+.more {
+  display: block;
+  position: relative;
+  pointer-events: auto;
+  color: var(--c-text-tertiary);
+  text-align: left;
+  width: 100%;
+}
+.probe {
+  position: absolute;
+  visibility: hidden;
+  pointer-events: none;
+}
+.mobileMarks {
+  display: none;
+}
+.compactCount {
+  display: none;
+  margin-left: auto;
+  font-size: var(--font-size-label);
+  color: var(--c-text-secondary);
+}
+
+/* 连一行摘要也放不下时，把真实总数放在日期旁，避免裁掉剩余数量。 */
+@container (height < 44px) {
+  .summaries {
+    visibility: hidden;
+  }
+  .compactCount {
+    display: inline;
+  }
+  .mobileMarks {
+    display: none !important;
+  }
+}
+
+/* 按月历和月格的实际尺寸收束，导航与详情拖宽后也能立即适配。 */
+@container month (width < 900px) {
+  .cell {
+    padding: 4px;
+  }
+}
+@container month (width < 430px) {
+  .cell {
+    padding: 2px;
+  }
+}
+@container (width < 124px) {
+  .summary time {
+    display: none;
+  }
+}
+@container (width < 60px) {
+  .top {
+    gap: 0;
+  }
+}
+@container (width < 60px) and (height >= 44px) {
+  .summaries {
+    display: none;
+  }
+  .mobileMarks {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: var(--font-size-label);
+    color: var(--c-text-tertiary);
+    pointer-events: none;
+  }
+  .mobileMarks > div {
+    display: flex;
+    gap: 4px;
+    align-items: center;
+    flex-wrap: wrap;
+  }
+}
+@media (max-width: 760px) {
+  .cell {
+    padding: 4px;
+  }
+  .summaries {
+    display: none;
+  }
+  .mobileMarks {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    margin-top: 4px;
+    font-size: var(--font-size-label);
+    color: var(--c-text-tertiary);
+    pointer-events: none;
+  }
+  .mobileMarks > div {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex-wrap: wrap;
+  }
+  .top {
+    margin-bottom: 0;
+  }
+}

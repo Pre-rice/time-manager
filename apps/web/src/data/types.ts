@@ -1,4 +1,18 @@
 import type {
+  agentDevicesResponseSchema,
+  selectLocalWorkspaceResponseSchema,
+  setLocalWorkspacePolicySchema,
+  AgentArtifact,
+  AgentUploadInput,
+  AgentTask,
+  AgentTaskRequest,
+  AgentPlanRequest,
+  AgentEditRequest,
+  ReviseAgentAutomationDraft,
+  AgentConversationQuery,
+  AgentConversationResponse,
+  AiCredentialStatus,
+  PutAiCredentialRequest,
   CreateEventRequest,
   CreateGoalRequest,
   CreateTaskRequest,
@@ -28,6 +42,7 @@ import type {
   TriggerSyncResponse,
   SyncStatusResponse,
 } from '@tm/shared/contracts'
+import type { z } from 'zod'
 
 /**
  * 数据源的类型契约 —— 界面只认这一层。
@@ -88,7 +103,65 @@ export type EventMutationResult =
    */
   { kind: 'ok'; event: EventRow | null } | { kind: 'conflict'; conflict: ConflictDetail }
 
+export interface AssistantDataSource {
+  schoolInventory(
+    termId: string,
+    inventoryId?: string,
+    offset?: number,
+    options?: CallOptions,
+  ): Promise<import('@tm/shared/contracts').AgentSchoolInventory>
+  schoolSubmission(
+    taskId: string,
+    id: string,
+    action: 'approve' | 'stop' | 'reconcile',
+    clientUpdatedAt: string,
+    options?: CallOptions,
+  ): Promise<AgentTask>
+  conversations(options?: CallOptions): Promise<import('@tm/shared/contracts').AgentConversation[]>
+  createConversation(
+    input: import('@tm/shared/contracts').AgentConversationCreate,
+    options?: CallOptions,
+  ): Promise<import('@tm/shared/contracts').AgentConversation>
+  reviseAutomation(
+    id: string,
+    input: ReviseAgentAutomationDraft,
+    options?: CallOptions,
+  ): Promise<AgentTask>
+  openAutomation(id: string, draftId: string, options?: CallOptions): Promise<AgentTask>
+  revokeAutomation(taskId: string, ruleId: string, options?: CallOptions): Promise<AgentTask>
+  devices(options?: CallOptions): Promise<z.infer<typeof agentDevicesResponseSchema>>
+  selectLocalWorkspace(
+    options?: CallOptions,
+  ): Promise<z.infer<typeof selectLocalWorkspaceResponseSchema>['selection']>
+  setLocalWorkspacePolicy(
+    input: z.infer<typeof setLocalWorkspacePolicySchema>,
+    options?: CallOptions,
+  ): Promise<z.infer<typeof setLocalWorkspacePolicySchema>>
+  upload(input: AgentUploadInput, file: Blob, options?: CallOptions): Promise<AgentArtifact>
+  permission(
+    id: string,
+    permissionId: string,
+    allow: boolean,
+    options?: CallOptions,
+  ): Promise<AgentTask>
+  conversation(
+    query?: AgentConversationQuery,
+    options?: CallOptions,
+  ): Promise<AgentConversationResponse>
+  send(input: AgentTaskRequest, options?: CallOptions): Promise<AgentTask>
+  get(id: string, options?: CallOptions): Promise<AgentTask>
+  revise(id: string, input: AgentPlanRequest, options?: CallOptions): Promise<AgentTask>
+  apply(id: string, clientUpdatedAt: string, options?: CallOptions): Promise<AgentTask>
+  edit(id: string, input: AgentEditRequest, options?: CallOptions): Promise<AgentTask>
+  stop(id: string, options?: CallOptions): Promise<AgentTask>
+  undo(id: string, options?: CallOptions): Promise<AgentTask>
+  credential(options?: CallOptions): Promise<AiCredentialStatus>
+  saveCredential(input: PutAiCredentialRequest, options?: CallOptions): Promise<AiCredentialStatus>
+  deleteCredential(options?: CallOptions): Promise<void>
+}
+
 export interface DataSource {
+  assistant: AssistantDataSource
   // ── 读 ───────────────────────────────────────────────────────────────────
   /**
    * 区间查询日程。返回值**已经展开重复**（`EventOccurrence[]`），

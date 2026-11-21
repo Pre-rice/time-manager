@@ -1,7 +1,10 @@
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { randomUUID } from 'node:crypto'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { and, asc, eq } from 'drizzle-orm'
+import { simulateReadableStream } from 'ai'
+import { MockLanguageModelV4 } from 'ai/test'
 import {
   FudanAuthError,
   FudanFetchError,
@@ -18,10 +21,11 @@ import {
   parseCourses,
 } from '@tm/shared/elearning'
 import type { ElearningFetchResult } from '@tm/shared/elearning/fetch'
-import type { Failure } from '@tm/shared/contracts'
+import { agentTaskResponseSchema, type Failure } from '@tm/shared/contracts'
 import { createApp } from '../src/app.js'
-import { events, ingestFailures, semesters, tasks } from '../src/db/schema.js'
+import { agentTasks, events, ingestFailures, jobRuns, semesters, tasks } from '../src/db/schema.js'
 import { CredentialsService } from '../src/services/credentials.js'
+import { FudanSyncService } from '../src/services/fudanSync.js'
 import {
   courseActivityExternalId,
   examExternalId,
@@ -124,6 +128,226 @@ const EXAM_ROWS = 3
 /** 测试凭据 —— 用例会断言它们**不出现在任何响应与失败条目里** */
 const TEST_USERNAME = '20302010001'
 const TEST_PASSWORD = 'fudan-p@ssw0rd-中文-🔐-XyZ'
+
+describe.skipIf(!hasDatabase)('网页助手的复旦同步', () => {
+  it.each([
+    ['success', false],
+    ['partial', false],
+    ['failed', false],
+    ['stopped', false],
+    ['success', true],
+    ['partial', true],
+  ] as const)(
+    '根据本次同步的实际结果处理后续对话（%s，查询前自动同步 %s）',
+    async (outcome, autoSync) => {
+      const account = await createTestActor()
+      const requestId = randomUUID()
+      let markStarted!: () => void
+      const started = new Promise<void>((resolve) => {
+        markStarted = resolve
+      })
+      let finishFetch!: () => void
+      const released = new Promise<void>((resolve) => {
+        finishFetch = resolve
+      })
+      const listAfterSync = outcome === 'success'
+      const retrySync = outcome === 'failed'
+      let fetchCount = 0
+      let step = 0
+      const model = new MockLanguageModelV4({
+        doStream: async () => {
+          step++
+          const toolName =
+            !autoSync && (step === 1 || (step === 2 && retrySync))
+              ? 'sync_fudan'
+              : step === (autoSync ? 1 : 2) && listAfterSync
+                ? 'list_tasks'
+                : null
+          return {
+            stream: simulateReadableStream({
+              chunks: [
+                { type: 'stream-start' as const, warnings: [] },
+                ...(toolName
+                  ? [
+                      {
+                        type: 'tool-call' as const,
+                        toolCallId: `step-${step}`,
+                        toolName,
+                        input:
+                          toolName === 'sync_fudan'
+                            ? '{}'
+                            : autoSync
+                              ? '{"status":"open","source":"elearning","excludeOverdue":true}'
+                              : '{"status":"all"}',
+                      },
+                    ]
+                  : [
+                      { type: 'text-start' as const, id: 'result' },
+                      { type: 'text-delta' as const, id: 'result', delta: '已读取本次同步结果。' },
+                      { type: 'text-end' as const, id: 'result' },
+                    ]),
+                {
+                  type: 'finish' as const,
+                  finishReason: { unified: toolName ? 'tool-calls' : 'stop', raw: undefined },
+                  usage: {
+                    inputTokens: { total: 5, noCache: 5, cacheRead: 0, cacheWrite: 0 },
+                    outputTokens: { total: 7, text: 7, reasoning: 0 },
+                  },
+                },
+              ],
+            }),
+          }
+        },
+      })
+      const deps = makeTestDeps(testDb, {
+        agentModel: model,
+        fudanFetch: async (options) => {
+          fetchCount++
+          markStarted()
+          await released
+          if (outcome === 'failed') throw new Error('测试教务响应异常')
+          return fixtureHandlerWithoutUnscheduled()(options)
+        },
+        elearningFetch: async () => {
+          if (outcome === 'partial') throw new Error('测试作业课表读取异常')
+          const result = elearningResult()
+          if (!autoSync) return result
+          return {
+            ...result,
+            assignments: result.assignments.map((item) => ({
+              ...item,
+              completed: false,
+              deadline: new Date(Date.now() + (item.id === '900011' ? 1 : -1) * 86_400_000),
+            })),
+          }
+        },
+      })
+      const app = createApp(deps)
+      const path = `/api/v1/agent/tasks/${requestId}`
+      const get = async () => {
+        const result = await app.request(path, { headers: account.headers })
+        expect(result.status).toBe(200)
+        return agentTaskResponseSchema.parse(await result.json()).task
+      }
+      try {
+        const credentials = new CredentialsService(deps)
+        await credentials.putAi(account.userId, { apiKey: 'fixture-sync-key' })
+        await credentials.putFudan(account.userId, {
+          username: TEST_USERNAME,
+          password: TEST_PASSWORD,
+        })
+        if (autoSync) {
+          await testDb.insert(tasks).values({
+            userId: account.userId,
+            title: '同步前已存在的作业',
+            source: 'elearning',
+            externalId: 'elearning|30|900004|9999999',
+            deadline: new Date(Date.now() + 86_400_000),
+          })
+        }
+        // 部分失败用例加入已开始的同步，检验关联真实运行，而非创建第二条记录。
+        const existing =
+          outcome === 'partial'
+            ? await new FudanSyncService(deps).start(account.userId, 'manual')
+            : null
+        const sent = await app.request('/api/v1/agent/conversation/messages', {
+          method: 'POST',
+          headers: account.headers,
+          body: JSON.stringify({
+            requestId,
+            mode: 'execute',
+            message: autoSync ? '现在还有哪些作业没写？过期的不算' : '同步一下复旦',
+          }),
+        })
+        expect(sent.status).toBe(200)
+        await vi.waitFor(
+          async () => {
+            const [stored] = await testDb
+              .select()
+              .from(agentTasks)
+              .where(eq(agentTasks.id, requestId))
+            expect(stored?.modelState?.pending[0]?.syncRunId).toBeTypeOf('string')
+          },
+          { timeout: 12_000, interval: 200 },
+        )
+        await started
+        const pending = await Promise.all([get(), get()])
+        expect(pending.every((task) => task.status === 'running')).toBe(true)
+        expect(model.doStreamCalls).toHaveLength(autoSync ? 0 : 1)
+        expect(
+          await testDb.select().from(tasks).where(eq(tasks.userId, account.userId)),
+        ).toHaveLength(autoSync ? 1 : 0)
+        const [run] = await testDb.select().from(jobRuns).where(eq(jobRuns.userId, account.userId))
+        expect(run?.status).toBe('running')
+        if (existing) expect(run?.id).toBe(existing.run.id)
+        if (outcome === 'stopped') {
+          const stopped = await app.request(`${path}/stop`, {
+            method: 'POST',
+            headers: account.headers,
+          })
+          expect(agentTaskResponseSchema.parse(await stopped.json()).task.status).toBe('stopped')
+        }
+        finishFetch()
+        await flushBackground()
+        // 客户端重新读取本账号任务时，服务端从持久结果续接。
+        await get()
+        await flushBackground()
+        const task = await get()
+        expect(task.status).toBe(
+          outcome === 'stopped' ? 'stopped' : autoSync && !listAfterSync ? 'failed' : 'needs_input',
+        )
+        if (outcome === 'success') {
+          const assignment = expect.objectContaining({
+            source: 'elearning',
+            externalId: 'elearning|30|900004|900011',
+          })
+          expect(
+            task.result?.tools.find(({ name }) => name === 'list_tasks')?.output,
+          ).toMatchObject({
+            tasks: autoSync ? [assignment] : expect.arrayContaining([assignment]),
+          })
+          expect(task.result?.tools[0]).toMatchObject({
+            name: 'sync_fudan',
+            output: { status: 'success' },
+          })
+        } else if (outcome === 'stopped') {
+          expect(model.doStreamCalls).toHaveLength(1)
+        } else if (autoSync) {
+          expect(model.doStreamCalls).toHaveLength(0)
+          expect(task.error).toContain('测试作业课表读取异常')
+          expect(task.result).toBeNull()
+        } else {
+          const actual = outcome === 'partial' ? '测试作业课表读取异常' : '测试教务响应异常'
+          expect(task.result?.tools[0]).toMatchObject({
+            name: 'sync_fudan',
+            output: {
+              status: outcome,
+              reasons: [expect.objectContaining({ message: expect.stringContaining(actual) })],
+            },
+          })
+          if (retrySync)
+            expect(task.result?.tools[1]?.output).toMatchObject({
+              error: expect.stringContaining('不能重复'),
+            })
+        }
+        const results = await testDb
+          .select()
+          .from(jobRuns)
+          .where(eq(jobRuns.userId, account.userId))
+        expect(results.map(({ status }) => status)).toEqual([
+          outcome === 'stopped' ? 'success' : outcome,
+        ])
+        expect(fetchCount).toBe(1)
+        expect(JSON.stringify(task)).not.toContain(TEST_PASSWORD)
+      } finally {
+        finishFetch()
+        await flushBackground()
+        await deleteTestActor(account)
+      }
+    },
+    35_000,
+  )
+})
 
 /** 每个用例自己设的抓取行为；默认是「拿到 fixture 那一份数据」 */
 let handler: FudanFetchFn = async () => fixtureResult()

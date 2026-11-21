@@ -12,9 +12,7 @@ import styles from './FudanCredentialForm.module.css'
 /**
  * 设置页「复旦同步」组里那一行 —— 凭据的状态显示与**就地展开**的录入表单。
  *
- * 形态取自 `time-manager-prototypes/settings-fudan.html` 的**方案甲**（用户已批准）：
- * 展开区缩进对齐值列，与编辑日程弹窗里那个展开面板**同一种做法**（都是「在那一行
- * 下面多出一个兄弟块」，不是弹窗、不是新页面）。
+ * 形态取自用户批准的设置综合 RC：表单在值列内原位展开，不跳页面。
  *
  * ## ⚠️ 凭据区里**没有**同步按钮（用户明确决定）
  *
@@ -33,7 +31,7 @@ import styles from './FudanCredentialForm.module.css'
  *   - 也所以**不许**去猜、去填、去拿本地缓存顶上 —— 本地根本没有那份数据
  *     （`queryClient` 刻意不缓存凭据状态）。
  *
- * 界面上要用一句小字把这件事说清楚（原型里写了，就是下面那句 `只进不出`）。
+ * 状态下方说明不回显学号与密码，表单只接收本次输入。
  *
  * ## 三种状态分开显示，**绝不把出错显示成「未录入」**
  *
@@ -45,7 +43,7 @@ import styles from './FudanCredentialForm.module.css'
  * | `failed` | 明确说「没能取到 + 原始原因」+ 重试。**这不是「没配过」** |
  * | `contract-violation` | 明说客户端可能版本过旧 |
  * | `ready` + `configured: false` | **只有这一种**才是真的「未录入」 |
- * | `ready` + `configured: true` | 绿点 +「已录入」+「· 更新于 …」 |
+ * | `ready` + `configured: true` | 绿点 +「已保存」+「· 更新于 …」 |
  *
  * 为什么**没有**直接把 `DataState` 组件挂进来：它那三块（`failed` 的整片红框卡、
  * 逐条 issue 的展开区、16px 内边距的按钮区）是**页面级**的排版，塞进设置页一行的
@@ -56,14 +54,13 @@ import styles from './FudanCredentialForm.module.css'
 /**
  * 凭据这一块的控制器 —— `SettingsPage` 调一次，然后把同一个对象交给
  * 值列（`FudanCredentialStatus`）和展开区（`FudanCredentialForm`）。
- *
- * 之所以要提到这一层：展开区是**那一行的兄弟块**（方案甲的做法），
- * 两个组件必须共享「展开了没有」这一个状态，而它们不是父子关系。
+ * 两个组件共享展开与错误状态。
  */
 export interface FudanCredentialController {
   state: LoadState<CredentialStatus>
   /** 表单展开了没有 */
   open: boolean
+  submit: ReturnType<typeof useSubmitState>
   /** 数据层记下的失败原因（`writeErrors` 里 id 为 `CREDENTIAL_ERROR_ID` 的那条） */
   errorMessage: string | null
   openForm: () => void
@@ -80,6 +77,7 @@ export function useFudanCredential(): FudanCredentialController {
   const { client } = useRuntime()
   const snapshot = useAppSnapshot()
   const [open, setOpen] = useState(false)
+  const submit = useSubmitState()
 
   const errorMessage =
     snapshot.writeErrors.find((error) => error.id === CREDENTIAL_ERROR_ID)?.message ?? null
@@ -89,6 +87,7 @@ export function useFudanCredential(): FudanCredentialController {
    * `emit()`，若无条件调用，用户在输入框里每敲一个字都会推一次快照。
    */
   function dismissError(): void {
+    submit.reset()
     if (errorMessage === null) return
     client.dismissWriteError(CREDENTIAL_ERROR_ID)
   }
@@ -96,6 +95,7 @@ export function useFudanCredential(): FudanCredentialController {
   return {
     state: snapshot.credential,
     open,
+    submit,
     errorMessage,
     // 重开表单 = 上一次那件事已经翻篇了，把它留下的原因抹掉（不是提交前抹，
     // 见 `FudanCredentialForm` 里那段「错误挂多久」的说明）
@@ -114,7 +114,7 @@ export function useFudanCredential(): FudanCredentialController {
   }
 }
 
-/** 那一行的**值列**：状态 + 一个按钮（展开时按钮收起来，交给下面的「取消」） */
+/** 值列里的状态与展开／收起入口。 */
 export function FudanCredentialStatus({ credential }: { credential: FudanCredentialController }) {
   const { clock } = useRuntime()
   const { state } = credential
@@ -145,8 +145,7 @@ export function FudanCredentialStatus({ credential }: { credential: FudanCredent
           而问题根本不在他那边 —— 与设置页「当前账号」那一行的写法同一条规则。
         */}
         <span className="danger-text">
-          没能取到凭据状态（{state.error.message}）。这不等于没录入 ——
-          是取凭据状态这个请求本身失败了。
+          没能取到凭据状态（{state.error.raw}）。这不等于没录入 —— 是取凭据状态这个请求本身失败了。
         </span>
         <button type="button" className="btn-plain" onClick={credential.retry}>
           重试
@@ -163,7 +162,7 @@ export function FudanCredentialStatus({ credential }: { credential: FudanCredent
         <>
           <span className={styles.badge}>
             <span className={styles.dot} aria-hidden="true" />
-            <span className={styles.ok}>已录入</span>
+            <span className={styles.ok}>已保存</span>
           </span>
           {updatedAt !== null && (
             <span className="muted">
@@ -178,14 +177,18 @@ export function FudanCredentialStatus({ credential }: { credential: FudanCredent
 
       {state.error !== null && (
         // 有上一次的结果但这次刷新失败了 —— 不许悄悄显示成刚取到的
-        <span className="muted">（刷新失败，显示的是上一次的结果）</span>
+        <span className="muted">（刷新失败，显示上一次的结果：{state.error.raw}）</span>
       )}
 
-      {!credential.open && (
-        <button type="button" className="btn-quiet" onClick={credential.openForm}>
-          {configured ? '更换' : '录入凭据'}
-        </button>
-      )}
+      <button
+        type="button"
+        className="btn-plain"
+        aria-expanded={credential.open}
+        disabled={credential.submit.busy}
+        onClick={credential.open ? credential.closeForm : credential.openForm}
+      >
+        {credential.open ? '收起' : configured ? '更换凭据' : '录入凭据'}
+      </button>
     </div>
   )
 }
@@ -211,7 +214,8 @@ export function FudanCredentialForm({ credential }: { credential: FudanCredentia
   const [validationError, setValidationError] = useState<string | null>(null)
   /** 删除是不可逆的，所以要点两下（第二下才是真的删） */
   const [confirmingDelete, setConfirmingDelete] = useState(false)
-  const submit = useSubmitState()
+  const [deleting, setDeleting] = useState(false)
+  const submit = credential.submit
 
   /** 只有**已录入**时才拿得到「删除凭据」这个动作 */
   const configured = credential.state.kind === 'ready' && credential.state.data.configured
@@ -242,11 +246,16 @@ export function FudanCredentialForm({ credential }: { credential: FudanCredentia
   }
 
   async function handleDelete(): Promise<void> {
-    await submit.run(async () => {
-      const ok = await credential.remove()
-      if (ok) credential.closeForm()
-      return ok
-    })
+    setDeleting(true)
+    try {
+      await submit.run(async () => {
+        const ok = await credential.remove()
+        if (ok) credential.closeForm()
+        return ok
+      })
+    } finally {
+      setDeleting(false)
+    }
   }
 
   return (
@@ -295,53 +304,49 @@ export function FudanCredentialForm({ credential }: { credential: FudanCredentia
           />
         </Field>
 
-        <p className={styles.hint}>
-          密码加密存库，<strong>只进不出</strong>。要换密码就在上面重填一次 ——
-          我们不回显已存的密码，也不回显学号。
-        </p>
+        <div className={styles.footer}>
+          <p className={styles.hint}>保存后用于同步课表、考试和作业。</p>
 
-        {/* 失败原因：`--c-danger`，不是黄底（黄底留给真正的异常之外的降级提示） */}
-        <FormError message={validationError ?? credential.errorMessage ?? submit.error} />
+          <FormError message={validationError ?? credential.errorMessage ?? submit.error} />
 
-        <div className={styles.actions}>
-          <button type="submit" className="btn-primary" disabled={submit.busy}>
-            {submit.busy ? '保存中…' : '保存'}
-          </button>
-          <button
-            type="button"
-            className="btn-quiet"
-            onClick={credential.closeForm}
-            disabled={submit.busy}
-          >
-            取消
-          </button>
+          <div className={styles.actions}>
+            <button type="submit" className="btn-primary" disabled={submit.busy}>
+              {submit.busy && !deleting ? '保存中…' : '保存凭据'}
+            </button>
+            <button
+              type="button"
+              className="btn-quiet"
+              onClick={credential.closeForm}
+              disabled={submit.busy}
+            >
+              取消
+            </button>
 
-          <span className={styles.sp} />
-
-          {/* 删除只在**已录入**时出现 —— 没录入的时候没有东西可删 */}
-          {configured &&
-            (confirmingDelete ? (
-              <>
-                <span className={styles.confirmHint}>删掉后要重新录入才能同步。</span>
+            {/* 删除只在**已录入**时出现 —— 没录入的时候没有东西可删 */}
+            {configured &&
+              (confirmingDelete ? (
+                <>
+                  <span className={styles.confirmHint}>删掉后要重新录入才能同步。</span>
+                  <button
+                    type="button"
+                    className={styles.danger}
+                    onClick={() => void handleDelete()}
+                    disabled={submit.busy}
+                  >
+                    {deleting ? '删除中…' : '确认删除'}
+                  </button>
+                </>
+              ) : (
                 <button
                   type="button"
                   className={styles.danger}
-                  onClick={() => void handleDelete()}
+                  onClick={() => setConfirmingDelete(true)}
                   disabled={submit.busy}
                 >
-                  {submit.busy ? '删除中…' : '确认删除'}
+                  删除凭据…
                 </button>
-              </>
-            ) : (
-              <button
-                type="button"
-                className={styles.danger}
-                onClick={() => setConfirmingDelete(true)}
-                disabled={submit.busy}
-              >
-                删除凭据
-              </button>
-            ))}
+              ))}
+          </div>
         </div>
       </form>
     </div>

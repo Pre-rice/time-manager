@@ -9,11 +9,16 @@
   },
   "scripts": {
     "dev": "tsx watch --env-file=../../.env src/serve.ts",
-    "build": "tsc --noEmit",
-    "start": "node --env-file=../../.env dist/index.js",
+    "build": "tsc --noEmit && node scripts/build.mjs",
+    "build:vercel": "tsc --noEmit && node scripts/build.mjs --vercel",
+    "start": "node --env-file-if-exists=../../.env dist/index.js",
+    "user:create": "tsx scripts/create-user.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
+    "agent:runner": "tsx scripts/agent-runner.ts",
+    "agent:runner:start": "node dist/runner.js",
+    "agent:runner:smoke": "tsx scripts/agent-runner-smoke.ts",
     "lint": "echo \"暂无 lint：仓库没装 eslint、也没有配置（见 docs/PROGRESS.md 的已知缺口）\"",
     "db:generate": "node --env-file=../../.env scripts/db-cli.mjs generate",
     "db:migrate": "node --env-file=../../.env scripts/migrate.mjs",
@@ -22,18 +27,31 @@
     "db:studio": "node --env-file=../../.env scripts/db-cli.mjs studio"
   },
   "dependencies": {
+    "@ai-sdk/deepseek": "3.0.77",
     "@hono/node-server": "^2.1.1",
     "@hono/zod-validator": "^0.9.1",
     "@neondatabase/serverless": "^1.1.0",
     "@tm/shared": "workspace:*",
+    "@vercel/functions": "^3.10.4",
+    "ai": "7.0.159",
     "drizzle-orm": "^0.45.2",
     "hono": "^4.13.7",
+    "ipaddr.js": "2.2.0",
+    "sharp": "0.34.5",
+    "undici": "7.18.2",
     "zod": "^4.6.2"
   },
   "devDependencies": {
     "drizzle-kit": "^0.31.10",
     "drizzle-zod": "0.8.3",
+    "esbuild": "^0.28.2",
     "pg": "^8.13.1",
     "tsx": "^4.23.13"
+  },
+  "optionalDependencies": {
+    "@deepseek-ai/cordis": "4.0.2",
+    "@deepseek-ai/dsh-host-directory-picker-native": "0.1.5-rc.2",
+    "@deepseek-ai/dsh-sandbox-local": "0.1.5-rc.2",
+    "@deepseek-ai/dsh-win32-process": "0.1.5-rc.2"
   }
 }

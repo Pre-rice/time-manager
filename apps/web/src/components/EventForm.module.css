@@ -16,37 +16,19 @@
   --row-h: 34px;
   display: flex;
   flex-direction: column;
-  gap: 0;
+  gap: 12px;
 }
 
 /* ── 标题：17px / 600 / 无边框，只有一条不占布局的底边线 ────────────────── */
 
 .fTitle {
-  width: 100%;
-  border: 0;
-  padding: 0;
-  background: transparent;
-  color: var(--c-text);
   font-size: var(--font-size-title);
   font-weight: 600;
-  /* `inset` 的 inset 阴影**不占布局**：换成 border 会把这一行挤高 1px，
-     于是标题与其它行不再垂直居中（用户抓出来的 bug，别改回 border） */
-  box-shadow: inset 0 -1px 0 0 transparent;
-  transition: box-shadow var(--dur-detail) var(--ease);
 }
 
 .fTitle::placeholder {
   color: var(--c-text-tertiary);
   font-weight: 400;
-}
-
-.fTitle:hover {
-  box-shadow: inset 0 -1px 0 0 var(--c-hairline-strong);
-}
-
-.fTitle:focus {
-  outline: none;
-  box-shadow: inset 0 -1px 0 0 var(--c-accent);
 }
 
 /* ── 类型行：四个 chip，默认没有边框；选中 / 悬停加该类型的浅色底 ───────── */
@@ -55,10 +37,8 @@
   display: flex;
   align-items: center;
   gap: 4px;
-  height: var(--row-h);
-  margin-top: 8px;
-  /* 让 chip 的背景能比文字左缘多探出一点，与标题左对齐的仍是文字 */
-  margin-left: -4px;
+  min-height: var(--row-h);
+  flex-wrap: wrap;
 }
 
 .tp {
@@ -128,62 +108,41 @@
   color: var(--c-type-exam);
 }
 
-/* ── 事实表：标签列 auto 且居左，行高 34px，行间一条发丝线 ──────────────── */
+/* ── 表单：固定标签列并靠左，输入控件沿同一条竖线排列 ───────────────── */
 
 .tbl {
   display: grid;
-  /* 标签列 auto = 表内最宽的那个标签（常规两字，出现「为谁准备」时四字）；
-     整张表共用同一组列，所以每一行的值都从同一条竖线开始 */
-  grid-template-columns: auto minmax(0, 1fr);
-  border-top: 1px solid var(--c-hairline);
-  margin-top: 4px;
+  /* 整张表共用列，出现「为谁准备」时也不会改变其他字段的起点。 */
+  grid-template-columns: 64px minmax(0, 1fr);
+  align-items: start;
+  gap: 16px 12px;
 }
 
 .th {
   display: flex;
-  align-items: center;
-  height: var(--row-h);
+  align-items: flex-start;
+  min-height: 40px;
   font-size: var(--font-size-label);
   color: var(--c-text-tertiary);
   text-align: left;
   white-space: nowrap;
-  border-bottom: 1px solid var(--c-hairline);
-  padding-right: 12px;
+  padding-top: 8px;
 }
 
 .td {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   min-width: 0;
-  height: var(--row-h);
+  min-height: 40px;
   font-size: var(--font-size-body);
-  border-bottom: 1px solid var(--c-hairline);
 }
 
-/* 行内的输入：无边框，只有一条悬停/聚焦时才出现的底边线（同 `.fTitle` 的做法） */
+/* 输入框只定义布局，控件外观统一引用全局 .field。 */
 .v {
   flex: 1 1 auto;
   min-width: 0;
-  border: 0;
-  padding: 0;
-  background: transparent;
-  color: var(--c-text);
-  box-shadow: inset 0 -1px 0 0 transparent;
-  transition: box-shadow var(--dur-detail) var(--ease);
-}
-
-.v::placeholder {
-  color: var(--c-text-tertiary);
-}
-
-.td:hover .v {
-  box-shadow: inset 0 -1px 0 0 var(--c-hairline-strong);
-}
-
-.v:focus {
-  outline: none;
-  box-shadow: inset 0 -1px 0 0 var(--c-accent);
 }
 
 /*
@@ -191,14 +150,14 @@
  *
  * ⚠️ 原型是纯文本框（84 / 42px）。这里用原生 `<input type="date|time">`：
  * 它保证输入格式，也就保证了「解析时刻」那一步不会拿到乱七八糟的串。
- * 代价是控件自带图标、占位更宽 —— 所以 84→92、42→62，并把图标藏掉。
+ * 原生控件需要容纳格式与分隔符，日期用 132px，时间用 88px。
  */
 .v.d {
-  flex: 0 0 92px;
+  flex: 0 0 132px;
 }
 
 .v.t {
-  flex: 0 0 62px;
+  flex: 0 1 88px;
 }
 
 .v.d::-webkit-calendar-picker-indicator,
@@ -290,12 +249,11 @@
   transform: rotate(-45deg) translate(0.5px, -1px);
 }
 
-/* ── 「重复」行：三个框并排，永远在一行里 ─────────────────────────────── */
+/* ── 「重复」行：控件按容器宽度自然换行 ─────────────────────────────── */
 
 .repTd {
-  gap: 12px;
-  /* 框的底色能向左探出 4px，而框里的**文字**仍与别的行的值对齐 */
-  margin-left: -4px;
+  gap: 8px;
+  flex-wrap: wrap;
 }
 
 /* 单次模式下「重复」整行只读（灰掉） */
@@ -308,8 +266,9 @@
   align-items: center;
   gap: 4px;
   flex: none;
-  height: 24px;
-  padding: 0 4px;
+  min-height: 32px;
+  max-width: 100%;
+  flex-wrap: wrap;
   border-radius: var(--radius-control);
   font-size: var(--font-size-label);
   color: var(--c-text-secondary);
@@ -408,29 +367,19 @@
 
 /* 行内的日期 / 数字（比 `.v` 小一号，且默认就带底边线） */
 .ini {
-  border: 0;
-  padding: 0;
-  background: transparent;
-  color: var(--c-text);
-  box-shadow: inset 0 -1px 0 0 var(--c-hairline-strong);
   font-size: var(--font-size-label);
 }
 
 .ini.date {
   /* 84px = 原型里的宽度。原生 date 控件在藏着图标之后，`2026/09/14`
      在 12px 等宽数字下约 62px，够用 */
-  width: 84px;
+  width: 128px;
   text-align: left;
 }
 
 .ini.n {
-  width: 30px;
-  text-align: center;
-}
-
-.ini:focus {
-  outline: none;
-  box-shadow: inset 0 -1px 0 0 var(--c-accent);
+  width: 60px;
+  text-align: left;
 }
 
 .ini:disabled {
@@ -592,7 +541,7 @@
 .modeText {
   font-size: var(--font-size-label);
   color: var(--c-text-tertiary);
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 .mode {
@@ -647,4 +596,51 @@
 
 .del:disabled {
   opacity: 0.45;
+}
+
+.menuWrap[data-menu-root='end'] .menu {
+  left: auto;
+  right: 0;
+}
+.footerWide {
+  column-gap: 8px;
+  row-gap: 4px;
+}
+
+@media (max-width: 760px) {
+  .tbl {
+    grid-template-columns: 48px minmax(0, 1fr);
+    gap: 16px 8px;
+  }
+  .v.t {
+    flex: 0 1 76px;
+    padding-left: 8px;
+    padding-right: 8px;
+  }
+  .types {
+    gap: 0;
+  }
+  .tp,
+  .star {
+    padding: 4px;
+  }
+}
+
+@container detail (width < 420px) {
+  .tbl {
+    grid-template-columns: 48px minmax(0, 1fr);
+    column-gap: 8px;
+  }
+  .v.t {
+    flex: 0 1 76px;
+    padding-left: 8px;
+    padding-right: 8px;
+  }
+  .types {
+    gap: 0;
+  }
+  .tp,
+  .star {
+    padding: 4px;
+  }
 }

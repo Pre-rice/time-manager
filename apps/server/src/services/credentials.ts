@@ -1,12 +1,18 @@
 import { and, eq } from 'drizzle-orm'
 import { credentials } from '../db/schema.js'
-import type { CredentialStatus, PutFudanCredentialRequest } from '@tm/shared/contracts'
+import {
+  putAiCredentialRequestSchema,
+  type AiCredentialStatus,
+  type CredentialStatus,
+  type PutAiCredentialRequest,
+  type PutFudanCredentialRequest,
+} from '@tm/shared/contracts'
 import { decryptJson, encryptJson } from '../lib/credentialCrypto.js'
 import type { AppDeps } from '../types.js'
 import type { Database } from '../db/client.js'
 
 /**
- * 凭据服务 —— 目前只有复旦教务（`kind = 'fudan'`）。
+ * 凭据服务 —— 复旦教务与 AI，明文仅供服务端内部调用。
  *
  * ## 只进不出
  *
@@ -47,6 +53,58 @@ export class CredentialsService {
 
   private get db(): Database {
     return this.deps.db
+  }
+
+  async putAi(userId: string, input: PutAiCredentialRequest): Promise<AiCredentialStatus> {
+    const encryptedPayload = encryptJson<'ai'>(this.deps.env.CREDENTIAL_MASTER_KEY, input)
+    const rows = await this.db
+      .insert(credentials)
+      .values({ userId, kind: 'ai', encryptedPayload })
+      .onConflictDoUpdate({
+        target: [credentials.userId, credentials.kind],
+        set: { encryptedPayload },
+      })
+      .returning({ updatedAt: credentials.updatedAt })
+    if (rows[0] === undefined) throw new Error('写入 AI 凭据后没有返回行')
+    return { ...toStatus(rows[0]), kind: 'ai' }
+  }
+
+  async statusAi(userId: string): Promise<AiCredentialStatus> {
+    const rows = await this.db
+      .select({ updatedAt: credentials.updatedAt })
+      .from(credentials)
+      .where(and(eq(credentials.userId, userId), eq(credentials.kind, 'ai')))
+      .limit(1)
+    return { ...toStatus(rows[0]), kind: 'ai' }
+  }
+
+  async deleteAi(userId: string): Promise<void> {
+    await this.db
+      .delete(credentials)
+      .where(and(eq(credentials.userId, userId), eq(credentials.kind, 'ai')))
+  }
+
+  /** 仅供模型接入解密，禁止向 HTTP 或日志返回。损坏的凭据不当作未配置。 */
+  async getAiPayload(userId: string): Promise<PutAiCredentialRequest | null> {
+    const rows = await this.db
+      .select({ encryptedPayload: credentials.encryptedPayload })
+      .from(credentials)
+      .where(and(eq(credentials.userId, userId), eq(credentials.kind, 'ai')))
+      .limit(1)
+    if (rows[0] === undefined) return null
+    return putAiCredentialRequestSchema.parse(
+      decryptJson<'ai'>(this.deps.env.CREDENTIAL_MASTER_KEY, rows[0].encryptedPayload),
+    )
+  }
+
+  /** 每日调度只枚举用户 ID，不读取、解密或向接口返回凭据。 */
+  async listFudanUserIds(): Promise<string[]> {
+    const rows = await this.db
+      .select({ userId: credentials.userId })
+      .from(credentials)
+      .where(eq(credentials.kind, 'fudan'))
+      .orderBy(credentials.userId)
+    return rows.map((row) => row.userId)
   }
 
   /**

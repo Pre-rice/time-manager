@@ -7,6 +7,7 @@ import {
 } from '../fudan/auth.js'
 import { coursesOfTerm, matchCurrentTerm, parseAssignments, parseCourses } from './parse.js'
 import type { ElearningAssignment, ElearningCourse, ElearningTerm } from './types.js'
+export { authenticate, ELEARNING_TARGET, type FudanSession } from '../fudan/auth.js'
 
 /**
  * eLearning（Canvas）的 HTTP 抓取层。

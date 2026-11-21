@@ -66,5 +66,6 @@ export const requireAuth = createMiddleware<{ Variables: AppVariables }>(async (
     .where(eq(sessions.id, session.id))
 
   c.set('userId', session.userId)
+  c.set('sessionId', session.id)
   return next()
 })

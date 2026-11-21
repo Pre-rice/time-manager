@@ -11,6 +11,11 @@ import { markersRoutes } from './markers.js'
 import { semesterRoutes } from './semester.js'
 import { syncRoutes } from './sync.js'
 import { p3StubRoutes } from './p3-stubs.js'
+import { cronRoutes } from './cron.js'
+import { agentRoutes } from './agent.js'
+import { agentExecutionRoutes } from './agentExecution.js'
+import { agentAutomationRoutes } from './agentAutomation.js'
+import { agentSchoolRoutes } from './agentSchool.js'
 import type { AppVariables } from '../types.js'
 
 /**
@@ -67,6 +72,11 @@ export const routes = new Hono<{ Variables: AppVariables }>()
   .route('/api/v1', semesterRoutes)
   .route('/api/v1', syncRoutes)
   .route('/api/v1', p3StubRoutes)
+  .route('/api/v1', agentRoutes)
+  .route('/api/v1', agentExecutionRoutes)
+  .route('/api/v1', agentAutomationRoutes)
+  .route('/api/v1', agentSchoolRoutes)
+  .route('/api/cron', cronRoutes)
 
 /**
  * 鉴权中间件在本文件里被 import 但只由子路由使用 —— 这里显式保留一次引用，

@@ -1,0 +1,24 @@
+.handle {
+  position: relative;
+  width: 1px;
+  height: 100%;
+  min-height: 0;
+  background: var(--c-hairline);
+  cursor: col-resize;
+  touch-action: none;
+  z-index: 5;
+  outline: none;
+}
+
+.handle::after {
+  content: '';
+  position: absolute;
+  inset: 0 -5px;
+}
+
+.handle:hover,
+.handle:focus-visible,
+.handle[data-dragging='true'] {
+  background: var(--c-accent);
+  box-shadow: 0 0 0 1px var(--c-accent);
+}

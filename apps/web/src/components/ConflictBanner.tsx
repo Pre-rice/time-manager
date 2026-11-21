@@ -1,5 +1,6 @@
 import type { PendingConflict } from '../data/query/types.js'
-import { eventRowSchema } from '@tm/shared/contracts'
+import { eventRowSchema, taskRowSchema, goalRowSchema } from '@tm/shared/contracts'
+import { z } from 'zod'
 import styles from './Banners.module.css'
 
 /**
@@ -16,11 +17,13 @@ import styles from './Banners.module.css'
 
 export interface ConflictBannerProps {
   conflicts: readonly PendingConflict[]
-  /** 用户做完选择后把该条从队列里去掉（具体的重试由调用方执行） */
+  /** 保留服务端版本并刷新。 */
   onResolve: (index: number) => void
+  /** 用客户端的改动重试，并移除原冲突提示。 */
+  onRetry: (index: number) => void
 }
 
-export function ConflictBanner({ conflicts, onResolve }: ConflictBannerProps) {
+export function ConflictBanner({ conflicts, onResolve, onRetry }: ConflictBannerProps) {
   if (conflicts.length === 0) return null
 
   return (
@@ -42,7 +45,7 @@ export function ConflictBanner({ conflicts, onResolve }: ConflictBannerProps) {
             <button type="button" className="btn-quiet" onClick={() => onResolve(index)}>
               保留服务端版本
             </button>
-            <button type="button" className="btn-primary" onClick={() => onResolve(index)}>
+            <button type="button" className="btn-primary" onClick={() => onRetry(index)}>
               用我的覆盖
             </button>
           </div>
@@ -62,7 +65,7 @@ function ConflictDiff({ detail }: { detail: PendingConflict['detail'] }) {
     )
   }
 
-  const parsed = eventRowSchema.safeParse(detail.server)
+  const parsed = z.union([eventRowSchema, taskRowSchema, goalRowSchema]).safeParse(detail.server)
   if (!parsed.success) {
     // 不硬读、不猜测形状 —— 如实说这一版无法逐字段对比
     return (

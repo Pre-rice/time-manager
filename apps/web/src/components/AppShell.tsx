@@ -1,8 +1,9 @@
-import type { ReactNode } from 'react'
+import { useId, useState, type CSSProperties, type ReactNode } from 'react'
 import type { PendingConflict } from '../data/query/types.js'
 import type { ViewKey } from '../App.js'
 import { ConflictBanner } from './ConflictBanner.js'
 import { WriteErrorBanner } from './WriteErrorBanner.js'
+import { ResizeHandle } from './ResizeHandle.js'
 import styles from './AppShell.module.css'
 
 /**
@@ -11,9 +12,8 @@ import styles from './AppShell.module.css'
  * ## 为什么是「左侧边栏」而不是底部标签
  *
  * `docs/视图与交互设计.md` §1.1 给手机定了底部 4 标签、给桌面定了左侧边栏。
- * P1-C 只有 Web 与桌面（同一个构建产物），所以先做侧边栏；
- * **手机端是 P1-D 的另一份 UI**（已定案「移动端 UI 单独实现一份」），
- * 到时候在那边做底部标签，不必让这一份去适配窄屏。
+ * Web 与桌面共用构建产物，窄屏 Web 把导航移到顶部横排。
+ * Android 另有原生界面，不与这里共用组件。
  *
  * ## 三条必须可见的提示（都不是锦上添花）
  *
@@ -34,6 +34,7 @@ export interface AppShellProps {
   conflicts: readonly PendingConflict[]
   onDismissWriteError: (id: string) => void
   onDismissConflict: (index: number) => void
+  onRetryConflict: (index: number) => void
   ready: boolean
   children: ReactNode
 }
@@ -50,14 +51,21 @@ const NAV: { key: ViewKey; label: string }[] = [
   { key: 'calendar', label: '日历' },
   { key: 'tasks', label: '待办' },
   { key: 'goals', label: '目标' },
+  { key: 'assistant', label: '助手' },
 ]
 
 export function AppShell(props: AppShellProps) {
   const { view, onNavigate, sourceKind, children } = props
+  const [sidebarWidth, setSidebarWidth] = useState(200)
+  const sidebarId = useId()
 
   return (
-    <div className={styles.shell}>
-      <aside className={styles.sidebar}>
+    <div
+      className={styles.shell}
+      data-view={view}
+      style={{ '--sidebar-width': `${String(sidebarWidth)}px` } as CSSProperties}
+    >
+      <aside id={sidebarId} className={styles.sidebar}>
         <div className={styles.brand}>Time Manager</div>
 
         <nav className={styles.nav} aria-label="主导航">
@@ -86,6 +94,19 @@ export function AppShell(props: AppShellProps) {
         </div>
       </aside>
 
+      <div className={styles.sidebarDivider}>
+        <ResizeHandle
+          label="调整导航宽度"
+          controls={sidebarId}
+          value={sidebarWidth}
+          min={144}
+          max={280}
+          initial={200}
+          side="left"
+          onChange={setSidebarWidth}
+        />
+      </div>
+
       <div className={styles.main}>
         {sourceKind === 'mock' && (
           <div className={styles.demoBanner} role="status">
@@ -106,7 +127,11 @@ export function AppShell(props: AppShellProps) {
 
         <WriteErrorBanner errors={props.writeErrors} onDismiss={props.onDismissWriteError} />
 
-        <ConflictBanner conflicts={props.conflicts} onResolve={props.onDismissConflict} />
+        <ConflictBanner
+          conflicts={props.conflicts}
+          onResolve={props.onDismissConflict}
+          onRetry={props.onRetryConflict}
+        />
 
         <main className={styles.content} data-ready={props.ready ? 'true' : 'false'}>
           {children}

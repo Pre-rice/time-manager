@@ -1,162 +1,123 @@
-/*
- * 页面**不滚动** —— 用户明确要求「日历页面要尽量把页面压缩起来，
- * 不要有右边的一个大滑条……页面足够把信息放下了，可以有内嵌的」。
- *
- * 做法：整页高度**钉死在视口内**（减去外壳顶部的横幅与内边距）。
- * 装不下的部分交给右侧详情那个**内嵌**滚动区（`.dayScroll`），
- * 于是页面本身永不出现滚动条。
- *
- * ⚠️ 为什么不写成 `height: 100%`：那依赖父级链（`.content`）有确定高度，
- * 而 `.content` 是 `flex: 1` 且父级用 `min-height: 100vh` —— 内容一高就把
- * 外壳撑开、页面照样滚。用视口单位是**直接可验证**的写法：
- * `document.documentElement.scrollHeight <= window.innerHeight` 能实测。
- */
 .page {
   display: flex;
   flex-direction: column;
+  flex: 1;
+  /* 极低窗口允许左栏滚动，不能把日期行压到文字高度以下。 */
+  min-height: min-content;
+  min-width: 0;
   gap: 16px;
-  /* 160px ≈ 外壳顶部横幅 + 内边距 + 本页的标题与月份导航 */
-  height: calc(100vh - 160px);
-  min-height: 420px;
-  overflow: hidden;
 }
-
 .header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
   flex-wrap: wrap;
-  flex: 0 0 auto;
+  gap: 12px;
+  flex: none;
 }
-
 .monthNav {
   display: flex;
   align-items: center;
   gap: 8px;
 }
-
 .monthLabel {
-  font-size: var(--font-size-title);
-  font-weight: 600;
   min-width: 120px;
   text-align: center;
+  font-size: var(--font-size-title);
+  font-weight: 600;
 }
-
-/* 月视图 + 当天详情**并排**（A4：13 寸屏上放得下） */
-.layout {
-  display: grid;
-  grid-template-columns: minmax(320px, 1fr) minmax(380px, 1.2fr);
-  gap: 24px;
-  align-items: start;
-  /* 关键：让右侧能被压缩，否则内嵌滚动区不会生效（grid 子项默认 min-height:auto） */
-  min-height: 0;
-  flex: 1 1 auto;
-}
-
-@media (max-width: 1100px) {
-  .layout {
-    grid-template-columns: 1fr;
-    overflow-y: auto;
-  }
-}
-
-/* ── 月视图 ───────────────────────────────────────────────────────────────── */
-
 .monthPanel {
+  container: month / inline-size;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  flex: 1;
+  min-height: 0;
 }
-
 .weekdayRow {
   display: grid;
-  grid-template-columns: repeat(7, 1fr);
-  gap: 2px;
-}
-
-.weekday {
-  text-align: center;
-  font-size: var(--font-size-label);
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  flex: none;
+  padding-bottom: 8px;
   color: var(--c-text-tertiary);
-  padding-bottom: 4px;
+  font-size: var(--font-size-label);
+  text-align: center;
 }
-
-/*
- * 翻月动效 —— **两个月份一起连续移动**，不是「硬切 + 新月份自己淡入」。
- *
- * ## 用户的原话（这已经是第三版）
- *
- * 「不是强制切换+过场动画，而是**直接把当前这个日期往下走，上面的出来**，
- *   这样才丝滑」。
- *
- * 所以现在**同时挂两层**：`.monthLeave`（正在离开的那个月）与 `.monthEnter`
- * （正在进来的那个月），两层做**同一段位移**（一个 0→±100%，一个 ∓100%→0）——
- * 看着就是「一整块日期在连续地滚动」，而不是两张图各自淡入淡出。
- *
- * ## 方向仍然与手势同轴（这条不能破）
- *
- * 更早一版做的是左右滑入，用户当时的原话：
- * 「滚轮翻月现在有滑入过渡。。。我上下滚，你左右滑，这太难绷了吧」。
- * **手势与动画必须同轴同向。** 现在：向下滚（看下个月）→ 整体**往上走**，
- * 下个月从下面上来；向上滚 → 整体**往下走**，上个月从上面下来。
- * 这也与「时间往下走」的直觉一致（下一月在下面）。
- *
- * ## 两层怎么叠、高度怎么定
- *
- * 两层放进同一格（`grid-area: 1 / 1`），视口高度取**较高的那个** ——
- * 5 周与 6 周的月份互相切换时高度不跳。位移用 `translateY(±100%)`，
- * 参照各自盒子，所以必然是「整整一个网格」的距离，不用算像素、也不受
- * 两个月份高度不同的影响。
- *
- * 时长 220ms、缓动 `var(--ease)`（起步快、末尾极缓），与全局动效令牌一致；
- * 系统的「减少动效」偏好由 `global.css` 的全局规则兜住（压到 0.01ms）。
- */
-.grid {
-  display: grid;
-  grid-template-columns: repeat(7, 1fr);
-  gap: 2px;
-}
-
 .monthViewport {
   display: grid;
-  /* 离开的那一层会移到视口外，必须裁掉 */
+  grid-template-rows: minmax(0, 1fr);
+  flex: 1;
+  min-height: 0;
   overflow: hidden;
+  border-top: 1px solid var(--c-hairline);
+  border-left: 1px solid var(--c-hairline);
 }
-
-/* 两层叠在同一格：视口高度 = 较高的那个，翻月时不跳 */
 .monthViewport > * {
   grid-area: 1 / 1;
+  min-height: 0;
+}
+.grid {
+  display: grid;
+  height: 100%;
+  min-height: 0;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+}
+.legend {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  flex: none;
+  gap: 8px 16px;
+  padding-top: 8px;
+  font-size: var(--font-size-label);
+  color: var(--c-text-tertiary);
+}
+.legend > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.legend i {
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+}
+.legend i.taskMark {
+  width: 8px;
+  height: 8px;
+  border: 1px solid var(--c-text-tertiary);
+  border-radius: 2px;
+}
+.legendHint {
+  margin-left: auto;
+}
+.allDayRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 
+/* 两个月份一起上下移动；滚轮和过渡方向保持同轴。 */
 .monthEnter[data-month-direction],
 .monthLeave {
   animation-duration: 220ms;
   animation-timing-function: var(--ease);
   animation-fill-mode: both;
 }
-
-/* 离开的那层只是画面，不该接住点击 */
 .monthLeave {
   pointer-events: none;
 }
-
-/* 往未来翻（向下滚）：整体往上走 —— 当前月往上出，下个月从下面上来 */
 .monthEnter[data-month-direction='1'] {
   animation-name: month-from-below;
 }
 .monthLeave[data-month-direction='1'] {
   animation-name: month-to-above;
 }
-
-/* 往过去翻（向上滚）：整体往下走 —— 当前月往下出，上个月从上面下来 */
 .monthEnter[data-month-direction='-1'] {
   animation-name: month-from-above;
 }
 .monthLeave[data-month-direction='-1'] {
   animation-name: month-to-below;
 }
-
 @keyframes month-from-below {
   from {
     transform: translateY(100%);
@@ -190,119 +151,27 @@
   }
 }
 
-.cell {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-height: 56px;
-  padding: 4px 6px;
-  border: 1px solid transparent;
-  border-radius: var(--radius-control);
-  background: var(--c-card);
-  text-align: left;
-  transition: border-color 120ms ease;
-}
-
-.cell:hover {
-  border-color: var(--c-hairline-strong);
-}
-
-/* 本月之外的日期：淡化但**不隐藏**（否则跨月那一周会显得空） */
-.cellOutside {
-  background: transparent;
-  opacity: 0.45;
-}
-
-.cellToday {
-  border-color: var(--c-hairline-strong);
-}
-
-/* 选中态用强调色（强调色的三处合法用法之一） */
-.cellSelected {
-  border-color: var(--c-accent);
-  background: var(--c-accent-wash);
-}
-
-/* 放假 / 调休：**整格底色**，不是角落里放个红字（§3.5） */
-.cellHoliday {
-  background: var(--c-holiday-tint);
-}
-
-.cellWorkday {
-  background: var(--c-workday-tint);
-}
-
-.cellTop {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.dayNumber {
-  font-size: var(--font-size-label);
-  font-weight: 500;
-}
-
-.cellStar {
-  color: var(--c-type-exam);
-  font-size: 10px;
-  line-height: 1;
-}
-
-.markerWord {
-  margin-left: auto;
-  font-size: 10px;
-  font-weight: 600;
-  color: var(--c-marker-text);
-}
-
-/* 只用颜色标示当天有哪些日程类型，**不显示名称**（A3 用户决定） */
-.dots {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 2px;
-  margin-top: auto;
-}
-
-.dot {
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-}
-
-/* ── 当天详情 ─────────────────────────────────────────────────────────────── */
-
-.dayPanel {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  min-height: 0;
-  /* 撑满网格行高，内嵌滚动区才有可用的高度 */
-  height: 100%;
-  overflow: hidden;
-}
-
-.dayTitle {
-  font-size: var(--font-size-title);
-  font-weight: 600;
-  flex: 0 0 auto;
-}
-
-/*
- * **内嵌滚动区**（用户允许日历页有这么一块）。页面本身不滚，装不下时这里滚。
- * 横轴与当天的列表一起放进来，于是它们始终对齐、一起滚动。
- */
-.dayScroll {
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-  overflow-y: auto;
-  /* 右侧留一点位置给滚动条，避免它压住列表右端的时间 */
-  padding-right: 4px;
-}
-
-.allDayRow {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
+@media (max-width: 760px) {
+  .page {
+    gap: 12px;
+  }
+  .header {
+    gap: 8px;
+  }
+  .header h1 {
+    font-size: var(--font-size-title);
+  }
+  .monthNav {
+    gap: 4px;
+  }
+  .monthLabel {
+    min-width: 104px;
+    font-size: var(--font-size-body);
+  }
+  .legend {
+    gap: 4px 12px;
+  }
+  .legendHint {
+    display: none !important;
+  }
 }

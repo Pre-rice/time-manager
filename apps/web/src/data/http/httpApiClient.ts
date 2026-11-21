@@ -1,5 +1,17 @@
 import type { ClientRequestOptions } from 'hono/client'
 import {
+  agentDevicesResponseSchema,
+  selectLocalWorkspaceResponseSchema,
+  setLocalWorkspacePolicySchema,
+  agentSchoolInventorySchema,
+  agentSchoolSubmissionSchema,
+  agentAutomationStateSchema,
+  agentArtifactResponseSchema,
+  agentConversationResponseSchema,
+  agentConversationsResponseSchema,
+  agentConversationCreatedResponseSchema,
+  agentTaskResponseSchema,
+  aiCredentialStatusResponseSchema,
   credentialStatusResponseSchema,
   deleteCredentialResponseSchema,
   eventResponseSchema,
@@ -101,6 +113,164 @@ function asResponse(response: unknown): MinimalResponse {
 
 export function createHttpApiClient(): DataSource {
   return {
+    assistant: {
+      async schoolInventory(termId, inventoryId, offset = 0, options) {
+        const res = await api.api.v1.agent['school-inventory'].$get(
+          { query: { termId, ...(inventoryId ? { inventoryId } : {}), offset: String(offset) } },
+          initOf(options),
+        )
+        return decodeResponse(asResponse(res), agentSchoolInventorySchema)
+      },
+      async schoolSubmission(taskId, id, action, clientUpdatedAt, options) {
+        const endpoint = api.api.v1.agent['school-submissions'][':id']
+        const res =
+          action === 'approve'
+            ? await endpoint.approve.$post(
+                { param: { id }, json: { clientUpdatedAt } },
+                initOf(options),
+              )
+            : action === 'stop'
+              ? await endpoint.stop.$post({ param: { id } }, initOf(options))
+              : await endpoint.reconcile.$post({ param: { id } }, initOf(options))
+        await decodeResponse(asResponse(res), agentSchoolSubmissionSchema)
+        return this.get(taskId, options)
+      },
+      async conversations(options) {
+        const res = await api.api.v1.agent.conversations.$get({}, initOf(options))
+        return (await decodeResponse(asResponse(res), agentConversationsResponseSchema))
+          .conversations
+      },
+      async createConversation(input, options) {
+        const res = await api.api.v1.agent.conversations.$post({ json: input }, initOf(options))
+        return (await decodeResponse(asResponse(res), agentConversationCreatedResponseSchema))
+          .conversation
+      },
+      async reviseAutomation(id, input, options) {
+        const res = await api.api.v1.agent.tasks[':id'].automation.draft.$post(
+          { param: { id }, json: input },
+          initOf(options),
+        )
+        return (await decodeResponse(asResponse(res), agentTaskResponseSchema)).task
+      },
+      async openAutomation(id, draftId, options) {
+        const res = await api.api.v1.agent.tasks[':id'].automation.open.$post(
+          { param: { id }, json: { draftId } },
+          initOf(options),
+        )
+        return (await decodeResponse(asResponse(res), agentTaskResponseSchema)).task
+      },
+      async revokeAutomation(taskId, ruleId, options) {
+        const res = await api.api.v1.agent.automations[':id'].revoke.$post(
+          { param: { id: ruleId } },
+          initOf(options),
+        )
+        await decodeResponse(asResponse(res), agentAutomationStateSchema.shape.saved.unwrap())
+        return this.get(taskId, options)
+      },
+      async devices(options) {
+        const res = await api.api.v1.agent.devices.$get(initOf(options))
+        return decodeResponse(asResponse(res), agentDevicesResponseSchema)
+      },
+      async selectLocalWorkspace(options) {
+        const res = await api.api.v1.agent['local-workspace'].$post(initOf(options))
+        return (await decodeResponse(asResponse(res), selectLocalWorkspaceResponseSchema)).selection
+      },
+      async setLocalWorkspacePolicy(input, options) {
+        const res = await api.api.v1.agent['local-workspace'].policy.$patch(
+          { json: input },
+          initOf(options),
+        )
+        return decodeResponse(asResponse(res), setLocalWorkspacePolicySchema)
+      },
+      async upload(input, file, options) {
+        const registered = await api.api.v1.agent.uploads.$post({ json: input }, initOf(options))
+        const { artifact } = await decodeResponse(
+          asResponse(registered),
+          agentArtifactResponseSchema,
+        )
+        if (artifact.state === 'saved') return artifact
+        const res = await api.api.v1.agent.uploads[':id'].content.$put(
+          { param: { id: input.id } },
+          {
+            init: {
+              body: file,
+              ...(options?.signal ? { signal: options.signal } : {}),
+              headers: { 'Content-Type': input.contentType },
+            },
+          },
+        )
+        return (await decodeResponse(asResponse(res), agentArtifactResponseSchema)).artifact
+      },
+      async permission(id, permissionId, allow, options) {
+        const res = await api.api.v1.agent.tasks[':id'].permission.$post(
+          { param: { id }, json: { permissionId, allow } },
+          initOf(options),
+        )
+        return (await decodeResponse(asResponse(res), agentTaskResponseSchema)).task
+      },
+      async conversation(query = {}, options) {
+        const res = await api.api.v1.agent.conversation.$get({ query }, initOf(options))
+        return decodeResponse(asResponse(res), agentConversationResponseSchema)
+      },
+      async send(input, options) {
+        const res = await api.api.v1.agent.conversation.messages.$post(
+          { json: input },
+          initOf(options),
+        )
+        return (await decodeResponse(asResponse(res), agentTaskResponseSchema)).task
+      },
+      async get(id, options) {
+        const res = await api.api.v1.agent.tasks[':id'].$get({ param: { id } }, initOf(options))
+        return (await decodeResponse(asResponse(res), agentTaskResponseSchema)).task
+      },
+      async stop(id, options) {
+        const res = await api.api.v1.agent.tasks[':id'].stop.$post(
+          { param: { id } },
+          initOf(options),
+        )
+        return (await decodeResponse(asResponse(res), agentTaskResponseSchema)).task
+      },
+      async revise(id, input, options) {
+        const res = await api.api.v1.agent.tasks[':id'].plan.$post(
+          { param: { id }, json: input },
+          initOf(options),
+        )
+        return (await decodeResponse(asResponse(res), agentTaskResponseSchema)).task
+      },
+      async apply(id, clientUpdatedAt, options) {
+        const res = await api.api.v1.agent.tasks[':id'].apply.$post(
+          { param: { id }, json: { clientUpdatedAt } },
+          initOf(options),
+        )
+        return (await decodeResponse(asResponse(res), agentTaskResponseSchema)).task
+      },
+      async edit(id, input, options) {
+        const res = await api.api.v1.agent.tasks[':id'].edits.$post(
+          { param: { id }, json: input },
+          initOf(options),
+        )
+        return (await decodeResponse(asResponse(res), agentTaskResponseSchema)).task
+      },
+      async undo(id, options) {
+        const res = await api.api.v1.agent.tasks[':id'].undo.$post(
+          { param: { id } },
+          initOf(options),
+        )
+        return (await decodeResponse(asResponse(res), agentTaskResponseSchema)).task
+      },
+      async credential(options) {
+        const res = await api.api.v1.credentials.ai.$get(initOf(options))
+        return (await decodeResponse(asResponse(res), aiCredentialStatusResponseSchema)).credential
+      },
+      async saveCredential(input, options) {
+        const res = await api.api.v1.credentials.ai.$put({ json: input }, initOf(options))
+        return (await decodeResponse(asResponse(res), aiCredentialStatusResponseSchema)).credential
+      },
+      async deleteCredential(options) {
+        const res = await api.api.v1.credentials.ai.$delete(initOf(options))
+        await decodeResponse(asResponse(res), deleteCredentialResponseSchema)
+      },
+    },
     // ── 读 ─────────────────────────────────────────────────────────────────
 
     async listEvents(query: ListEventsQuery, options?: CallOptions): Promise<ListEventsResponse> {

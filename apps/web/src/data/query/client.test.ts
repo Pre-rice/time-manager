@@ -4,6 +4,7 @@ import { createQueryClient } from './client.js'
 import type { QueryClient } from './types.js'
 import { MemoryStorageAdapter, type StorageAdapter } from '../storage.js'
 import { createMockApiClient } from '../mock/mockApiClient.js'
+import { ContractViolationError } from '../http/errors.js'
 import { createClock } from '../../domain/time.js'
 import type { Clock } from '../../domain/time.js'
 
@@ -33,6 +34,30 @@ function tasks(client: QueryClient) {
 }
 
 describe('规则 1：每条记录带版本标记（冲突检测的基线）', () => {
+  it('未设置学期的空缓存仍有效，刷新失败时保留空值并报告真实错误', async () => {
+    const storage = new MemoryStorageAdapter()
+    await storage.set(
+      'tm.cache.semester',
+      JSON.stringify({
+        data: null,
+        schemaVersion: CONTRACT_SCHEMA_VERSION,
+        cachedAt: '2026-10-29T00:00:00.000Z',
+      }),
+    )
+    const source = createMockApiClient(clock)
+    source.currentSemester = async () => {
+      throw new Error('学期读取失败')
+    }
+    const client = createQueryClient({ source, storage, clock })
+    await boot(client)
+    expect(client.getSnapshot().semester).toMatchObject({
+      kind: 'ready',
+      data: null,
+      error: { message: '无法连接服务端', raw: '学期读取失败' },
+    })
+    expect(client.getSnapshot().anomalies).not.toContainEqual(expect.stringContaining('丢弃学期'))
+  })
+
   it('★ 启动时会把「当前学期」取回来（今天页的「第 N 教学周」靠它）', async () => {
     const client = makeClient()
     await boot(client)
@@ -60,6 +85,30 @@ describe('规则 1：每条记录带版本标记（冲突检测的基线）', ()
 })
 
 describe('规则 2：乐观创建立刻可见，且不会被刷新覆盖', () => {
+  it('新建重复系列后，所有已打开窗口立即显示各次发生且不重复', async () => {
+    const source = createMockApiClient(clock)
+    const client = createQueryClient({ source, storage: new MemoryStorageAdapter(), clock })
+    await boot(client)
+    await client.loadEventsWindow('2026-10-26', '2026-11-02')
+    await client.loadEventsWindow('2026-11-02', '2026-11-09')
+    expect(
+      await client.createEvent({
+        title: '跨窗口的新系列',
+        startAt: '2026-10-31T01:00:00.000Z',
+        durationMin: 60,
+        rrule: 'RRULE:FREQ=DAILY;COUNT=4',
+      }),
+    ).toBe(true)
+    const occurrences = eventsOf(client).filter((event) => event.title === '跨窗口的新系列')
+    expect(occurrences.map((event) => event.startAt).sort()).toEqual([
+      '2026-10-31T01:00:00.000Z',
+      '2026-11-01T01:00:00.000Z',
+      '2026-11-02T01:00:00.000Z',
+      '2026-11-03T01:00:00.000Z',
+    ])
+    expect(new Set(occurrences.map((event) => event.id)).size).toBe(4)
+  })
+
   it('新建待办后立刻出现在列表里，并带上服务端返回的正式 id', async () => {
     const client = makeClient()
     await boot(client)
@@ -76,6 +125,134 @@ describe('规则 2：乐观创建立刻可见，且不会被刷新覆盖', () =>
     expect(created?.id.startsWith('temp-')).toBe(false)
   })
 })
+
+describe('日程写入与窗口读取交错', () => {
+  it.each(['before', 'during'])(
+    '删除前的读取在写入 %s 开始，迟到结果不能复活日程',
+    async (when) => {
+      const source = createMockApiClient(clock)
+      const client = createQueryClient({ source, storage: new MemoryStorageAdapter(), clock })
+      const list = vi.spyOn(source, 'listEvents')
+      await boot(client)
+      const query = list.mock.calls[0]?.[0]
+      const target = eventsOf(client).find(
+        (row) => row.rrule === null && row.type !== 'preparation',
+      )
+      if (query === undefined || target === undefined) throw new Error('缺少日程测试数据')
+      const stale = await source.listEvents(query)
+      const reading = deferred<typeof stale>()
+      list.mockReturnValueOnce(reading.promise)
+      const commit = deferred<void>()
+      const original = source.deleteEvent.bind(source)
+      const remove = vi.spyOn(source, 'deleteEvent').mockImplementation(async (...args) => {
+        await commit.promise
+        return original(...args)
+      })
+      const refreshing = when === 'before' ? client.refreshAll() : null
+      const writing = client.deleteEvent(target.sourceEventId)
+      await vi.waitFor(() => expect(remove).toHaveBeenCalledTimes(1))
+      const during = when === 'during' ? client.refreshAll() : null
+      commit.resolve()
+      expect(await writing).toBe(true)
+      reading.resolve(stale)
+      await (refreshing ?? during)
+      expect(eventsOf(client).some((row) => row.sourceEventId === target.sourceEventId)).toBe(false)
+    },
+  )
+
+  it.each(['update', 'delete'])('%s 提交中刷新，保留本地日程及准备时段的结果', async (kind) => {
+    const source = createMockApiClient(clock)
+    const client = createQueryClient({ source, storage: new MemoryStorageAdapter(), clock })
+    await boot(client)
+    const target = eventsOf(client).find((row) => row.rrule === null && row.type !== 'preparation')
+    if (target === undefined) throw new Error('缺少日程测试数据')
+    expect(
+      await client.createEvent({
+        title: '关联准备',
+        type: 'preparation',
+        parentEventId: target.sourceEventId,
+        startAt: target.startAt,
+        durationMin: 30,
+      }),
+    ).toBe(true)
+    const commit = deferred<void>()
+    if (kind === 'update') {
+      const original = source.updateEvent.bind(source)
+      vi.spyOn(source, 'updateEvent').mockImplementation(async (...args) => {
+        await commit.promise
+        return original(...args)
+      })
+    } else {
+      const original = source.deleteEvent.bind(source)
+      vi.spyOn(source, 'deleteEvent').mockImplementation(async (...args) => {
+        await commit.promise
+        return original(...args)
+      })
+    }
+    const writing =
+      kind === 'update'
+        ? client.updateEvent(target.sourceEventId, { title: '提交中的标题' })
+        : client.deleteEvent(target.sourceEventId)
+    await vi.waitFor(() => expect(client.getSnapshot().pendingIds).toContain(target.sourceEventId))
+    const optimistic = eventsOf(client)
+    await client.refreshAll()
+    expect(eventsOf(client)).toEqual(optimistic)
+    commit.resolve()
+    expect(await writing).toBe(true)
+  })
+
+  it('新建提交中刷新保留临时行，成功后只显示一条正式日程', async () => {
+    const source = createMockApiClient(clock)
+    const client = createQueryClient({ source, storage: new MemoryStorageAdapter(), clock })
+    await boot(client)
+    const commit = deferred<void>()
+    const original = source.createEvent.bind(source)
+    vi.spyOn(source, 'createEvent').mockImplementation(async (...args) => {
+      await commit.promise
+      return original(...args)
+    })
+    const writing = client.createEvent({
+      title: '提交中的新日程',
+      startAt: new Date().toISOString(),
+      durationMin: 30,
+    })
+    const optimistic = eventsOf(client).find((row) => row.title === '提交中的新日程')
+    expect(optimistic?.id.startsWith('temp-')).toBe(true)
+    await client.refreshAll()
+    expect(eventsOf(client).find((row) => row.title === '提交中的新日程')).toEqual(optimistic)
+    commit.resolve()
+    expect(await writing).toBe(true)
+    const saved = eventsOf(client).filter((row) => row.title === '提交中的新日程')
+    expect(saved).toHaveLength(1)
+    expect(saved[0]?.id.startsWith('temp-')).toBe(false)
+  })
+
+  it('同一窗口后发读取先完成，先发读取不能覆盖新结果', async () => {
+    const source = createMockApiClient(clock)
+    const client = createQueryClient({ source, storage: new MemoryStorageAdapter(), clock })
+    const list = vi.spyOn(source, 'listEvents')
+    await boot(client)
+    const query = list.mock.calls[0]?.[0]
+    if (query === undefined) throw new Error('缺少窗口参数')
+    const stale = await source.listEvents(query)
+    const reading = deferred<typeof stale>()
+    list.mockReturnValueOnce(reading.promise).mockResolvedValueOnce({ ...stale, instances: [] })
+    const first = client.refreshAll()
+    await client.refreshAll()
+    expect(eventsOf(client)).toEqual([])
+    reading.resolve(stale)
+    await first
+    expect(eventsOf(client)).toEqual([])
+  })
+})
+
+function deferred<T>() {
+  let resolve!: (value: T | PromiseLike<T>) => void
+  const promise = new Promise<T>((done) => {
+    resolve = done
+  })
+  return { promise, resolve }
+}
 
 describe('规则 3：编辑中的记录不被后台刷新覆盖', () => {
   it('提交时带的是本地持有的版本，服务端据此判断是否被别人改过', async () => {
@@ -139,6 +316,57 @@ describe('规则 6：失败回滚要可见（带原因）', () => {
     const errors = client.getSnapshot().writeErrors
     expect(errors.length).toBeGreaterThan(0)
     expect(errors[0]?.message.length).toBeGreaterThan(0)
+  })
+})
+
+describe('设置读取失败不能伪装成正常状态', () => {
+  const cases = [
+    { method: 'fudanCredentialStatus', key: 'credential' },
+    { method: 'syncStatus', key: 'sync' },
+  ] as const
+
+  for (const loaded of [false, true]) {
+    it.each(cases)(
+      `$key 格式不符要独立报错并可重试（已有结果：${String(loaded)}）`,
+      async ({ method, key }) => {
+        const source = createMockApiClient(clock)
+        const client = createQueryClient({ source, storage: new MemoryStorageAdapter(), clock })
+        if (loaded) await boot(client)
+        const request = vi
+          .spyOn(source, method)
+          .mockRejectedValueOnce(
+            new ContractViolationError('响应格式不符', ['credential.configured 应为布尔值']),
+          )
+        if (loaded) await client.refreshAll()
+        else await boot(client)
+
+        expect(client.getSnapshot()[key]).toEqual({
+          kind: 'contract-violation',
+          message: '响应格式不符',
+          issues: ['credential.configured 应为布尔值'],
+        })
+
+        await client.refreshAll()
+        expect(client.getSnapshot()[key].kind).toBe('ready')
+        request.mockRestore()
+      },
+    )
+  }
+
+  it.each(cases)('$key 普通刷新失败保留上次结果和原始原因', async ({ method, key }) => {
+    const source = createMockApiClient(clock)
+    const client = createQueryClient({ source, storage: new MemoryStorageAdapter(), clock })
+    await boot(client)
+    const before = client.getSnapshot()[key]
+    const request = vi.spyOn(source, method).mockRejectedValueOnce(new Error('读取超时的原始原因'))
+    await client.refreshAll()
+
+    expect(client.getSnapshot()[key]).toMatchObject({
+      ...before,
+      kind: 'ready',
+      error: { raw: '读取超时的原始原因' },
+    })
+    request.mockRestore()
   })
 })
 
@@ -591,6 +819,129 @@ describe('单次修改：只改这一次', () => {
   })
 })
 
+describe('系列修改：以服务端重新展开的结果回填', () => {
+  it('只改标题也不能把所有发生挤到系列首日，单次例外保持自己的字段', async () => {
+    const source = createMockApiClient(clock)
+    const client = createQueryClient({ source, storage: new MemoryStorageAdapter(), clock })
+    await boot(client)
+    const target = eventsOf(client).find((occ) => occ.title === '线性代数（示例）')
+    if (target === undefined) throw new Error('缺少系列测试数据')
+    const before = eventsOf(client).filter((occ) => occ.sourceEventId === target.sourceEventId)
+    expect(before.length).toBeGreaterThan(1)
+
+    expect(
+      await client.updateEvent(target.sourceEventId, { title: '系列新标题', location: '新教室' }),
+    ).toBe(true)
+    const after = eventsOf(client).filter((occ) => occ.sourceEventId === target.sourceEventId)
+    expect(after.map((occ) => [occ.id, occ.startAt])).toEqual(
+      before.map((occ) => [occ.id, occ.startAt]),
+    )
+    for (const occurrence of after) {
+      const previous = before.find((occ) => occ.id === occurrence.id)
+      expect(occurrence.title).toBe(
+        occurrence.exceptionId === null ? '系列新标题' : previous?.title,
+      )
+      expect(occurrence.location).toBe(
+        occurrence.exceptionId === null ? '新教室' : previous?.location,
+      )
+    }
+  })
+
+  it('改起点和规则后移除旧发生，并与数据源的权威窗口一致', async () => {
+    const source = createMockApiClient(clock)
+    const client = createQueryClient({ source, storage: new MemoryStorageAdapter(), clock })
+    await boot(client)
+    const from = clock.businessDate(new Date())
+    const to = clock.businessDate(new Date(Date.now() + 14 * 86400000))
+    await client.loadEventsWindow(from, to)
+    expect(
+      await client.createEvent({
+        title: '改规则的系列',
+        startAt: clock.fromBusinessDateTime(from, 9 * 60).toISOString(),
+        durationMin: 60,
+        rrule: 'RRULE:FREQ=DAILY;COUNT=10',
+      }),
+    ).toBe(true)
+    await client.loadEventsWindow(from, to)
+    const target = eventsOf(client).find((occ) => occ.title === '改规则的系列')
+    if (target === undefined) throw new Error('系列创建失败')
+    expect(
+      await client.updateEvent(target.sourceEventId, {
+        startAt: clock.fromBusinessDateTime(from, 11 * 60).toISOString(),
+        rrule: 'RRULE:FREQ=DAILY;INTERVAL=2;COUNT=3',
+      }),
+    ).toBe(true)
+    const expected = await source.listEvents({
+      from: clock.businessDayRange(from).start.toISOString(),
+      to: clock.businessDayRange(to).end.toISOString(),
+    })
+    const after = eventsOf(client).filter((occ) => occ.sourceEventId === target.sourceEventId)
+    expect(after).toHaveLength(3)
+    expect(after).toEqual(
+      expected.instances.filter((occ) => occ.sourceEventId === target.sourceEventId),
+    )
+  })
+})
+
+describe('冲突选择：结果必须回到当前界面', () => {
+  it('保留服务端版本会更新全部日历窗口和已缓存的源记录', async () => {
+    const source = createMockApiClient(clock)
+    const client = createQueryClient({ source, storage: new MemoryStorageAdapter(), clock })
+    await boot(client)
+    const target = eventsOf(client).find((occ) => occ.title === '高等数学 A（示例）')
+    if (target === undefined) throw new Error('缺少系列测试数据')
+    const row = await client.loadSourceEvent(target.sourceEventId)
+    if (row === null) throw new Error('缺少源记录')
+    await source.updateEvent(row.id, { title: '另一端修改', clientUpdatedAt: row.updatedAt })
+    expect(await client.updateEvent(row.id, { title: '本机修改' })).toBe(false)
+    expect(client.getSnapshot().conflicts).toHaveLength(1)
+    client.dismissConflict(0)
+    await vi.waitFor(() =>
+      expect(eventsOf(client).find((occ) => occ.id === target.id)?.title).toBe('另一端修改'),
+    )
+    expect((await client.loadSourceEvent(row.id))?.title).toBe('另一端修改')
+    expect(client.getSnapshot().conflicts).toHaveLength(0)
+  })
+
+  it('选择覆盖仍走正常写入，重试失败时原因可见且改动回滚', async () => {
+    const source = createMockApiClient(clock)
+    const client = createQueryClient({ source, storage: new MemoryStorageAdapter(), clock })
+    await boot(client)
+    const target = eventsOf(client)[0]
+    if (target === undefined) throw new Error('缺少日程')
+    const row = await client.loadSourceEvent(target.sourceEventId)
+    if (row === null) throw new Error('缺少源记录')
+    await source.updateEvent(row.id, { title: '另一端修改', clientUpdatedAt: row.updatedAt })
+    expect(await client.updateEvent(row.id, { title: '本机修改' })).toBe(false)
+    vi.spyOn(source, 'updateEvent').mockRejectedValueOnce(new Error('验收：重试连接失败'))
+    client.resolveConflictWithMine(0)
+    await vi.waitFor(() =>
+      expect(client.getSnapshot().writeErrors[0]?.message).toBe('验收：重试连接失败'),
+    )
+    expect(eventsOf(client).find((occ) => occ.id === target.id)?.title).toBe(target.title)
+    expect(client.getSnapshot().conflicts).toHaveLength(0)
+  })
+
+  it('待办覆盖采用冲突响应的最新基线，不会无限重复同一个冲突', async () => {
+    const source = createMockApiClient(clock)
+    const client = createQueryClient({ source, storage: new MemoryStorageAdapter(), clock })
+    await boot(client)
+    const target = tasks(client)[0]
+    if (target === undefined) throw new Error('缺少待办')
+    await source.updateTask(target.id, { title: '另一端待办', clientUpdatedAt: target.updatedAt })
+    expect(await client.updateTask(target.id, { title: '保留本机待办' })).toBe(false)
+    client.resolveConflictWithMine(0)
+    await vi.waitFor(() =>
+      expect(tasks(client).find((task) => task.id === target.id)?.title).toBe('保留本机待办'),
+    )
+    expect(client.getSnapshot().conflicts).toHaveLength(0)
+    expect(
+      (await source.listTasks({ status: 'all' })).tasks.find((task) => task.id === target.id)
+        ?.title,
+    ).toBe('保留本机待办')
+  })
+})
+
 describe('软删级联', () => {
   it('删父日程 → 它的准备时段一起从列表里消失', async () => {
     const client = makeClient()
@@ -734,7 +1085,7 @@ describe('同步进度：服务端说还在跑就跟到底（修掉「永远正�
      * 静默残缺（本文件别处就是那么写的，读起来像在替换一个方法，其实把其余方法全丢了）。
      * 用 `Object.create(base)` 让 base 当原型：未覆盖的方法照常可用。
      */
-    const source = Object.assign(Object.create(base) as typeof base, {
+    const source: typeof base = Object.assign(Object.create(base) as typeof base, {
       // 假数据源默认是**未登录**的，而同步进度轮询要求「有会话」才跑
       // （见 `syncIsRunning`）—— 所以这里明确给一个已登录的会话
       currentUser: async () => ({
@@ -870,5 +1221,159 @@ describe('同步进度：服务端说还在跑就跟到底（修掉「永远正�
     const settled = calls.syncStatus
     await vi.advanceTimersByTimeAsync(60_000)
     expect(calls.syncStatus).toBe(settled)
+  })
+
+  it('服务端登出失败也清本地、保留原始原因，并停止刷新和轮询', async () => {
+    vi.useFakeTimers()
+    const { source, calls } = makeCountedSource(99)
+    let rejectLogout: (cause: Error) => void = () => {
+      throw new Error('登出请求尚未开始')
+    }
+    vi.spyOn(source, 'logout').mockImplementation(
+      () =>
+        new Promise<void>((_, reject) => {
+          rejectLogout = reject
+        }),
+    )
+    const client = createQueryClient({
+      source,
+      storage: new MemoryStorageAdapter(),
+      clock,
+    })
+    const booting = client.start()
+    await vi.advanceTimersByTimeAsync(1_000)
+    await booting
+    const currentUser = vi.spyOn(source, 'currentUser')
+    const loggingOut = client.logout()
+    expect(client.getSnapshot().session).toMatchObject({
+      kind: 'ready',
+      data: { username: 'tester' },
+    })
+    rejectLogout(new Error('测试原始错误：服务端连接中断'))
+    expect(await loggingOut).toBe(false)
+
+    const snapshot = client.getSnapshot()
+    expect(snapshot.session).toMatchObject({ kind: 'ready', data: null })
+    for (const key of [
+      'events',
+      'tasks',
+      'goals',
+      'markers',
+      'sync',
+      'semester',
+      'credential',
+    ] as const) {
+      expect(snapshot[key].kind, key).toBe('loading')
+    }
+    expect(snapshot.writeErrors).toContainEqual({
+      id: 'auth',
+      message: '已从本机退出，服务端登出失败：测试原始错误：服务端连接中断',
+    })
+    const settled = { ...calls }
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(calls).toEqual(settled)
+    expect(currentUser).not.toHaveBeenCalled()
+  })
+
+  it.each([false, true])(
+    '登出后迟到的会话响应不恢复旧账号或错误态（请求失败：%s）',
+    async (failed) => {
+      vi.useFakeTimers()
+      const { source } = makeCountedSource(0)
+      const client = createQueryClient({ source, storage: new MemoryStorageAdapter(), clock })
+      const booting = client.start()
+      await vi.advanceTimersByTimeAsync(1_000)
+      await booting
+      const oldSession = client.getSnapshot().session
+      if (oldSession.kind !== 'ready' || oldSession.data === null) throw new Error('初始会话未登录')
+      const oldUser = oldSession.data
+      let settle: () => void = () => {
+        throw new Error('会话请求尚未开始')
+      }
+      vi.spyOn(source, 'currentUser').mockImplementation(
+        () =>
+          new Promise((resolve, reject) => {
+            settle = () => (failed ? reject(new Error('旧请求失败')) : resolve(oldUser))
+          }),
+      )
+      vi.spyOn(source, 'logout').mockRejectedValue(new Error('服务端登出失败'))
+
+      const refreshing = client.refreshSession()
+      expect(await client.logout()).toBe(false)
+      settle()
+      await refreshing
+      expect(client.getSnapshot().session).toMatchObject({ kind: 'ready', data: null })
+    },
+  )
+
+  it('登出后迟到的数据刷新不回填内存，也不继续查询旧会话', async () => {
+    vi.useFakeTimers()
+    const { source } = makeCountedSource(0)
+    const client = createQueryClient({ source, storage: new MemoryStorageAdapter(), clock })
+    const booting = client.start()
+    await vi.advanceTimersByTimeAsync(1_000)
+    await booting
+    let release: () => void = () => {
+      throw new Error('刷新请求尚未开始')
+    }
+    const held = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const originalTasks = source.listTasks.bind(source)
+    const originalEvents = source.listEvents.bind(source)
+    vi.spyOn(source, 'listTasks').mockImplementation(async (...args) => {
+      const response = await originalTasks(...args)
+      await held
+      return response
+    })
+    vi.spyOn(source, 'listEvents').mockImplementation(async (...args) => {
+      const response = await originalEvents(...args)
+      await held
+      return response
+    })
+    const currentUser = vi.spyOn(source, 'currentUser')
+    vi.spyOn(source, 'logout').mockRejectedValue(new Error('服务端登出失败'))
+
+    const refreshing = client.refreshAll()
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(await client.logout()).toBe(false)
+    release()
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(await refreshing).toEqual({ ok: false, error: null })
+    expect(currentUser).not.toHaveBeenCalled()
+    const snapshot = client.getSnapshot()
+    expect(snapshot.session).toMatchObject({ kind: 'ready', data: null })
+    expect(snapshot.events.kind).toBe('loading')
+    expect(snapshot.tasks.kind).toBe('loading')
+  })
+
+  it('登出时在飞的同步轮询不回填状态，也不误触发结束后的数据刷新', async () => {
+    vi.useFakeTimers()
+    const { source, calls } = makeCountedSource(1)
+    const client = createQueryClient({ source, storage: new MemoryStorageAdapter(), clock })
+    const booting = client.start()
+    await vi.advanceTimersByTimeAsync(1_000)
+    await booting
+    let release: () => void = () => {
+      throw new Error('轮询请求尚未开始')
+    }
+    const held = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const originalSync = source.syncStatus.bind(source)
+    const polling = vi.spyOn(source, 'syncStatus').mockImplementationOnce(async (...args) => {
+      const response = await originalSync(...args)
+      await held
+      return response
+    })
+    await vi.advanceTimersByTimeAsync(2_100)
+    expect(polling).toHaveBeenCalledTimes(1)
+    vi.spyOn(source, 'logout').mockRejectedValue(new Error('服务端登出失败'))
+    expect(await client.logout()).toBe(false)
+    const settled = { ...calls }
+    release()
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(calls).toEqual(settled)
+    expect(client.getSnapshot().sync.kind).toBe('loading')
   })
 })

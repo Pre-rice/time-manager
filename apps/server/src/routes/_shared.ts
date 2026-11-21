@@ -8,6 +8,7 @@ import {
   StateConflictError,
   UnauthorizedError,
   ValidationError,
+  AgentExecutionError,
 } from '../lib/errors.js'
 
 /**
@@ -70,6 +71,7 @@ export type ServiceErrorResponse =
   | TypedResponse<ApiError, 401, 'json'>
   | TypedResponse<ApiError, 404, 'json'>
   | TypedResponse<ApiError, 409, 'json'>
+  | TypedResponse<ApiError, 502, 'json'>
 
 /**
  * 把领域错误映射成 HTTP 响应。
@@ -92,13 +94,19 @@ export type ServiceErrorResponse =
  * `ContentfulStatusCode` 联合，与 `ok()` 里那处断言同一个原因。
  */
 export function handleServiceError(c: Context, cause: unknown): ServiceErrorResponse {
-  const json = (body: ApiError, status: 400 | 401 | 404 | 409): ServiceErrorResponse =>
+  const json = (body: ApiError, status: 400 | 401 | 404 | 409 | 502): ServiceErrorResponse =>
     c.json(body, status) as unknown as ServiceErrorResponse
 
   if (cause instanceof ValidationError) {
     return json(
       { error: { code: 'validation_failed', message: cause.message, details: cause.details } },
       400,
+    )
+  }
+  if (cause instanceof AgentExecutionError) {
+    return json(
+      { error: { code: 'agent_failed', message: cause.message, details: cause.details } },
+      502,
     )
   }
   if (cause instanceof UnauthorizedError) {

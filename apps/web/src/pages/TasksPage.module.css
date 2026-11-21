@@ -99,3 +99,11 @@
   border-left: 2px solid var(--c-hairline-strong);
   padding-left: 12px;
 }
+
+@media (max-width: 600px) {
+  .title,
+  .titleDone {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+}

@@ -13,7 +13,8 @@
 import { and, asc, eq, isNull } from 'drizzle-orm'
 import { goals } from '../db/schema.js'
 import { type CreateGoalRequest, type GoalRow, type UpdateGoalRequest } from '@tm/shared/contracts'
-import { ConflictError, NotFoundError, ValidationError } from '../lib/errors.js'
+import { ConflictError, NotFoundError } from '../lib/errors.js'
+import { goalValues, goalPatch, assertProgress } from './items/rules.js'
 import { versionMatches } from '../lib/version.js'
 import { toGoalRow } from './mappers.js'
 import type { AppDeps } from '../types.js'
@@ -50,20 +51,13 @@ export class GoalsService {
   }
 
   async create(userId: string, input: CreateGoalRequest): Promise<GoalRow> {
-    const targetValue = input.targetValue ?? null
-    const currentValue = input.currentValue ?? 0
-    const unit = input.unit ?? null
-    assertProgress(targetValue, currentValue, unit)
+    const values = goalValues(input)
 
     const inserted = await this.db
       .insert(goals)
       .values({
         userId,
-        title: input.title,
-        description: input.description ?? null,
-        targetValue,
-        currentValue,
-        unit,
+        ...values,
       })
       .returning()
 
@@ -75,18 +69,7 @@ export class GoalsService {
   async update(userId: string, id: string, input: UpdateGoalRequest): Promise<GoalRow> {
     const current = await this.getRow(userId, id)
 
-    const patch: Record<string, unknown> = {}
-    if (input.title !== undefined) patch['title'] = input.title
-    if (input.description !== undefined) patch['description'] = input.description
-    if (input.targetValue !== undefined) patch['targetValue'] = input.targetValue
-    if (input.currentValue !== undefined) patch['currentValue'] = input.currentValue
-    if (input.unit !== undefined) patch['unit'] = input.unit
-
-    if (Object.keys(patch).length === 0) {
-      throw new ValidationError('修改请求里没有任何可改字段', {
-        allowed: ['title', 'description', 'targetValue', 'currentValue', 'unit'],
-      })
-    }
+    const patch = goalPatch(input)
 
     // 合并后的**结果状态**要重新校验：只把 targetValue 清空而 unit 还留着，
     // 会出现「有单位却没有目标值」的组合 —— 与新建时是同一套规则。
@@ -155,28 +138,5 @@ export class GoalsService {
       row.updatedAt.toISOString(),
       toGoalRow(row),
     )
-  }
-}
-
-/**
- * 进度的内部一致性校验。
- *
- * 唯一一条硬规则：**有 `unit` 却没 `targetValue` 是矛盾配置** ——
- * 单位是给目标值用的（「跑 20 次」的「次」），没有目标值时它无处可挂。
- * 允许它存下来会让界面拿到一个无法解释的字段。
- */
-function assertProgress(
-  targetValue: number | null,
-  currentValue: number,
-  unit: string | null,
-): void {
-  if (targetValue === null && unit !== null) {
-    throw new ValidationError('没有目标值时不能填单位', { targetValue, unit })
-  }
-  if (targetValue !== null && targetValue <= 0) {
-    throw new ValidationError('目标值必须大于 0（要「不衡量」就不要给目标值）', { targetValue })
-  }
-  if (currentValue < 0) {
-    throw new ValidationError('当前进度不能为负数', { currentValue })
   }
 }

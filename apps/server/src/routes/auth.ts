@@ -1,4 +1,5 @@
 import { Hono } from 'hono'
+import type { HttpBindings } from '@hono/node-server'
 import { setCookie } from 'hono/cookie'
 import type { Context } from 'hono'
 import { zValidator } from '@hono/zod-validator'
@@ -11,6 +12,7 @@ import {
 } from '@tm/shared/contracts'
 import { requireAuth } from '../middleware/auth.js'
 import { AuthService } from '../services/auth.js'
+import { consumeLoginAttempt } from '../services/loginRateLimit.js'
 import { SESSION_COOKIE_NAME, readSessionToken } from '../lib/session.js'
 import { checkValidation, currentUserId, handleServiceError, ok } from './_shared.js'
 import type { AppVariables } from '../types.js'
@@ -82,31 +84,54 @@ function isSecure(c: Context): boolean {
 
 export const authRoutes = new Hono<{ Variables: AppVariables }>()
   // ── 注册：密码哈希 + 直接签发会话 ────────────────────────────────────────
-  // ⚠️ **邀请码已于 2026-09-14 去掉**（用户定案）。后果：能访问到这个服务的人都能注册。
-  .post('/auth/register', zValidator('json', registerRequestSchema, checkValidation), async (c) => {
-    try {
-      const body = c.req.valid('json')
-      const service = new AuthService(c.get('deps'))
-      const result = await service.register(body.username, body.password)
-      setSessionCookie(c, result.__token, isSecure(c))
-      return ok(
-        c,
-        loginResponseSchema.parse({
-          user: result.user,
-          expiresAt: result.expiresAt,
-          token: result.token,
-        }),
-      )
-    } catch (cause) {
-      return handleServiceError(c, cause)
-    }
-  })
+  .post(
+    '/auth/register',
+    async (c, next) => {
+      if (c.get('deps').env.NODE_ENV === 'production') {
+        return c.json({ error: { code: 'registration_closed', message: '账号由管理员创建' } }, 403)
+      }
+      return next()
+    },
+    zValidator('json', registerRequestSchema, checkValidation),
+    async (c) => {
+      try {
+        const body = c.req.valid('json')
+        const service = new AuthService(c.get('deps'))
+        const result = await service.register(body.username, body.password)
+        setSessionCookie(c, result.__token, isSecure(c))
+        return ok(
+          c,
+          loginResponseSchema.parse({
+            user: result.user,
+            expiresAt: result.expiresAt,
+            token: result.token,
+          }),
+        )
+      } catch (cause) {
+        return handleServiceError(c, cause)
+      }
+    },
+  )
 
   // ── 登录：真实密码校验（scrypt）+ 签发会话 ───────────────────────────────
   .post('/auth/login', zValidator('json', loginRequestSchema, checkValidation), async (c) => {
     try {
       const body = c.req.valid('json')
-      const service = new AuthService(c.get('deps'))
+      const deps = c.get('deps')
+      if (deps.env.NODE_ENV === 'production') {
+        const address = deps.authClientAddress
+          ? deps.authClientAddress(c.req.raw)
+          : (c.env as HttpBindings | undefined)?.incoming.socket.remoteAddress
+        const retryAfter = await consumeLoginAttempt(deps, address, body.username)
+        if (retryAfter !== null) {
+          c.header('Retry-After', String(retryAfter))
+          return c.json(
+            { error: { code: 'rate_limited', message: '登录尝试过多，请稍后再试' } },
+            429,
+          )
+        }
+      }
+      const service = new AuthService(deps)
       const result = await service.login(body.username, body.password)
       setSessionCookie(c, result.__token, isSecure(c))
       return ok(

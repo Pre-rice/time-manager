@@ -17,6 +17,8 @@ import styles from './Dialog.module.css'
  */
 
 export interface TaskFormProps {
+  presentation?: 'modal' | 'panel' | undefined
+  submitLabel?: string
   clock: Clock
   mode: 'create' | 'edit'
   editing?: TaskRow
@@ -33,7 +35,15 @@ export interface TaskFormValues {
   location: string | null
 }
 
-export function TaskForm({ clock, mode, editing, onSubmit, onClose }: TaskFormProps) {
+export function TaskForm({
+  clock,
+  mode,
+  editing,
+  onSubmit,
+  onClose,
+  presentation,
+  submitLabel = '保存',
+}: TaskFormProps) {
   const [title, setTitle] = useState(editing?.title ?? '')
   const [description, setDescription] = useState(editing?.description ?? '')
   const [hasDeadline, setHasDeadline] = useState(editing?.deadline != null)
@@ -83,6 +93,8 @@ export function TaskForm({ clock, mode, editing, onSubmit, onClose }: TaskFormPr
 
   return (
     <Dialog
+      presentation={presentation}
+      width={presentation === 'panel' ? 416 : 460}
       title={mode === 'create' ? '新建待办' : '修改待办'}
       onClose={onClose}
       footer={
@@ -96,7 +108,7 @@ export function TaskForm({ clock, mode, editing, onSubmit, onClose }: TaskFormPr
             onClick={() => void handleSubmit()}
             disabled={submit.busy}
           >
-            {submit.busy ? '保存中…' : '保存'}
+            {submit.busy ? '保存中…' : submitLabel}
           </button>
         </>
       }

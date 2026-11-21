@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { loginRequestSchema, registerRequestSchema } from '@tm/shared/contracts'
 import { useAppSnapshot, useRuntime } from '../app/runtime.js'
 import { AUTH_ERROR_ID } from '../data/query/types.js'
@@ -106,9 +106,11 @@ export function LoginPage() {
    * （表单本身的字段值**刻意不清** —— 多数人是先把用户名敲好、试了登录
    * 才想起来还没账号，把用户名抹掉等于让他再敲一遍。）
    */
-  useEffect(() => {
+  function switchMode(): void {
     client.dismissWriteError(AUTH_ERROR_ID)
-  }, [mode, client])
+    setFieldError({})
+    setMode(mode === 'login' ? 'register' : 'login')
+  }
 
   /** 提交：先本地校验，再交给数据层的两个动作之一 */
   async function handleSubmit(): Promise<void> {
@@ -129,8 +131,8 @@ export function LoginPage() {
      * 失败后又写回来。用户原话：「弹来弹去不好看，应该要一直不消失」。
      *
      * 正确的是：**错误一直挂到「下一次真的成功了」或者「用户改了输入/切了模式」**。
-     * 上面那个 `useEffect` 已经覆盖了后两种（`mode` 变、重新挂载），
-     * 所以失败重试期间它就该一直看得见 —— 那也是它最有用的时刻。
+     * 改输入和切模式时清除错误，首次挂载保留服务端登出失败的原因。
+     * 失败重试期间它一直可见，成功登录再由数据层清除。
      */
     await submit.run(() => client[mode](parsed.data))
   }
@@ -162,7 +164,10 @@ export function LoginPage() {
           <input
             className={`field ${styles.input}`}
             value={username}
-            onChange={(event) => setUsername(event.target.value)}
+            onChange={(event) => {
+              setUsername(event.target.value)
+              client.dismissWriteError(AUTH_ERROR_ID)
+            }}
             /*
              * **没有 placeholder。** 原来注册态里写的是「至少 3 位」，
              * 用户 2026-09-14 明确要求去掉。
@@ -205,7 +210,10 @@ export function LoginPage() {
               className={`field ${styles.input}`}
               type={showPassword ? 'text' : 'password'}
               value={password}
-              onChange={(event) => setPassword(event.target.value)}
+              onChange={(event) => {
+                setPassword(event.target.value)
+                client.dismissWriteError(AUTH_ERROR_ID)
+              }}
               /* 同上：原来注册态里的「至少 8 位」已按要求去掉，框里不再有提示文字 */
               autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
               aria-label="密码"
@@ -287,17 +295,14 @@ export function LoginPage() {
           {mode === 'login' ? '登录' : '注册并登录'}
         </button>
 
-        <div className={styles.foot}>
-          {mode === 'login' ? '还没有账号？' : '已经有账号了？'}
-          <button
-            type="button"
-            className="btn-plain"
-            disabled={busy}
-            onClick={() => setMode(mode === 'login' ? 'register' : 'login')}
-          >
-            {mode === 'login' ? '注册' : '登录'}
-          </button>
-        </div>
+        {import.meta.env.DEV && (
+          <div className={styles.foot}>
+            {mode === 'login' ? '还没有账号？' : '已经有账号了？'}
+            <button type="button" className="btn-plain" disabled={busy} onClick={switchMode}>
+              {mode === 'login' ? '注册' : '登录'}
+            </button>
+          </div>
+        )}
       </form>
     </div>
   )

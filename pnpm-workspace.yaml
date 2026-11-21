@@ -27,6 +27,14 @@ virtualStoreDir: 'D:\.pnpm-vstore\p1'
 # 收紧原则：只列真正需要的包，不整体放开。
 allowBuilds:
   esbuild: true
+  koffi: true
+  sharp: true
+
+# 原生FFI类型名在进程内共享；禁止rc.2与rc.3并存后重复注册。
+overrides:
+  '@deepseek-ai/dsh-win32-process': '0.1.5-rc.2'
+  '@deepseek-ai/dsh-sandbox-windows-acl': '0.1.5-rc.2'
+  koffi: '3.2.1'
 
 minimumReleaseAgeExclude:
   - '@expo/cli@57.0.24'

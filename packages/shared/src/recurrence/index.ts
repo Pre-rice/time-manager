@@ -549,6 +549,75 @@ interface ParsedRuleString {
  */
 const ACCEPTED_SECTIONS = ['DTSTART', 'RRULE', 'RDATE', 'EXDATE'] as const
 
+/** 同日改钟点时迁移规则的截止时刻与排除；独立 RDATE 保持实际时间。 */
+export function retimeSeriesRule(
+  source: Pick<EventRow, 'id' | 'startAt' | 'durationMin' | 'rrule' | 'tzid'>,
+  deltaMs: number,
+): string {
+  if (source.rrule === null)
+    throw new RecurrenceError('没有重复规则，不能迁移排除日期', { eventId: source.id })
+  const spec = parseRuleString(source.rrule, source.id)
+  if (source.startAt === null)
+    throw new RecurrenceError('重复日程没有开始时间', { eventId: source.id })
+  const start = new Date(source.startAt)
+  assertStartAgreesWithRule(
+    spec,
+    start,
+    fixedOffsetSegmentFor(source.tzid, start, new Date(+start + 1)),
+    source.id,
+    source.rrule,
+  )
+  const base = { ...source, rrule: spec.rruleLine }
+  const utc = (ms: number) =>
+    new Date(ms)
+      .toISOString()
+      .replace(/[-:]/g, '')
+      .replace(/\.\d{3}Z$/, 'Z')
+  const rule = spec.rruleLine.replace(
+    /([:;])UNTIL=([^;]+)/i,
+    (_match, prefix: string, value: string) => {
+      const parsed = parseInstantValue(value, {
+        context: 'UNTIL',
+        requirement: 'offset-required',
+        eventId: source.id,
+        rrule: source.rrule!,
+      })
+      return `${prefix}UNTIL=${utc(parsed.ms + deltaMs)}`
+    },
+  )
+  const lines = [rule]
+  if (spec.rdateValues.length) lines.push(`RDATE:${spec.rdateValues.join(',')}`)
+  if (spec.exdateValues.length) {
+    const added = new Set(
+      spec.rdateValues.map(
+        (value) =>
+          parseInstantValue(value, {
+            context: 'RDATE',
+            requirement: 'offset-required',
+            eventId: source.id,
+            rrule: source.rrule!,
+          }).ms,
+      ),
+    )
+    const values = spec.exdateValues.flatMap((value) => {
+      const parsed = parseInstantValue(value, {
+        context: 'EXDATE',
+        requirement: 'offset-required',
+        eventId: source.id,
+        rrule: source.rrule!,
+      })
+      const occurs = expandOccurrences(base, {
+        start: new Date(parsed.ms - 1),
+        end: new Date(parsed.ms + 1),
+      }).some((occurrence) => +occurrence.recurrenceAt === parsed.ms)
+      // 显式写 UTC Z；库会将 +0000 的墙钟误套到业务时区。
+      return occurs ? [utc(parsed.ms + deltaMs), ...(added.has(parsed.ms) ? [value] : [])] : [value]
+    })
+    lines.push(`EXDATE:${values.join(',')}`)
+  }
+  return lines.join('\n')
+}
+
 /**
  * 解析 `events.rrule` 里存的规则串。
  *

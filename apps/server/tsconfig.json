@@ -14,6 +14,7 @@
     "src/**/*.ts",
     "tests/**/*.ts",
     "api/**/*.ts",
+    "scripts/**/*.ts",
     "drizzle.config.ts",
     "vitest.config.ts"
   ]

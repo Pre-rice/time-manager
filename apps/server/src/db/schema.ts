@@ -1,6 +1,26 @@
 import { sql, type SQL } from 'drizzle-orm'
+import type { AgentModelState } from '../types.js'
+import type {
+  AgentTask,
+  ItemCommand,
+  AssignmentMaterial,
+  AgentArtifact,
+  AgentMemoryScope,
+  AgentDeviceCapabilities,
+  AgentExecutionSpec,
+  AgentExecutionStatus,
+  AgentExecutionResult,
+  AgentAutomationDefinition,
+  AgentAutomationDraft,
+  AgentAutomationRule,
+  AgentAutomationRun,
+  AgentAssignmentSnapshot,
+  AgentSchoolSubmission,
+  AgentAssignmentSource,
+} from '@tm/shared/contracts'
 import {
   boolean,
+  bigint,
   check,
   index,
   integer,
@@ -33,6 +53,486 @@ const updatedAt = timestamp('updated_at', { withTimezone: true, mode: 'date' })
 const createdAt = timestamp('created_at', { withTimezone: true, mode: 'date' })
   .notNull()
   .default(sql`now()`)
+
+/** 日程 Agent 的持久任务；变更前后值与日程在同一事务内保存。 */
+export const agentTasks = pgTable(
+  'agent_tasks',
+  {
+    id: uuid('id').primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    conversationId: uuid('conversation_id').references(() => agentConversations.id),
+    workItemId: uuid('work_item_id').references(() => agentWorkItems.id),
+    workRevision: integer('work_revision').notNull().default(1),
+    summary: text('summary'),
+    modelState: jsonb('model_state').$type<AgentModelState>(),
+    memoryVersions: jsonb('memory_versions')
+      .$type<{ id: string; version: number }[]>()
+      .notNull()
+      .default([]),
+    superseded: boolean('superseded').notNull().default(false),
+    status: text('status').$type<AgentTask['status']>().notNull(),
+    mode: text('mode').$type<AgentTask['mode']>().notNull(),
+    messages: jsonb('messages').$type<AgentTask['messages']>().notNull(),
+    activity: jsonb('activity').$type<AgentTask['activity']>().notNull().default([]),
+    plan: jsonb('plan').$type<ItemCommand[]>(),
+    automationDraft: jsonb('automation_draft').$type<AgentAutomationDraft>(),
+    preview: jsonb('preview').$type<AgentTask['preview']>(),
+    changes: jsonb('changes').$type<import('../services/items/plan.js').ItemChange[]>(),
+    result: jsonb('result').$type<AgentTask['result']>(),
+    error: text('error'),
+    runToken: uuid('run_token'),
+    runExpiresAt: timestamp('run_expires_at', { withTimezone: true, mode: 'date' }),
+    stopRequestedAt: timestamp('stop_requested_at', { withTimezone: true, mode: 'date' }),
+    committedAt: timestamp('committed_at', { withTimezone: true, mode: 'date' }),
+    undoneAt: timestamp('undone_at', { withTimezone: true, mode: 'date' }),
+    createdAt,
+    updatedAt,
+  },
+  (t) => [
+    index('idx_agent_tasks_user').on(t.userId),
+    index('idx_agent_tasks_work').on(t.userId, t.workItemId),
+    check(
+      'ck_agent_tasks_status',
+      sql`${t.status} in ('running','needs_input','preview','verified','verification_pending','failed','stopped','interrupted','undone')`,
+    ),
+    check('ck_agent_tasks_mode', sql`${t.mode} in ('preview','execute')`),
+    check('ck_agent_tasks_work_revision', sql`${t.workRevision} > 0`),
+    check('ck_agent_tasks_memory_versions', sql`jsonb_typeof(${t.memoryVersions}) = 'array'`),
+    check(
+      'ck_agent_tasks_automation_draft',
+      sql`${t.automationDraft} is null or (jsonb_typeof(${t.automationDraft}) = 'object' and ${t.automationDraft}->>'id' is not null and jsonb_typeof(${t.automationDraft}->'definition') = 'object' and jsonb_typeof(${t.automationDraft}->'target') = 'object')`,
+    ),
+  ],
+)
+
+/** 会话只组织历史；同一会话可以承载多个互不打断的工作事项。 */
+export const agentConversations = pgTable(
+  'agent_conversations',
+  {
+    id: uuid('id').primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    title: text('title').notNull(),
+    isMain: boolean('is_main').notNull().default(false),
+    createdAt,
+  },
+  (t) => [
+    uniqueIndex('uq_agent_conversation_main')
+      .on(t.userId)
+      .where(sql`${t.isMain} = true`),
+  ],
+)
+
+export const agentWorkItems = pgTable(
+  'agent_work_items',
+  {
+    id: uuid('id').primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    conversationId: uuid('conversation_id')
+      .notNull()
+      .references(() => agentConversations.id),
+    goal: text('goal').notNull(),
+    revision: integer('revision').notNull().default(1),
+    scopes: jsonb('scopes').$type<AgentMemoryScope[]>().notNull().default([]),
+    createdAt,
+    updatedAt,
+  },
+  (t) => [
+    index('idx_agent_work_user').on(t.userId, t.conversationId),
+    check('ck_agent_work_revision', sql`${t.revision} > 0`),
+    check('ck_agent_work_scopes', sql`jsonb_typeof(${t.scopes}) = 'array'`),
+  ],
+)
+
+/** 设备仅持有可撤销的协议凭据，不持有用户完整会话。 */
+export const agentDevices = pgTable(
+  'agent_devices',
+  {
+    id: uuid('id').primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    name: text('name').notNull(),
+    kind: text('kind').$type<'local' | 'cloud'>().notNull(),
+    credentialHash: text('credential_hash').notNull(),
+    capabilities: jsonb('capabilities').$type<AgentDeviceCapabilities>().notNull(),
+    lastSeenAt: timestamp('last_seen_at', { withTimezone: true, mode: 'date' }),
+    revokedAt: timestamp('revoked_at', { withTimezone: true, mode: 'date' }),
+    createdAt,
+    updatedAt,
+  },
+  (t) => [
+    index('idx_agent_devices_user').on(t.userId),
+    uniqueIndex('uq_agent_device_credential').on(t.credentialHash),
+    check('ck_agent_device_kind', sql`${t.kind} in ('local','cloud')`),
+    check('ck_agent_device_name', sql`length(${t.name}) between 1 and 200`),
+    check(
+      'ck_agent_device_capabilities',
+      sql`jsonb_typeof(${t.capabilities}) = 'object' and ${t.capabilities}->>'protocolVersion' = '1'`,
+    ),
+  ],
+)
+
+/** 每行是一份不可改写的规则版本；撤销不删除授权来源。 */
+export const agentAutomationRules = pgTable(
+  'agent_automation_rules',
+  {
+    id: uuid('id').primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    familyId: uuid('family_id').notNull(),
+    previousId: uuid('previous_id').references((): AnyPgColumn => agentAutomationRules.id),
+    version: integer('version').notNull(),
+    conversationId: uuid('conversation_id')
+      .notNull()
+      .references(() => agentConversations.id),
+    definition: jsonb('definition').$type<AgentAutomationDefinition>().notNull(),
+    target: jsonb('target').$type<AgentAutomationRule['target']>().notNull(),
+    revokedAt: timestamp('revoked_at', { withTimezone: true, mode: 'date' }),
+    createdAt,
+    updatedAt,
+  },
+  (t) => [
+    index('idx_agent_automation_user').on(t.userId),
+    uniqueIndex('uq_agent_automation_version').on(t.userId, t.familyId, t.version),
+    uniqueIndex('uq_agent_automation_active')
+      .on(t.userId, t.familyId)
+      .where(sql`${t.revokedAt} is null`),
+    check('ck_agent_automation_version', sql`${t.version} > 0`),
+    check(
+      'ck_agent_automation_definition',
+      sql`jsonb_typeof(${t.definition}) = 'object' and ${t.definition}->>'allowedAction' = 'prepare_local' and (${t.definition}->>'modelSteps')::numeric > 0`,
+    ),
+    check('ck_agent_automation_target', sql`jsonb_typeof(${t.target}) = 'object'`),
+  ],
+)
+
+/** 固定运行标识使扫描、服务重启和设备重连不能重复建立副作用任务。 */
+export const agentAutomationRuns = pgTable(
+  'agent_automation_runs',
+  {
+    id: uuid('id').primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    ruleId: uuid('rule_id')
+      .notNull()
+      .references(() => agentAutomationRules.id, { onDelete: 'cascade' }),
+    targetKey: text('target_key').notNull(),
+    familyId: uuid('family_id'),
+    source: jsonb('source').$type<AgentAssignmentSource>(),
+    budgetPeriod: timestamp('budget_period', { withTimezone:true, mode:'date' }),
+    status: text('status').$type<AgentAutomationRun['status']>().notNull().default('waiting'),
+    reason: text('reason'),
+    inputSnapshot: jsonb('input_snapshot').$type<AgentAssignmentSnapshot>(),
+    latestSnapshot: jsonb('latest_snapshot').$type<AgentAssignmentSnapshot>(),
+    startedAt: timestamp('started_at', { withTimezone: true, mode: 'date' }),
+    endedAt: timestamp('ended_at', { withTimezone: true, mode: 'date' }),
+    checkedAt: timestamp('checked_at', { withTimezone: true, mode: 'date' }),
+    createdAt,
+    updatedAt,
+  },
+  (t) => [
+    uniqueIndex('uq_agent_automation_target').on(t.ruleId, t.targetKey),
+    uniqueIndex('uq_agent_automation_family_target').on(t.userId,t.familyId,t.targetKey),
+    index('idx_agent_automation_due').on(t.status, t.checkedAt),
+    index('idx_agent_automation_run_user').on(t.userId, t.ruleId),
+    check(
+      'ck_agent_automation_run_status',
+      sql`${t.status} in ('waiting','starting','running','finished','interrupted','expired','revoked','stop_requested','source_changed','not_needed')`,
+    ),
+  ],
+)
+
+/** 只有完整成功的同步才能生成存量清单；版本不可覆盖，供规则开启时精确选择。 */
+export const agentSchoolInventories = pgTable('agent_school_inventories',{
+  id:uuid('id').primaryKey(),
+  userId:uuid('user_id').notNull().references(()=>users.id,{onDelete:'cascade'}),
+  termId:text('term_id').notNull(),
+  courses:jsonb('courses').$type<{id:string;name:string}[]>().notNull(),
+  assignments:jsonb('assignments').$type<{courseId:string;assignmentId:string;title:string;completed:boolean;sourceUrl:string|null}[]>().notNull(),
+  createdAt,
+},t=>[index('idx_agent_school_inventory').on(t.userId,t.termId,t.createdAt)])
+
+/** 精确批准、外部请求发送阶段和真实回执持久保存，未知结果不重放。 */
+export const agentSchoolSubmissions = pgTable('agent_school_submissions', {
+  id: uuid('id').primaryKey(),
+  userId: uuid('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+  taskId: uuid('task_id').notNull().references(() => agentTasks.id, { onDelete: 'cascade' }),
+  definition: jsonb('definition').$type<Pick<AgentSchoolSubmission,
+    'source' | 'title' | 'inputSnapshot' | 'baseline' | 'resubmit'>>().notNull(),
+  files: jsonb('files').$type<AgentSchoolSubmission['files']>().notNull(),
+  status: text('status').$type<AgentSchoolSubmission['status']>().notNull().default('draft'),
+  error: text('error'),
+  runToken: uuid('run_token'),
+  approvedAt: timestamp('approved_at', { withTimezone: true, mode: 'date' }),
+  stopRequestedAt: timestamp('stop_requested_at', { withTimezone: true, mode: 'date' }),
+  responseReceipt: jsonb('response_receipt').$type<AgentSchoolSubmission['responseReceipt']>(),
+  rawResponse: jsonb('raw_response').$type<unknown>(),
+  verifiedReceipt: jsonb('verified_receipt').$type<AgentSchoolSubmission['verifiedReceipt']>(),
+  createdAt, updatedAt,
+}, t => [
+  index('idx_agent_school_submission_user').on(t.userId, t.taskId),
+  uniqueIndex('uq_agent_school_submission_active').on(t.userId, sql`(${t.definition}->'source'->>'courseId')`, sql`(${t.definition}->'source'->>'assignmentId')`)
+    .where(sql`${t.status} in ('approved','preparing','uploading','uploaded','submitting','unknown')`),
+  check('ck_agent_school_submission_status', sql`${t.status} in ('draft','approved','preparing','uploading','uploaded','submitting','unknown','submitted','failed','stopped','invalidated')`),
+  check('ck_agent_school_submission_files', sql`jsonb_typeof(${t.files}) = 'array' and jsonb_array_length(${t.files}) > 0`),
+  check('ck_agent_school_submission_approval', sql`${t.status} not in ('approved','preparing','uploading','uploaded','submitting','unknown','submitted') or ${t.approvedAt} is not null`),
+  check('ck_agent_school_submission_receipt', sql`${t.status} <> 'submitted' or (${t.responseReceipt} is not null and ${t.verifiedReceipt} is not null)`),
+])
+
+/** 执行资格固定到设备、事项修订及记忆版本；过期不重新入队。 */
+export const agentExecutions = pgTable(
+  'agent_executions',
+  {
+    id: uuid('id').primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    workItemId: uuid('work_item_id')
+      .notNull()
+      .references(() => agentWorkItems.id, { onDelete: 'cascade' }),
+    workRevision: integer('work_revision').notNull(),
+    memoryFingerprint: text('memory_fingerprint').notNull(),
+    deviceId: uuid('device_id')
+      .notNull()
+      .references(() => agentDevices.id, { onDelete: 'cascade' }),
+    toolCallId: text('tool_call_id').notNull(),
+    spec: jsonb('spec').$type<AgentExecutionSpec>().notNull(),
+    status: text('status').$type<AgentExecutionStatus>().notNull().default('queued'),
+    reason: text('reason'),
+    attemptId: uuid('attempt_id'),
+    leaseExpiresAt: timestamp('lease_expires_at', { withTimezone: true, mode: 'date' }),
+    sequence: integer('sequence').notNull().default(0),
+    checkpoint: jsonb('checkpoint').$type<{
+      phase: 'claimed' | 'inspecting' | 'executing' | 'stopping'
+      message: string
+    }>(),
+    result: jsonb('result').$type<AgentExecutionResult>(),
+    stopRequestedAt: timestamp('stop_requested_at', { withTimezone: true, mode: 'date' }),
+    endedAt: timestamp('ended_at', { withTimezone: true, mode: 'date' }),
+    createdAt,
+    updatedAt,
+  },
+  (t) => [
+    index('idx_agent_execution_user_work').on(t.userId, t.workItemId),
+    index('idx_agent_execution_device').on(t.deviceId),
+    uniqueIndex('uq_agent_execution_tool').on(t.userId, t.workItemId, t.workRevision, t.toolCallId),
+    uniqueIndex('uq_agent_execution_device_active')
+      .on(t.deviceId)
+      .where(sql`${t.status} in ('running','stop_requested','unknown') and ${t.endedAt} is null`),
+    check(
+      'ck_agent_execution_status',
+      sql`${t.status} in ('queued','running','stop_requested','stopped','succeeded','failed','unknown','invalidated')`,
+    ),
+    check(
+      'ck_agent_execution_spec',
+      sql`jsonb_typeof(${t.spec}) = 'object' and ${t.spec}->>'kind' in ('inspect_environment','local_tool')`,
+    ),
+    check(
+      'ck_agent_execution_revision',
+      sql`${t.workRevision} > 0 and ${t.sequence} >= 0 and length(${t.toolCallId}) between 1 and 200`,
+    ),
+    check(
+      'ck_agent_execution_attempt',
+      sql`(${t.attemptId} is null) = (${t.leaseExpiresAt} is null)
+      and (${t.status} not in ('running','stop_requested','succeeded','failed','unknown') or ${t.attemptId} is not null)`,
+    ),
+  ],
+)
+
+/** 日志分块独立保存，游标是原始字节偏移；不把完整日志塞进任务JSON。 */
+export const agentExecutionOutput = pgTable(
+  'agent_execution_output',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    executionId: uuid('execution_id')
+      .notNull()
+      .references(() => agentExecutions.id, { onDelete: 'cascade' }),
+    stream: text('stream').$type<'stdout' | 'stderr'>().notNull(),
+    offset: bigint('offset', { mode: 'number' }).notNull(),
+    data: text('data').notNull(),
+    byteLength: integer('byte_length').notNull(),
+    createdAt,
+  },
+  (t) => [
+    uniqueIndex('uq_agent_execution_output_cursor').on(t.executionId, t.stream, t.offset),
+    index('idx_agent_execution_output_user').on(t.userId, t.executionId),
+    check(
+      'ck_agent_execution_output',
+      sql`${t.stream} in ('stdout','stderr') and ${t.offset} >= 0 and ${t.byteLength} between 1 and 32768`,
+    ),
+  ],
+)
+
+/** 回执先存后回应；迟到报告保留诊断，但不能成为正式结果。 */
+export const agentExecutionReceipts = pgTable(
+  'agent_execution_receipts',
+  {
+    id: uuid('id').primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    executionId: uuid('execution_id')
+      .notNull()
+      .references(() => agentExecutions.id, { onDelete: 'cascade' }),
+    payload: jsonb('payload').$type<AgentExecutionResult>().notNull(),
+    accepted: boolean('accepted').notNull(),
+    createdAt,
+  },
+  (t) => [
+    index('idx_agent_execution_receipts_execution').on(t.userId, t.executionId),
+    check(
+      'ck_agent_execution_receipt',
+      sql`jsonb_typeof(${t.payload}) = 'object' and ${t.payload}->>'outcome' in ('succeeded','failed','stopped','unknown')`,
+    ),
+  ],
+)
+
+/** 现行约定与修订证据分存；遗忘保留墓碑，禁止从旧过程自动复活。 */
+export const agentMemories = pgTable(
+  'agent_memories',
+  {
+    id: uuid('id').primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    scope: jsonb('scope').$type<AgentMemoryScope>().notNull(),
+    scopeKey: text('scope_key').notNull(),
+    topic: text('topic').notNull(),
+    content: text('content'),
+    version: integer('version').notNull().default(1),
+    deleted: boolean('deleted').notNull().default(false),
+    sourceTaskId: uuid('source_task_id')
+      .notNull()
+      .references(() => agentTasks.id, { onDelete: 'cascade' }),
+    sourceRequestId: uuid('source_request_id').notNull(),
+    sourceQuote: text('source_quote').notNull(),
+    updatedAt,
+  },
+  (t) => [
+    uniqueIndex('uq_agent_memory_topic').on(t.userId, t.scopeKey, t.topic),
+    check('ck_agent_memory_version', sql`${t.version} > 0`),
+    check(
+      'ck_agent_memory_content',
+      sql`(${t.deleted} and ${t.content} is null) or (not ${t.deleted} and length(${t.content}) between 1 and 2000)`,
+    ),
+    check(
+      'ck_agent_memory_scope',
+      sql`jsonb_typeof(${t.scope}) = 'object'
+    and ${t.scope}->>'kind' in ('account','course','project','work')
+    and jsonb_typeof(${t.scope}->'key') = 'string' and length(${t.scope}->>'key') <= 200
+    and ((${t.scope}->>'kind' = 'account') = (${t.scope}->>'key' = ''))
+    and (${t.scope}->>'kind' <> 'work' or ${t.scope}->>'key' ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$')`,
+    ),
+    check(
+      'ck_agent_memory_source',
+      sql`length(${t.topic}) between 1 and 120 and length(${t.sourceQuote}) between 1 and 8000`,
+    ),
+  ],
+)
+
+export const agentMemoryRevisions = pgTable(
+  'agent_memory_revisions',
+  {
+    id: uuid('id').primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    memoryId: uuid('memory_id')
+      .notNull()
+      .references(() => agentMemories.id, { onDelete: 'cascade' }),
+    version: integer('version').notNull(),
+    content: text('content'),
+    operation: text('operation').$type<'save' | 'replace' | 'forget'>().notNull(),
+    sourceTaskId: uuid('source_task_id')
+      .notNull()
+      .references(() => agentTasks.id, { onDelete: 'cascade' }),
+    sourceRequestId: uuid('source_request_id').notNull(),
+    sourceQuote: text('source_quote').notNull(),
+    createdAt,
+  },
+  (t) => [
+    uniqueIndex('uq_agent_memory_revision').on(t.memoryId, t.version),
+    check(
+      'ck_agent_memory_revision',
+      sql`${t.version} > 0 and ${t.operation} in ('save','replace','forget')
+    and length(${t.sourceQuote}) between 1 and 8000
+    and ((${t.operation} = 'forget' and ${t.content} is null)
+      or (${t.operation} <> 'forget' and length(${t.content}) between 1 and 2000))`,
+    ),
+  ],
+)
+
+/** 作业正文快照与原件目录；不把学校会话或签名下载地址写入元信息。 */
+export const agentMaterials = pgTable(
+  'agent_materials',
+  {
+    id: uuid('id').primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    taskId: uuid('task_id')
+      .notNull()
+      .references(() => agentTasks.id, { onDelete: 'cascade' }),
+    sourceId: text('source_id').notNull(),
+    detail: jsonb('detail').$type<AssignmentMaterial>().notNull(),
+    createdAt,
+    deletedAt: timestamp('deleted_at', { withTimezone: true, mode: 'date' }),
+  },
+  (t) => [
+    uniqueIndex('uq_agent_material_task_source').on(t.taskId, t.sourceId),
+    index('idx_agent_material_user').on(t.userId),
+  ],
+)
+
+export const agentArtifacts = pgTable(
+  'agent_artifacts',
+  {
+    id: uuid('id').primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    materialId: uuid('material_id').references(() => agentMaterials.id, { onDelete: 'cascade' }),
+    executionId: uuid('execution_id').references(() => agentExecutions.id, { onDelete: 'cascade' }),
+    storageId: uuid('storage_id'),
+    upload: boolean('upload').notNull().default(false),
+    uploadExpiresAt: timestamp('upload_expires_at', { withTimezone: true }),
+    fileId: text('file_id').notNull(),
+    name: text('name').notNull(),
+    contentType: text('content_type').notNull(),
+    size: integer('size').notNull(),
+    sha256: text('sha256'),
+    state: text('state').$type<AgentArtifact['state']>().notNull(),
+    error: text('error'),
+    runToken: uuid('run_token').notNull(),
+    createdAt,
+  },
+  (t) => [
+    uniqueIndex('uq_agent_artifact_material_file').on(t.materialId, t.fileId),
+    uniqueIndex('uq_agent_artifact_execution').on(t.executionId),
+    index('idx_agent_artifact_user').on(t.userId),
+    check('ck_agent_artifact_state', sql`${t.state} in ('pending','saved','failed','deleted')`),
+    check('ck_agent_artifact_size', sql`${t.size} >= 0`),
+    check(
+      'ck_agent_artifact_source',
+      sql`num_nonnulls(${t.materialId}, ${t.executionId}) + (${t.upload})::int = 1`,
+    ),
+    check(
+      'ck_agent_artifact_saved',
+      sql`${t.state} <> 'saved' or (${t.sha256} is not null and ${t.sha256} ~ '^[a-f0-9]{64}$')`,
+    ),
+  ],
+)
 
 // ─────────────────────────────────────────────────────────────────────────────
 // 用户与会话
@@ -76,6 +576,20 @@ export const sessions = pgTable(
     uniqueIndex('uq_sessions_token_hash').on(t.tokenHash),
     index('idx_sessions_user').on(t.userId),
   ],
+)
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 登录限流
+// ─────────────────────────────────────────────────────────────────────────────
+
+export const loginAttempts = pgTable(
+  'login_attempts',
+  {
+    key: text('key').primaryKey(),
+    windowStart: timestamp('window_start', { withTimezone: true }).notNull(),
+    attempts: integer('attempts').notNull(),
+  },
+  (t) => [index('idx_login_attempts_window').on(t.windowStart)],
 )
 
 // ─────────────────────────────────────────────────────────────────────────────

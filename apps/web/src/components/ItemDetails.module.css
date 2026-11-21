@@ -1,0 +1,71 @@
+.title {
+  font-size: var(--font-size-display);
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+.meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--c-text-secondary);
+}
+.dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: none;
+}
+.star {
+  color: var(--c-type-exam);
+}
+.facts {
+  display: grid;
+  grid-template-columns: 64px minmax(0, 1fr);
+  gap: 12px;
+  margin: 16px 0 0;
+}
+.facts dt {
+  color: var(--c-text-tertiary);
+  text-align: right;
+}
+.facts dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.section {
+  border-top: 1px solid var(--c-hairline);
+  margin-top: 16px;
+  padding-top: 16px;
+}
+.section p {
+  margin-top: 8px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--c-text-secondary);
+}
+.preparation {
+  display: flex;
+  text-align: left;
+  gap: 12px;
+  padding: 8px 0;
+  width: 100%;
+}
+.preparation span {
+  overflow-wrap: anywhere;
+}
+.actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  align-items: center;
+  width: 100%;
+}
+.spacer {
+  flex: 1;
+}
+.danger {
+  color: var(--c-danger);
+}
+.state {
+  color: var(--c-text-secondary);
+}

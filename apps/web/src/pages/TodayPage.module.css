@@ -1,17 +1,9 @@
-/*
- * 「今天」页 **只有一栏**。
- *
- * 曾经是两栏（左列表 / 右详情 340px），理由是用户当年的话：「详情面板出现在页面
- * 最底部根本不方便」。**现在这条已经不适用了** —— 用户逐轮定稿后，详情改成
- * **在那一行下面就地展开**（规格见 `docs/视图与交互设计.md` §8.3），
- * 既不挂在页面底部，也不再需要一列专用空间。所以：
- *
- *   - 右栏、`data-has-detail` 开关、`position: sticky` 全部删掉
- *   - 宽度上限保留：一行文字过长会显著降低可读性
- */
+/* 主从宽度与滚动由 SplitView 统一处理；这里保留原列表及内容节奏。 */
 .page {
   display: block;
+  width: 100%;
   max-width: 1180px;
+  container: today / inline-size;
 }
 
 .mainCol {
@@ -131,6 +123,8 @@
 }
 
 .examTitle {
+  min-width: 0;
+  overflow-wrap: anywhere;
   font-weight: 500;
 }
 
@@ -198,4 +192,11 @@
 .morningText {
   font-size: 15px;
   line-height: 1.7;
+}
+
+@container today (width < 620px) {
+  .examItem {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 4px;
+  }
 }

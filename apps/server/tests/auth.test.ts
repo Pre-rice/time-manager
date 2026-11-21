@@ -1,9 +1,10 @@
-import { randomUUID } from 'node:crypto'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { eq, like, or } from 'drizzle-orm'
+import { createHmac, randomUUID } from 'node:crypto'
+import { afterAll, describe, expect, it } from 'vitest'
+import { eq, inArray, or } from 'drizzle-orm'
 import { createApp } from '../src/app.js'
-import { users } from '../src/db/schema.js'
+import { loginAttempts, sessions, users } from '../src/db/schema.js'
 import { hashPassword, verifyPassword } from '../src/lib/password.js'
+import { createUser } from '../src/services/auth.js'
 import { hasDatabase, makeTestDeps, testDb } from './helpers.js'
 
 /**
@@ -29,6 +30,14 @@ const app = createApp(makeTestDeps())
 
 /** 本次测试建过的用户，收尾删掉（共享开发库，不留垃圾） */
 const createdUserIds: string[] = []
+const createdUsernames = new Set<string>()
+
+/** 发请求前登记精确用户名，响应中断时也只清理本轮账号。 */
+function nextUsername(): string {
+  const username = `__authtest_${randomUUID()}`
+  createdUsernames.add(username)
+  return username
+}
 
 function headers(json = true): Record<string, string> {
   return json ? { 'content-type': 'application/json' } : {}
@@ -42,7 +51,7 @@ async function registerRandom(): Promise<{
   cookie: string
   token: string
 }> {
-  const username = `__authtest_${randomUUID()}`
+  const username = nextUsername()
   const password = 'correct-horse-battery-staple'
   const res = await app.request('/api/v1/auth/register', {
     method: 'POST',
@@ -60,30 +69,67 @@ async function registerRandom(): Promise<{
   return { username, password, userId: body.user.id, cookie, token }
 }
 
-/** 本文件建的测试用户都用这两个前缀，便于兜底清理 */
-const TEST_PREFIXES = ['__authtest_', '__e2e_'] as const
-
-/**
- * 开局先清掉**上一次运行残留**的测试用户。
- *
- * 为什么需要：本文件的测试会真注册用户，靠 `afterAll` 删。但只要进程中途结束
- * （断言失败退出、被打断、`SIGINT`），`afterAll` 就可能跑不到，
- * 而这是**共享的开发库**。实测残留过 3 个 —— 所以不能只依赖收尾。
- * 前缀是随机 UUID，不会误删真实用户。
- */
-beforeAll(async () => {
-  if (!hasDatabase) return
-  await testDb.delete(users).where(or(...TEST_PREFIXES.map((p) => like(users.username, `${p}%`))))
-})
-
 afterAll(async () => {
   if (!hasDatabase) return
-  // 外键 on delete cascade 会带走各自的 session 行
-  for (const id of createdUserIds) {
-    await testDb.delete(users).where(eq(users.id, id))
-  }
-  // 再按前缀兜底一次：万一某条用例在 push 之前就抛了
-  await testDb.delete(users).where(or(...TEST_PREFIXES.map((p) => like(users.username, `${p}%`))))
+  // 外键级联收尾；禁止按前缀删除其他运行或用户创建的账号。
+  await testDb
+    .delete(users)
+    .where(or(inArray(users.id, createdUserIds), inArray(users.username, [...createdUsernames])))
+})
+
+describe.skipIf(!hasDatabase)('生产账号与登录限流', () => {
+  it('建号无会话，配额按可信来源与账号隔离，限制跨应用实例生效', async () => {
+    const username = nextUsername()
+    const password = 'admin-created-test-password'
+    const user = await createUser(testDb, username, password)
+    expect(await testDb.select().from(sessions).where(eq(sessions.userId, user.id))).toEqual([])
+    const secret = randomUUID()
+    const primaryAddress = '2001:db8:abcd:1::1'
+    const secondaryAddress = '2001:db8:abcd:2::1'
+    const keys = ['20010db8abcd0001', '20010db8abcd0002'].flatMap((source) =>
+      [[source], [source, username]].map((parts) =>
+        createHmac('sha256', secret).update(JSON.stringify(parts)).digest('hex'),
+      ),
+    )
+    const deps = makeTestDeps(testDb, {
+      env: { ...makeTestDeps().env, NODE_ENV: 'production', SESSION_SECRET: secret },
+      authClientAddress: (request) => request.headers.get('test-client-address') ?? undefined,
+    })
+    const first = createApp(deps)
+    const second = createApp(deps)
+    const login = (instance: typeof first, address: string, pw: string, suffix: number) =>
+      instance.request('/api/v1/auth/login', {
+        method: 'POST',
+        headers: {
+          ...headers(),
+          'test-client-address': address,
+          'x-forwarded-for': `192.0.2.${suffix}`,
+        },
+        body: JSON.stringify({
+          username: suffix % 2 ? username.toUpperCase() : username,
+          password: pw,
+        }),
+      })
+
+    try {
+      const attempts = await Promise.all(
+        Array.from({ length: 8 }, (_, index) =>
+          login(index % 2 ? first : second, primaryAddress, 'wrong-password', index + 1),
+        ),
+      )
+      expect(attempts.map((response) => response.status)).toEqual(Array(8).fill(401))
+      const blocked = await login(second, '2001:db8:abcd:1::2', password, 9)
+      expect(blocked.status).toBe(429)
+      expect(Number(blocked.headers.get('retry-after'))).toBeGreaterThan(0)
+      expect(blocked.headers.get('set-cookie')).toBeNull()
+      const signedIn = await login(first, secondaryAddress, password, 10)
+      expect(signedIn.status).toBe(200)
+      expect(signedIn.headers.get('set-cookie')).toContain('Secure')
+      expect(await signedIn.json()).toMatchObject({ user })
+    } finally {
+      await testDb.delete(loginAttempts).where(inArray(loginAttempts.key, keys))
+    }
+  })
 })
 
 describe.skipIf(!hasDatabase)('密码哈希', () => {
@@ -140,7 +186,7 @@ describe.skipIf(!hasDatabase)('注册', () => {
   })
 
   it('会话 Cookie 是 httpOnly + SameSite=Lax —— 否则 XSS 能偷走会话', async () => {
-    const username = `__authtest_${randomUUID()}`
+    const username = nextUsername()
     const res = await app.request('/api/v1/auth/register', {
       method: 'POST',
       headers: headers(),
@@ -167,7 +213,7 @@ describe.skipIf(!hasDatabase)('注册', () => {
     // 而不是删掉它 —— 让「邀请码这道门确实没了」这件事有东西钉着。
     // 后果已在 `docs/drafts/客户端主干与鉴权设计.md` 记下：能访问到服务的人都能注册；
     // 部署到公网前必须把门加回来。
-    const username = `__authtest_${randomUUID()}`
+    const username = nextUsername()
     const res = await app.request('/api/v1/auth/register', {
       method: 'POST',
       headers: headers(),
@@ -212,7 +258,7 @@ describe.skipIf(!hasDatabase)('注册', () => {
     //
     // ⚠️ 留着的是 `min(1)`：**空**仍然不合法（用户紧接着实测出来的要求：
     // 「怎么用户名和密码都不填就直接注册并登录了？」）。所以下面用 3 位而**不是** 0 位。
-    const username = `__authtest_${randomUUID()}`
+    const username = nextUsername()
     const res = await app.request('/api/v1/auth/register', {
       method: 'POST',
       headers: headers(),

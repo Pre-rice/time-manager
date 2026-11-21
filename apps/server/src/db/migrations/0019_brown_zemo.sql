@@ -1,0 +1,1 @@
+ALTER TABLE "agent_artifacts" ADD COLUMN "storage_id" uuid;

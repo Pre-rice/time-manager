@@ -1,0 +1,2 @@
+ALTER TABLE "agent_tasks" ADD COLUMN "automation_draft" jsonb;--> statement-breakpoint
+ALTER TABLE "agent_tasks" ADD CONSTRAINT "ck_agent_tasks_automation_draft" CHECK ("agent_tasks"."automation_draft" is null or (jsonb_typeof("agent_tasks"."automation_draft") = 'object' and "agent_tasks"."automation_draft"->>'id' is not null and jsonb_typeof("agent_tasks"."automation_draft"->'definition') = 'object' and jsonb_typeof("agent_tasks"."automation_draft"->'target') = 'object'));

@@ -2,12 +2,7 @@ import type { EventOccurrence, TaskRow } from '@tm/shared/contracts'
 import type { Clock } from '../domain/time.js'
 import { endAtOf } from '../domain/events.js'
 import { segmentOf } from '../domain/tasks.js'
-import {
-  DAY_DETAIL_HEIGHT_PX,
-  DAY_ROW_HEIGHT_PX,
-  TYPE_COLOR_VAR,
-  TYPE_LABEL,
-} from '../styles/tokens.js'
+import { DAY_ROW_HEIGHT_PX, TYPE_COLOR_VAR, TYPE_LABEL } from '../styles/tokens.js'
 import styles from './DayItemList.module.css'
 
 /**
@@ -33,11 +28,7 @@ import styles from './DayItemList.module.css'
  *   标题右边再加红色的「**逾期**」二字。用户：「下面是红色的已经看得出来了」，
  *   所以**没有「逾期待办」小节标题**。
  *
- * ## 就地展开
- *
- * 点一行 → **就在那一行下面**展开（不是右边单独一列）。展开区：
- * 只有外面一个大框、中间一条与外框同色的分隔线、下方那一半**只有一行**：
- * 左边描述（过长省略号）、右边三个按钮。同一时刻**只展开一个**（手风琴）。
+ * 点击仅选择事项；详情由页面的共享右侧面板承载，行本体不增高。
  */
 
 export interface DayItemListProps {
@@ -48,10 +39,10 @@ export interface DayItemListProps {
   clock: Clock
   /** 哪一天（业务日期串）——判断待办是否已逾期 */
   today: string
-  /** 当前展开的日程 id */
-  expandedId: string | null
-  /** 当前展开的待办 id（与 `expandedId` 分开：两种 id 空间不同，不该混成一个字段） */
-  expandedTaskId: string | null
+  /** 当前选中的日程 id */
+  selectedId: string | null
+  /** 当前选中的待办 id（与 `selectedId` 分开：两种 id 空间不同，不该混成一个字段） */
+  selectedTaskId: string | null
   parentTitleOf: (parentEventId: string) => string | null
   onToggleEvent: (occurrence: EventOccurrence) => void
   onToggleTask: (task: TaskRow) => void
@@ -72,15 +63,6 @@ export interface DayItemListProps {
    * 移动端 `TodayScreen` 早就是这套做法，这里是照它对齐。
    */
   finishedNow: Readonly<Record<string, FinishKind>>
-  /**
-   * 展开区里的三个动作。**都是可选的** —— 不传就不渲染那颗按钮。
-   * 日历页是「看某一天」的地方，不做写操作入口，所以它一个都不传。
-   */
-  onEditEvent?: (occurrence: EventOccurrence) => void
-  onEditTask?: (task: TaskRow) => void
-  onCancelTask?: (task: TaskRow) => void
-  onDeleteEvent?: (occurrence: EventOccurrence) => void
-  onDeleteTask?: (task: TaskRow) => void
   /** 正在提交中的条目 id —— 用于禁用勾选框，避免连点 */
   busyIds: readonly string[]
 }
@@ -114,18 +96,13 @@ export function DayItemList({
   tasks,
   clock,
   today,
-  expandedId,
-  expandedTaskId,
+  selectedId,
+  selectedTaskId,
   parentTitleOf,
   onToggleEvent,
   onToggleTask,
   onToggleDone,
   finishedNow,
-  onEditEvent,
-  onEditTask,
-  onCancelTask,
-  onDeleteEvent,
-  onDeleteTask,
   busyIds,
 }: DayItemListProps) {
   // 用户明确要求：无 DDL 的待办不进这个列表
@@ -174,7 +151,6 @@ export function DayItemList({
       style={
         {
           '--row-h': `${String(DAY_ROW_HEIGHT_PX)}px`,
-          '--detail-h': `${String(DAY_DETAIL_HEIGHT_PX)}px`,
         } as React.CSSProperties
       }
     >
@@ -184,7 +160,7 @@ export function DayItemList({
             <li
               key={row.occurrence.id}
               className={styles.item}
-              data-open={expandedId === row.occurrence.id ? 'true' : 'false'}
+              data-selected={selectedId === row.occurrence.id ? 'true' : 'false'}
             >
               <RowButton
                 time={row.at === null ? '全天' : timeRange(clock, row.occurrence)}
@@ -202,19 +178,12 @@ export function DayItemList({
                 overdueTag={false}
                 onClick={() => onToggleEvent(row.occurrence)}
               />
-              <Detail
-                open={expandedId === row.occurrence.id}
-                desc={row.occurrence.description}
-                onEdit={onEditEvent === undefined ? null : () => onEditEvent(row.occurrence)}
-                onCancel={null}
-                onDelete={onDeleteEvent === undefined ? null : () => onDeleteEvent(row.occurrence)}
-              />
             </li>
           ) : (
             <li
               key={row.task.id}
               className={styles.item}
-              data-open={expandedTaskId === row.task.id ? 'true' : 'false'}
+              data-selected={selectedTaskId === row.task.id ? 'true' : 'false'}
             >
               <div className={styles.rowWrap}>
                 <input
@@ -255,13 +224,6 @@ export function DayItemList({
                   onClick={() => onToggleTask(row.task)}
                 />
               </div>
-              <Detail
-                open={expandedTaskId === row.task.id}
-                desc={row.task.description}
-                onEdit={onEditTask === undefined ? null : () => onEditTask(row.task)}
-                onCancel={onCancelTask === undefined ? null : () => onCancelTask(row.task)}
-                onDelete={onDeleteTask === undefined ? null : () => onDeleteTask(row.task)}
-              />
             </li>
           ),
         )}
@@ -345,56 +307,5 @@ function RowButton({
       <span className={styles.loc}>{loc ?? ''}</span>
       <span className={styles.kind}>{kind}</span>
     </button>
-  )
-}
-
-/**
- * 展开区。**高度固定**（`--detail-h`）：行 + 这一半 = 展开后的总高。
- * 里面只有一行：左边描述（过长省略号、绝不换行），右边三个按钮。
- * 上半与下半之间那条线，颜色与外面那个框一致。
- */
-function Detail({
-  open,
-  desc,
-  onEdit,
-  onCancel,
-  onDelete,
-}: {
-  open: boolean
-  desc: string | null
-  onEdit: (() => void) | null
-  onCancel: (() => void) | null
-  onDelete: (() => void) | null
-}) {
-  return (
-    <div className={styles.reveal} inert={!open}>
-      {/* 中间这层只负责「裁剪」：高度归零时把里面的东西（含分隔线）一并裁掉 */}
-      <div className={styles.clip}>
-        <div className={styles.detail}>
-          <p className={styles.desc}>{desc ?? ''}</p>
-          <div className={styles.actions}>
-            {onEdit !== null && (
-              <button type="button" className={styles.textBtn} onClick={onEdit}>
-                编辑
-              </button>
-            )}
-            {onCancel !== null && (
-              <button type="button" className={styles.textBtn} onClick={onCancel}>
-                取消
-              </button>
-            )}
-            {onDelete !== null && (
-              <button
-                type="button"
-                className={`${styles.textBtn} ${styles.dangerBtn}`}
-                onClick={onDelete}
-              >
-                删除
-              </button>
-            )}
-          </div>
-        </div>
-      </div>
-    </div>
   )
 }

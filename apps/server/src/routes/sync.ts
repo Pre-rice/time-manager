@@ -9,7 +9,7 @@ import { requireAuth } from '../middleware/auth.js'
 import { JobsService } from '../services/jobs.js'
 import { FudanSyncService } from '../services/fudanSync.js'
 import { currentUserId, handleServiceError, ok, serializeRow } from './_shared.js'
-import type { AppDeps, AppVariables } from '../types.js'
+import type { AppVariables } from '../types.js'
 
 /**
  * 同步路由。
@@ -37,29 +37,6 @@ import type { AppDeps, AppVariables } from '../types.js'
  * （解密凭据 → CAS 认证 → 抓取 → 解析 → 落库）是**真的**。
  */
 
-/**
- * 把后台任务交给运行时。
- *
- * - 依赖容器里给了 `background`（测试、或将来注入 Serverless 的 `waitUntil`）→ 用它；
- * - 没给 → 就地 fire-and-forget。**常驻服务器（`serve.ts`）上这是有效的**；
- *   Serverless 上响应返回后进程可能被冻结，长任务会被中断 —— 那条路需要
- *   入口层注入 `waitUntil`，**当前没有接**（见 `AppDeps.background` 的注释）。
- *
- * 这里必须挂 `catch`：后台任务的异常没人接就是一条 unhandled rejection，
- * 而它连日志都不会留下。日志里只打错误的 name/message —— 抓取服务
- * 已经保证自己抛出的信息里不含凭据（见 `services/fudanSync.ts`）。
- */
-function runInBackground(deps: AppDeps, task: Promise<unknown>): void {
-  if (deps.background !== undefined) {
-    deps.background(task)
-    return
-  }
-  void task.catch((cause: unknown) => {
-    const detail = cause instanceof Error ? `${cause.name}: ${cause.message}` : String(cause)
-    console.error('[sync] 后台抓取意外失败（失败详情应已在 /sync/status 里）：', detail)
-  })
-}
-
 export const syncRoutes = new Hono<{ Variables: AppVariables }>()
   .get('/sync/status', requireAuth, async (c) => {
     try {
@@ -83,30 +60,14 @@ export const syncRoutes = new Hono<{ Variables: AppVariables }>()
     try {
       const userId = currentUserId(c)
       const deps = c.get('deps')
-      const service = new JobsService(deps)
-
-      const lease = await service.acquire(userId, 'daily_sync', 'manual')
-      if (lease.alreadyRunning) {
-        // 已有同 kind 的运行在跑 → 明确告诉用户，**不静默排队、也不假装开始**
-        return ok(
-          c,
-          triggerSyncResponseSchema.parse({
-            jobRunId: lease.run.id,
-            status: lease.run.status,
-            alreadyRunning: true,
-          }),
-        )
-      }
-
-      // 真抓取丢后台：这个响应只表示「已接受」，结果去 /sync/status 看
-      runInBackground(deps, new FudanSyncService(deps).run(userId, lease.run.id))
+      const lease = await new FudanSyncService(deps).start(userId, 'manual')
 
       return ok(
         c,
         triggerSyncResponseSchema.parse({
           jobRunId: lease.run.id,
           status: lease.run.status,
-          alreadyRunning: false,
+          alreadyRunning: lease.alreadyRunning,
         }),
       )
     } catch (cause) {

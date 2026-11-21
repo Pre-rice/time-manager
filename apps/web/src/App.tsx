@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { RuntimeProvider, useAppSnapshot, useRuntime, useStartup } from './app/runtime.js'
 import { AppShell } from './components/AppShell.js'
 import { SessionGate } from './components/SessionGate.js'
@@ -7,15 +7,14 @@ import { GoalsPage } from './pages/GoalsPage.js'
 import { SettingsPage } from './pages/SettingsPage.js'
 import { TasksPage } from './pages/TasksPage.js'
 import { TodayPage } from './pages/TodayPage.js'
+import { AssistantPage } from './pages/AssistantPage.js'
 import './styles/global.css'
 
 /**
  * 应用根 —— 只负责装配：运行时容器 + **会话门控** + 外壳 + 当前视图。
  *
- * **导航状态放在这里，不引路由库**：P1 的五个主视图是平级的，没有任何嵌套或
- * 深链需求。引 react-router 会带来一个真实成本（URL 设计、SPA 部署时的 fallback
- * 配置、Web 与桌面端 `tauri://` 协议下的路径差异），而收益为零。
- * 等真需要深链时再引，那时有明确需求可依。
+ * **导航状态放在这里，不引路由库**：平级视图用 hash 保留刷新位置，
+ * 助手刷新后直接回读历史，不重新发送要求；业务数据仍由服务端负责。
  *
  * ## 「待确认」为什么不在导航里（2026-09-13 用户决定）
  *
@@ -24,8 +23,8 @@ import './styles/global.css'
  * 待确认的事就是「今天要处理的事」，把它放进今天页的顺序里才对；
  * 而一个常驻的独立栏目，在没有待确认条目时纯属占地方。
  *
- * 所以 `ViewKey` 里没有 `'pending'`，那个页面已删除，改成
- * `components/PendingSection`（由今天页渲染，自带折叠与条数）。
+ * 所以 `ViewKey` 里没有 `'pending'`。按 2026-10-29 用户选择的甲，真实能力
+ * 接入前暂不挂载 `PendingSection`；恢复时沿用今天页最前、默认折叠与真实条数。
  *
  * ## 会话门控为什么放在这一层，而不是 `app/runtime.tsx` 里
  *
@@ -40,7 +39,11 @@ import './styles/global.css'
  * 见 `SessionGate` 里那张四种状态的映射表。
  */
 
-export type ViewKey = 'today' | 'calendar' | 'tasks' | 'goals' | 'settings'
+export type ViewKey = 'today' | 'calendar' | 'tasks' | 'goals' | 'assistant' | 'settings'
+
+const VIEWS: ViewKey[] = ['today', 'calendar', 'tasks', 'goals', 'assistant', 'settings']
+const currentView = (): ViewKey =>
+  VIEWS.find((view) => `#${view}` === window.location.hash) ?? 'today'
 
 export function App() {
   return (
@@ -54,11 +57,32 @@ function AppRoot() {
   // 启动必须在门控之外（理由见上面的组件注释）：它调一次 `client.start()`，
   // 而会话查询就是那一次里跑起来的。放进门控里会死锁在 `loading`。
   const { ready } = useStartup()
-  const [view, setView] = useState<ViewKey>('today')
+  const snapshot = useAppSnapshot()
+  const previousAccount = useRef<string | null | undefined>(undefined)
+  useEffect(() => {
+    if (snapshot.session.kind !== 'ready') return
+    const account = snapshot.session.data?.id ?? null
+    if (previousAccount.current !== undefined && previousAccount.current !== account) {
+      const url = new URL(window.location.href)
+      url.searchParams.delete('conversation')
+      window.history.replaceState(window.history.state, '', url)
+    }
+    previousAccount.current = account
+  }, [snapshot.session])
+  const [view, setView] = useState<ViewKey>(currentView)
+  useEffect(() => {
+    const readView = () => setView(currentView())
+    window.addEventListener('hashchange', readView)
+    return () => window.removeEventListener('hashchange', readView)
+  }, [])
+  const navigate = (next: ViewKey) => {
+    window.history.replaceState(null, '', `#${next}`)
+    setView(next)
+  }
 
   return (
     <SessionGate>
-      <AuthedShell view={view} onNavigate={setView} ready={ready} />
+      <AuthedShell view={view} onNavigate={navigate} ready={ready} />
     </SessionGate>
   )
 }
@@ -85,6 +109,7 @@ function AuthedShell({
 }) {
   const snapshot = useAppSnapshot()
   const { sourceKind, limitations, storage, client } = useRuntime()
+  const accountId = snapshot.session.kind === 'ready' ? snapshot.session.data?.id : undefined
 
   return (
     <AppShell
@@ -100,6 +125,7 @@ function AuthedShell({
       conflicts={snapshot.conflicts}
       onDismissWriteError={(id) => client.dismissWriteError(id)}
       onDismissConflict={(index) => client.dismissConflict(index)}
+      onRetryConflict={(index) => client.resolveConflictWithMine(index)}
       ready={ready}
     >
       {view === 'today' && <TodayPage onNavigate={onNavigate} />}
@@ -107,6 +133,13 @@ function AuthedShell({
       {view === 'tasks' && <TasksPage />}
       {view === 'goals' && <GoalsPage />}
       {view === 'settings' && <SettingsPage />}
+      {view === 'assistant' && accountId && (
+        <AssistantPage
+          key={accountId}
+          accountId={accountId}
+          onSettings={() => onNavigate('settings')}
+        />
+      )}
     </AppShell>
   )
 }

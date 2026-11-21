@@ -4,6 +4,7 @@ import {
   expandOccurrences,
   fixedOffsetSegmentFor,
   RecurrenceError,
+  retimeSeriesRule,
 } from './index.js'
 import type { ExpansionWindow, OccurrenceException } from './index.js'
 import type { EventRow } from '../contracts/index.js'
@@ -41,6 +42,53 @@ function window(startIso: string, endIso: string): ExpansionWindow {
 function starts(result: { startAt: Date }[]): string[] {
   return result.map((r) => r.startAt.toISOString())
 }
+
+describe('系列同日改钟点', () => {
+  const range = window('2026-03-01T00:00:00Z', '2026-03-24T00:00:00Z')
+  const retime = (source: ExpandableEvent) => ({
+    ...source,
+    startAt: '2026-03-02T02:00:00.000Z',
+    rrule: retimeSeriesRule(source, 3_600_000),
+  })
+
+  it('EXDATE 跟随规则钟点，独立补入及其排除保留原实际时刻', () => {
+    const source = event({
+      rrule:
+        'RRULE:FREQ=WEEKLY;COUNT=4\nEXDATE:20260309T010000Z,20260312T090000Z\nRDATE:20260312T090000Z,20260319T090000Z',
+    })
+    expect(starts(expandOccurrences(retime(source), range))).toEqual([
+      '2026-03-02T02:00:00.000Z',
+      '2026-03-16T02:00:00.000Z',
+      '2026-03-19T09:00:00.000Z',
+      '2026-03-23T02:00:00.000Z',
+    ])
+  })
+
+  it('截止恰好为末次原钟点时，改晚仍保留那一天', () => {
+    const source = event({ rrule: 'RRULE:FREQ=WEEKLY;UNTIL=20260316T010000Z' })
+    expect(starts(expandOccurrences(retime(source), range))).toEqual([
+      '2026-03-02T02:00:00.000Z',
+      '2026-03-09T02:00:00.000Z',
+      '2026-03-16T02:00:00.000Z',
+    ])
+  })
+
+  it('同一时刻既被规则生成又被补入和排除，改钟点不能复活原补入项', () => {
+    const source = event({
+      rrule: 'RRULE:FREQ=WEEKLY;COUNT=3\nEXDATE:20260309T010000Z\nRDATE:20260309T010000Z',
+    })
+    expect(starts(expandOccurrences(retime(source), range))).toEqual([
+      '2026-03-02T02:00:00.000Z',
+      '2026-03-16T02:00:00.000Z',
+    ])
+  })
+
+  it('冲突的 DTSTART 明确报错，迁移不能偷偷清掉', () => {
+    expect(() =>
+      retime(event({ rrule: 'DTSTART:20260303T090000+0800\nRRULE:FREQ=WEEKLY;COUNT=3' })),
+    ).toThrow('不是同一时刻')
+  })
+})
 
 // ─────────────────────────────────────────────────────────────────────────────
 

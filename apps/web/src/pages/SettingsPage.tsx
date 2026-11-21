@@ -6,56 +6,25 @@ import {
   useFudanCredential,
 } from '../components/FudanCredentialForm.js'
 import { SyncStatusLine } from '../components/SyncStatusLine.js'
+import { AiCredentialForm } from '../components/AiCredentialForm.js'
 import { readStoredTheme, storeTheme, type Theme } from '../theme.js'
 import styles from './SettingsPage.module.css'
 
-/**
- * 设置页 —— 五组：账号与安全 / AI / 复旦 / 提醒 / 外观。
- *
- * ## P1 的诚实状态
- *
- * 这里**大部分是真的只读展示**，因为对应的服务端能力分属 P3/P4：
- *
- * | 组 | P1 能做到的 | 什么时候能真配 |
- * |---|---|---|
- * | 账号与安全 | **真实会话状态 + 真能登出**（2026-09-14 接上） | 已完成 |
- * | AI | 显示「未配置」 | P3 接模型 |
- * | 复旦 | 同步状态 + 失败条目 + **凭据录入 / 更换 / 删除**（2026-09-14 提前做掉） | 已完成 |
- * | 提醒 | 显示「未启用」 | P2 接推送 |
- * | 外观 | **真的能切暗色模式**（第一版就做，§3.6） | 已完成 |
- *
- * 不把没实现的东西画成能用的按钮 —— 那是「假装成功」。
- *
- * ## 「账号与安全」这一组原来的那句话已经删掉（2026-09-14）
- *
- * 它原来写的是「P1 期间界面用演示数据运行，没有真实会话。登录与注册在 P4 实现。」
- * 登录界面落地之后这句话**是错的**（不是「还没做」，是「说反了」），
- * 所以换成了真实的会话状态与一个真能用的登出按钮。
- *
- * 判「登出成功了没有」**只看 `snapshot.session`**，不看 `logout()` 的返回值：
- * 数据层成功时会立刻把会话落成 `ready(null)`（`adoptSession(null)`），
- * 失败时**会话原封不动**并往 `writeErrors` 里放一条 `AUTH_ERROR_ID`。
- * 界面上因此不需要在这里再判一次 —— 会话状态本身就是结果。
- */
-
+/** 六组单页设置；布局取自用户批准的 2026-10-27 综合 RC。 */
 export function SettingsPage() {
   const { clock, client, sourceKind, storage } = useRuntime()
   const snapshot = useAppSnapshot()
   const [loggingOut, setLoggingOut] = useState(false)
-  /**
-   * 凭据这一块的状态（三态 + 展开 + 保存 / 删除）。
-   *
-   * 展开区是那一行的**兄弟块**（方案甲：在「凭据」那一行下面就地展开，
-   * 缩进对齐值列），所以「展开了没有」这一个状态必须提到这一层 ——
-   * 值列与展开区不是父子关系，见 `FudanCredentialForm` 的说明。
-   */
+  const [syncing, setSyncing] = useState(false)
+  // 状态行与原位表单共享同一控制器，不另存凭据字段。
   const credential = useFudanCredential()
-  // `clock` 供 SyncStatusLine 与下面的会话行显示时间；这里显式说明用途，避免被当成未使用
-  void clock
 
   return (
     <div className={styles.page}>
-      <h1>设置</h1>
+      <header>
+        <h1>设置</h1>
+        <p className={styles.meta}>账号、同步与使用偏好</p>
+      </header>
 
       {/* ── 账号与安全 ─────────────────────────────────────────────────── */}
       <Section title="账号与安全">
@@ -80,35 +49,23 @@ export function SettingsPage() {
 
         {snapshot.session.kind === 'failed' && (
           <Row label="当前账号">
-            <span className="danger-text">
-              无法确认登录状态（{snapshot.session.error.message}）。这不等于没登录 ——
-              是取会话这个请求本身失败了。
-            </span>
+            <span className="danger-text">无法确认登录状态：{snapshot.session.error.message}</span>
           </Row>
         )}
 
         {snapshot.session.kind === 'ready' && snapshot.session.data === null && (
           <Row label="当前账号">
-            <span className="muted">未登录。</span>
+            <span className="muted">未登录</span>
           </Row>
         )}
 
         {snapshot.session.kind === 'ready' && snapshot.session.data !== null && (
           <>
             <Row label="当前账号">
-              <span>{snapshot.session.data.username}</span>
+              <p>{snapshot.session.data.username}</p>
+              <p className={styles.meta}>已登录</p>
             </Row>
-            <Row label="登录状态">
-              <span className="muted">
-                已登录（会话有效）。
-                {/*
-                  `me` 响应里**没有**过期时刻，所以这里不显示「有效期到某天」——
-                  那一列只有 login / register 的响应才有（`loginResponseSchema.expiresAt`）。
-                  编一个 30 天的推算值就是在造数据。
-                */}
-              </span>
-            </Row>
-            <Row label="登出">
+            <Row label="退出登录">
               <div className={styles.actionRow}>
                 <button
                   type="button"
@@ -116,16 +73,13 @@ export function SettingsPage() {
                   disabled={loggingOut}
                   onClick={() => {
                     setLoggingOut(true)
-                    // 失败不在这里吞掉：数据层会往 `writeErrors` 放一条 AUTH_ERROR_ID，
-                    // 外壳顶部的提示条会把它原样显示出来。
+                    // 无论服务端结果都返回登录页；失败原因由数据层保留并在登录页显示。
                     void client.logout().finally(() => setLoggingOut(false))
                   }}
                 >
-                  {loggingOut ? '登出中…' : '登出'}
+                  {loggingOut ? '退出中…' : '退出登录'}
                 </button>
-                <span className="muted">
-                  登出只结束这个浏览器上的会话，服务端数据一条不动；本地的只读缓存也保留。
-                </span>
+                <span className="muted">退出当前浏览器，日程和待办会保留。</span>
               </div>
             </Row>
           </>
@@ -134,59 +88,39 @@ export function SettingsPage() {
 
       {/* ── AI ────────────────────────────────────────────────────────── */}
       <Section title="AI">
-        <Row label="模型配置">
-          <span className="muted">
-            未配置。AI 提取在 P3 接入（服务端调用，每个用户各自的 api_key）。
-          </span>
+        <Row label="日程 agent">
+          <AiCredentialForm />
         </Row>
       </Section>
 
       {/* ── 复旦 ──────────────────────────────────────────────────────── */}
       <Section title="复旦同步">
-        <Row label="数据来源">
-          <span>
-            {sourceKind === 'mock' ? (
-              <span className="danger-text">
-                演示数据（未连接服务端）。把网址加上 <code>?source=http</code> 可切到真接口。
-              </span>
-            ) : (
-              '真实接口'
-            )}
-          </span>
-        </Row>
-
         <Row label="同步状态">
           <SyncStatusLine
             state={snapshot.sync}
             clock={clock}
-            onSync={() => void client.triggerSync()}
-            syncing={snapshot.pendingIds.includes('sync')}
+            onSync={() => {
+              setSyncing(true)
+              void client.triggerSync().finally(() => setSyncing(false))
+            }}
+            syncing={syncing || snapshot.pendingIds.includes('sync')}
             onRetryLoad={() => void client.refreshAll()}
           />
+          <p className={styles.meta}>教务课表、考试与 eLearning 作业</p>
         </Row>
 
-        <Row label="凭据">
+        <Row label="复旦凭据">
           <FudanCredentialStatus credential={credential} />
+          <p className={styles.meta}>同步时使用，不显示已保存的学号和密码。</p>
+          {credential.open && <FudanCredentialForm credential={credential} />}
         </Row>
-
-        {/*
-          ⚠️ **凭据这一块里没有同步按钮**（用户明确决定）：
-          「同步」只留上面「同步状态」那一行里已有的那一个，
-          所以 `SyncStatusLine` 那一行连一个字都没动。
-          凭据区里的动作只有 `保存` / `取消` / `删除凭据`（删除仅已录入时出现）。
-        */}
-        {credential.open && <FudanCredentialForm credential={credential} />}
       </Section>
 
       {/* ── 提醒 ──────────────────────────────────────────────────────── */}
       <Section title="提醒">
-        <Row label="早安推送">
-          <span className="muted">
-            未启用。链路是「服务端凌晨 04:00 生成 → 推送下发 → 手机本地通知 07:00 弹出」（P2）。
-          </span>
-        </Row>
-        <Row label="日程提醒">
-          <span className="muted">未启用。手机端本地通知在 P1-D 实现。</span>
+        <Row label="早安与日程">
+          <p className={styles.unavailable}>暂不可用</p>
+          <p className={styles.meta}>提醒功能开放后可在这里设置。</p>
         </Row>
       </Section>
 
@@ -199,20 +133,18 @@ export function SettingsPage() {
 
       {/* ── 数据与同步（**必须做**，不是锦上添花） ──────────────────────── */}
       <Section title="数据与同步">
-        <Row label="本地缓存">
+        <Row label="数据来源">
+          <p>{sourceKind === 'mock' ? '演示数据' : '服务端数据'}</p>
+          {sourceKind === 'mock' && <p className={styles.meta}>仅用于预览，刷新页面后会还原。</p>}
+        </Row>
+
+        <Row label="本地副本">
           <span>
             {storage.degraded ? (
               <span className="danger-text">{storage.degradedReason}</span>
             ) : (
-              '正常（IndexedDB）'
+              '正常'
             )}
-          </span>
-        </Row>
-
-        <Row label="缓存策略">
-          <span className="muted">
-            只读缓存 + 乐观更新。缓存带 <code>schemaVersion</code>，与当前版本不一致时
-            <strong>整份丢弃</strong>并重新拉取（不硬读旧结构）。
           </span>
         </Row>
 
@@ -226,17 +158,15 @@ export function SettingsPage() {
           </Row>
         )}
 
-        <Row label="清空本地缓存">
-          <div className={styles.actionRow}>
-            <button
-              type="button"
-              className="btn-quiet"
-              onClick={() => void client.clearCache().then(() => client.refreshAll())}
-            >
-              清空并重新拉取
-            </button>
-            <span className="muted">清掉的只是本地副本，服务端数据不受影响。</span>
-          </div>
+        <Row label="重新加载">
+          <button
+            type="button"
+            className="btn-quiet"
+            onClick={() => void client.clearCache().then(() => client.refreshAll())}
+          >
+            清空缓存并重新加载
+          </button>
+          <p className={styles.meta}>保存在服务端的日程和待办会保留。</p>
         </Row>
       </Section>
     </div>
@@ -245,8 +175,8 @@ export function SettingsPage() {
 
 function Section({ title, children }: { title: string; children: ReactNode }) {
   return (
-    <section className={styles.section}>
-      <h2 className="section-title">{title}</h2>
+    <section className={styles.section} aria-label={title}>
+      <h2 className={`section-title ${styles.sectionTitle}`}>{title}</h2>
       <div className={styles.rows}>{children}</div>
     </section>
   )
@@ -277,6 +207,7 @@ function ThemeSwitch() {
           key={option}
           type="button"
           className={theme === option ? 'btn-primary' : 'btn-quiet'}
+          aria-pressed={theme === option}
           onClick={() => {
             storeTheme(option)
             setTheme(option)

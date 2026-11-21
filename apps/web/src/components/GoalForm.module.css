@@ -1,0 +1,24 @@
+.form {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.measure {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: 76px;
+  font-size: var(--font-size-label);
+}
+
+.measure input {
+  margin: 0;
+  accent-color: var(--c-accent);
+}
+
+@media (max-width: 760px) {
+  .measure {
+    margin-left: 64px;
+  }
+}

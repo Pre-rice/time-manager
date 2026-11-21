@@ -1,8 +1,8 @@
 import { constants, generateKeyPairSync, privateDecrypt } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
-import { describe, expect, it } from 'vitest'
-import { FUDAN_IDP, JW_TARGET, authenticate } from './auth.js'
+import { describe, expect, it, vi } from 'vitest'
+import { FUDAN_IDP, JW_TARGET, ELEARNING_TARGET, authenticate } from './auth.js'
 import { FudanAuthError, FudanFetchError } from './errors.js'
 
 /**
@@ -155,6 +155,163 @@ function makeServer(options: StubOptions = {}): {
 }
 
 describe('authenticate —— 新版统一身份认证', () => {
+  it('学校写入只向受控同源POST附加真实会话CSRF，拒绝其他目标且断线不重发', async () => {
+    const server = makeServer()
+    const writes: { url: string; init: RequestInit }[] = []
+    const session = await authenticate({
+      username: USERNAME,
+      password: PASSWORD,
+      target: ELEARNING_TARGET,
+      fetchImpl: async (input, init) => {
+        const url = String(input)
+        if (url.includes('/submissions')) {
+          writes.push({ url, init: init! })
+          throw new Error('协议夹具：POST断线')
+        }
+        if (url === ELEARNING_TARGET.probeUrl)
+          return new Response('{}', {
+            headers: { 'set-cookie': '_csrf_token=fixture%2Bcsrf; Path=/' },
+          })
+        const response = await server.fetchImpl(
+          url
+            .replace(ELEARNING_TARGET.serviceUrl, JW_TARGET.serviceUrl)
+            .replace(ELEARNING_TARGET.baseUrl, JW_TARGET.baseUrl),
+          init,
+        )
+        const location = response.headers.get('location')
+        if (!location) return response
+        const headers = new Headers(response.headers)
+        headers.set(
+          'location',
+          location
+            .replace(JW_TARGET.serviceUrl, ELEARNING_TARGET.serviceUrl)
+            .replace(JW_TARGET.baseUrl, ELEARNING_TARGET.baseUrl),
+        )
+        return new Response(response.body, { status: response.status, headers })
+      },
+    })
+    const signal = new AbortController().signal
+    for (const url of [
+      'https://example.com/api/v1/courses/12/assignments/34/submissions',
+      ELEARNING_TARGET.baseUrl + '/api/v1/courses/12/assignments/34',
+      'https://other@elearning.fudan.edu.cn/api/v1/courses/12/assignments/34/submissions',
+    ])
+      await expect(session.schoolRequest!(url, { method: 'POST' }, signal)).rejects.toThrow(
+        '受控提交接口',
+      )
+    const url = ELEARNING_TARGET.baseUrl + '/api/v1/courses/12/assignments/34/submissions'
+    await expect(session.schoolRequest!(url, { method: 'GET' }, signal)).rejects.toThrow(
+      '明确的POST',
+    )
+    expect(writes).toHaveLength(0)
+    await expect(
+      session.schoolRequest!(url, { method: 'POST', body: 'payload' }, signal),
+    ).rejects.toThrow('POST断线')
+    expect(writes).toHaveLength(1)
+    const headers = new Headers(writes[0]!.init.headers)
+    expect(headers.get('x-csrf-token')).toBe('fixture+csrf')
+    expect(headers.get('origin')).toBe(ELEARNING_TARGET.baseUrl)
+    expect(headers.get('cookie')).toContain('_csrf_token=fixture%2Bcsrf')
+    expect(writes[0]!.init.redirect).toBe('manual')
+  })
+  it('附件收到响应头后可持续传输超过默认请求时限', async () => {
+    const server = makeServer()
+    let body!: ReadableStreamDefaultController<Uint8Array>
+    let signal!: AbortSignal
+    const session = await authenticate({
+      username: USERNAME,
+      password: PASSWORD,
+      fetchImpl: async (url, init) => {
+        if (String(url).endsWith('/files/56/download')) {
+          signal = init!.signal!
+          return new Response(
+            new ReadableStream<Uint8Array>({
+              start(controller) {
+                body = controller
+                signal.addEventListener('abort', () => controller.error(signal.reason), {
+                  once: true,
+                })
+              },
+            }),
+          )
+        }
+        return server.fetchImpl(url, init)
+      },
+    })
+    vi.useFakeTimers()
+    try {
+      const response = await session.fetchBinary(
+        `${JW_TARGET.baseUrl}/files/56/download`,
+        new AbortController().signal,
+      )
+      await vi.advanceTimersByTimeAsync(90_000)
+      expect(signal.aborted).toBe(false)
+      body.enqueue(new TextEncoder().encode('持续传输的原件'))
+      body.close()
+      expect(await response.text()).toBe('持续传输的原件')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('附件一直拿不到响应头时明确返回超时', async () => {
+    const server = makeServer()
+    const session = await authenticate({
+      username: USERNAME,
+      password: PASSWORD,
+      fetchImpl: (url, init) =>
+        String(url).endsWith('/files/56/download')
+          ? new Promise<Response>((_resolve, reject) => {
+              init!.signal!.addEventListener('abort', () => reject(init!.signal!.reason), {
+                once: true,
+              })
+            })
+          : server.fetchImpl(url, init),
+    })
+    vi.useFakeTimers()
+    try {
+      const rejected = expect(
+        session.fetchBinary(`${JW_TARGET.baseUrl}/files/56/download`, new AbortController().signal),
+      ).rejects.toThrow('等待附件响应头超时')
+      await vi.advanceTimersByTimeAsync(30_000)
+      await rejected
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('附件正文等待仍接受调用方停止', async () => {
+    const server = makeServer()
+    const session = await authenticate({
+      username: USERNAME,
+      password: PASSWORD,
+      fetchImpl: (url, init) =>
+        String(url).endsWith('/files/56/download')
+          ? Promise.resolve(
+              new Response(
+                new ReadableStream<Uint8Array>({
+                  start(controller) {
+                    init!.signal!.addEventListener(
+                      'abort',
+                      () => controller.error(init!.signal!.reason),
+                      { once: true },
+                    )
+                  },
+                }),
+              ),
+            )
+          : server.fetchImpl(url, init),
+    })
+    const controller = new AbortController()
+    const response = await session.fetchBinary(
+      `${JW_TARGET.baseUrl}/files/56/download`,
+      controller.signal,
+    )
+    const rejected = expect(response.arrayBuffer()).rejects.toThrow('用户停止')
+    controller.abort(new Error('用户停止'))
+    await rejected
+  })
+
   it('走完 9 步，并且**密码真的是用公钥加密后提交的**', async () => {
     const server = makeServer()
     const session = await authenticate({

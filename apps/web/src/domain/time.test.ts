@@ -11,6 +11,7 @@ import {
 } from '../domain/time.js'
 import { createMockApiClient } from '../data/mock/mockApiClient.js'
 import type { Clock } from '../domain/time.js'
+import { monthGridRange as gridRange } from './month.js'
 
 /**
  * 「第几教学周」—— 今天页标题下面那行。
@@ -129,15 +130,6 @@ describe('daysInMonth —— 闰年', () => {
 })
 
 describe('月视图网格覆盖范围（与 CalendarPage 同口径）', () => {
-  /** 复刻 `CalendarPage.monthGridRange` 的算法 */
-  function gridRange(anchorDate: string): { from: string; to: string } {
-    const monthStart = `${anchorDate.slice(0, 7)}-01`
-    const from = startOfWeek(monthStart)
-    const lastDay = daysInMonth(Number(anchorDate.slice(0, 4)), Number(anchorDate.slice(5, 7)))
-    const monthEnd = `${anchorDate.slice(0, 7)}-${String(lastDay).padStart(2, '0')}`
-    return { from, to: addDays(startOfWeek(monthEnd), 6) }
-  }
-
   it('**任何一天作为锚点，当月 1 号与最后一天都在网格内**', () => {
     const anchors = [
       '2026-01-01',

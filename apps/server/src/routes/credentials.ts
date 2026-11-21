@@ -2,6 +2,8 @@ import { Hono } from 'hono'
 import { zValidator } from '@hono/zod-validator'
 import {
   credentialStatusResponseSchema,
+  aiCredentialStatusResponseSchema,
+  putAiCredentialRequestSchema,
   deleteCredentialResponseSchema,
   putFudanCredentialRequestSchema,
   type CredentialStatusResponse,
@@ -49,6 +51,38 @@ import type { AppVariables } from '../types.js'
  * 规则描述，但**不含字段值**），也符合这条纪律。
  */
 export const credentialsRoutes = new Hono<{ Variables: AppVariables }>()
+  .put(
+    '/credentials/ai',
+    requireAuth,
+    zValidator('json', putAiCredentialRequestSchema, checkValidation),
+    async (c) => {
+      try {
+        const credential = await new CredentialsService(c.get('deps')).putAi(
+          currentUserId(c),
+          c.req.valid('json'),
+        )
+        return ok(c, aiCredentialStatusResponseSchema.parse({ credential }))
+      } catch (cause) {
+        return handleServiceError(c, cause)
+      }
+    },
+  )
+  .get('/credentials/ai', requireAuth, async (c) => {
+    try {
+      const credential = await new CredentialsService(c.get('deps')).statusAi(currentUserId(c))
+      return ok(c, aiCredentialStatusResponseSchema.parse({ credential }))
+    } catch (cause) {
+      return handleServiceError(c, cause)
+    }
+  })
+  .delete('/credentials/ai', requireAuth, async (c) => {
+    try {
+      await new CredentialsService(c.get('deps')).deleteAi(currentUserId(c))
+      return ok(c, deleteCredentialResponseSchema.parse({ ok: true }))
+    } catch (cause) {
+      return handleServiceError(c, cause)
+    }
+  })
   // ── 写入（首次配置与改密码是同一个动作）────────────────────────────────
   .put(
     '/credentials/fudan',

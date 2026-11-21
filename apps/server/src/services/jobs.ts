@@ -22,7 +22,7 @@
  *   截断必须留痕，否则「看起来像完整内容」比不存更糟
  * - `finish` 只要该次运行有失败条目，状态就**不能是 `success`**（规则 4）
  */
-import { and, desc, eq, isNull, lt, sql } from 'drizzle-orm'
+import { and, desc, eq, isNull, lt, sql, type SQL } from 'drizzle-orm'
 import { ingestFailures, jobRuns } from '../db/schema.js'
 import type {
   Failure,
@@ -117,7 +117,7 @@ export class JobsService {
    * 为什么不删掉：删了就看不出「有一次运行失踪了」。
    * 标成 `failed` + `error_summary` 才能让人在同步状态里看见它。
    */
-  private async reapExpiredLeases(userId: string | null, kind: JobKind): Promise<void> {
+  async reapExpiredLeases(userId: string | null, kind: JobKind): Promise<void> {
     const deadline = new Date(Date.now() - LEASE_MS)
     await this.db
       .update(jobRuns)
@@ -148,7 +148,11 @@ export class JobsService {
   async finish(
     runId: string,
     status: Exclude<JobStatus, 'running'>,
-    options: { stats?: RunStats; errorSummary?: string } = {},
+    options: {
+      stats?: RunStats
+      errorSummary?: string
+      successEffects?: { userId: string; statements: SQL[] }
+    } = {},
   ): Promise<JobRun> {
     const failureCount = await this.countFailures(runId)
 
@@ -163,7 +167,7 @@ export class JobsService {
       errorSummary = errorSummary === null ? downgrade : `${errorSummary}；${downgrade}`
     }
 
-    const updated = await this.db
+    const update = this.db
       .update(jobRuns)
       .set({
         status: finalStatus,
@@ -173,6 +177,18 @@ export class JobsService {
       })
       .where(eq(jobRuns.id, runId))
       .returning()
+
+    // 完整同步的发现事实与success在同一事务中可见；任一语句失败全部回滚。
+    const effects = finalStatus === 'success' ? options.successEffects : undefined
+    const updated = effects
+      ? (
+          await this.db.batch([
+            this.db.execute(sql`select id from users where id=${effects.userId}::uuid for update`),
+            update,
+            ...effects.statements.map((statement) => this.db.execute(statement)),
+          ])
+        )[1]
+      : await update
 
     const row = updated[0]
     if (row === undefined) throw new Error(`finish：找不到运行 ${runId}（这不该发生）`)
@@ -231,6 +247,28 @@ export class JobsService {
     return rows[0]?.count ?? 0
   }
 
+  async readSyncRun(userId: string, runId: string) {
+    const [run] = await this.db
+      .select()
+      .from(jobRuns)
+      .where(and(eq(jobRuns.userId, userId), eq(jobRuns.kind, 'daily_sync'), eq(jobRuns.id, runId)))
+    return run ? toJobRun(run) : null
+  }
+
+  async syncFailureReasons(runId: string) {
+    const reasons = await this.db
+      .select({
+        source: ingestFailures.source,
+        stage: ingestFailures.stage,
+        message: ingestFailures.message,
+      })
+      .from(ingestFailures)
+      .where(eq(ingestFailures.jobRunId, runId))
+      .orderBy(desc(ingestFailures.createdAt), desc(ingestFailures.id))
+      .limit(3)
+    return reasons.map((reason) => ({ ...reason, message: reason.message.slice(0, 500) }))
+  }
+
   /**
    * 同步状态 —— 客户端据此回答三个问题：
    * 「数据是什么时候的」「上次同步成功了吗」「失败原因是什么」。
@@ -243,6 +281,8 @@ export class JobsService {
     failures: Failure[]
     running: boolean
   }> {
+    // 响应后的任务若被平台中断，状态轮询本身也应回收租约，否则按钮会永久显示同步中。
+    await this.reapExpiredLeases(userId, 'daily_sync')
     const runs = await this.db
       .select()
       .from(jobRuns)

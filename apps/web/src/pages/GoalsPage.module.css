@@ -1,103 +1,200 @@
 .page {
   display: flex;
   flex-direction: column;
-  gap: 24px;
-  max-width: 900px;
+  gap: 32px;
+  max-width: 960px;
+  min-width: 0;
 }
-
-.header {
+.header,
+.sectionHead {
   display: flex;
-  align-items: center;
   justify-content: space-between;
   gap: 16px;
+  align-items: flex-start;
 }
-
-.cards {
+.header > button {
+  flex: none;
+}
+.summary,
+.description,
+.percentage,
+.target {
+  color: var(--c-text-tertiary);
+  font-size: var(--font-size-label);
+}
+.summary,
+.description {
+  margin-top: 4px;
+}
+.description {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.sectionHead {
+  align-items: center;
+  margin-bottom: 8px;
+}
+.count {
+  margin-left: 8px;
+  font-weight: 400;
+  color: var(--c-text-tertiary);
+}
+.columnCaption {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
-  gap: 12px;
+  grid-template-columns: 184px 160px;
+  gap: 24px;
+  font-size: var(--font-size-label);
+  color: var(--c-text-tertiary);
 }
-
-.card {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  border: 1px solid var(--c-hairline);
-  border-radius: var(--radius-card);
-  background: var(--c-card);
-  padding: 16px;
+.goalRow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 184px 160px;
+  gap: 24px;
+  align-items: center;
+  padding: 24px 0;
+  border-top: 1px solid var(--c-hairline);
+  min-width: 0;
 }
-
-.cardHead {
+.copy,
+.metric {
+  min-width: 0;
+}
+.goalTitle {
+  display: block;
+  padding: 0;
+  text-align: left;
+  font-size: var(--font-size-title);
+  font-weight: 500;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.goalTitle:hover:not(:disabled) {
+  color: var(--c-accent);
+}
+.metricLine {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
   gap: 8px;
+  flex-wrap: wrap;
 }
-
-.cardTitle {
-  font-weight: 500;
-  text-align: left;
+.metricLine > span {
+  overflow-wrap: anywhere;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
-
-.cardTitle:hover {
-  color: var(--c-accent);
+.current {
+  font-size: var(--font-size-title);
+  font-weight: 500;
 }
-
-.progressText {
-  font-size: var(--font-size-label);
-  color: var(--c-text-secondary);
-  font-variant-numeric: tabular-nums;
-  flex: none;
-}
-
 .track {
   height: 4px;
+  background: var(--c-hairline);
   border-radius: 2px;
-  background: var(--c-card-sunken);
+  margin-top: 8px;
   overflow: hidden;
 }
-
-/* 进度条用强调色 —— 它是「可点的、有语义的」，
-   但注意：强调色只该在「现在线 / 主按钮 / 选中态」三处；
-   进度条属于第四处。**这一点已记入报告**，若用户认为越界，改成中性墨灰即可。 */
 .fill {
   height: 100%;
-  background: var(--c-accent);
+  background: var(--c-text-secondary);
   border-radius: 2px;
-  transition: width 200ms ease;
+  transition: width var(--dur-detail) var(--ease);
 }
-
-.percent {
-  font-size: 11px;
-  color: var(--c-text-tertiary);
-  font-variant-numeric: tabular-nums;
-}
-
-.cardActions {
+.rowActions {
   display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-top: auto;
+  justify-content: flex-end;
+  gap: 16px;
+  flex-wrap: wrap;
 }
-
-.cardDesc {
-  font-size: 11px;
-  color: var(--c-text-tertiary);
-  margin-left: auto;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .doneSection {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
   border-top: 1px solid var(--c-hairline);
   padding-top: 16px;
+}
+.doneToggle {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  text-align: left;
+  margin-bottom: 8px;
+}
+.doneToggle .count {
+  margin-left: 0;
+}
+.empty {
+  padding: 32px 0;
+  border-top: 1px solid var(--c-hairline);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  align-items: flex-start;
+}
+.empty h2 {
+  font-size: var(--font-size-body);
+  font-weight: 500;
+}
+.noActive {
+  padding: 24px 0;
+  border-top: 1px solid var(--c-hairline);
+  color: var(--c-text-tertiary);
+}
+.recordEditor {
+  grid-column: 1 / -1;
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  flex-wrap: wrap;
+  padding-top: 4px;
+}
+.recordInput {
+  width: 112px;
+}
+.recordEditor label {
+  color: var(--c-text-secondary);
+}
+.recordHint {
+  font-size: var(--font-size-label);
+}
+.recordFeedback {
+  flex-basis: 100%;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.detailTitle {
+  font-size: var(--font-size-title);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 1024px) {
+  .goalRow {
+    grid-template-columns: minmax(0, 1fr) 160px;
+    gap: 16px;
+  }
+  .rowActions {
+    grid-column: 1 / -1;
+    justify-content: flex-start;
+  }
+  .columnCaption {
+    display: none;
+  }
+}
+@media (max-width: 600px) {
+  .page {
+    gap: 24px;
+  }
+  .goalRow {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 16px;
+  }
+  .rowActions {
+    grid-column: auto;
+  }
+  .metricLine {
+    justify-content: flex-start;
+    gap: 16px;
+  }
+  .recordEditor {
+    align-items: center;
+  }
+  .recordEditor label {
+    flex-basis: 100%;
+  }
 }

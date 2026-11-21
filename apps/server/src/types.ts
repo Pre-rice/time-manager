@@ -3,6 +3,59 @@ import type { Env } from './env.js'
 import type { BusinessTimeZone } from '@tm/shared'
 import type { fetchFudanData } from '@tm/shared/fudan/fetch'
 import type { fetchElearningData } from '@tm/shared/elearning/fetch'
+import type { authenticate } from '@tm/shared/elearning/fetch'
+import type { LanguageModel, ModelMessage } from 'ai'
+import type { AgentDevicesService } from './services/agent/devices.js'
+import type {
+  AgentArtifact,
+  AgentDevice,
+  AgentExecutionSpec,
+  AgentQueryResponse,
+  AgentToolPolicy,
+  ItemCommand,
+} from '@tm/shared/contracts'
+
+export type AgentToolTarget = {
+  deviceId: string
+  workspaceId: string
+  workspace: { id: string; path: string }
+  policy: AgentToolPolicy
+}
+
+export type AgentPendingCall = {
+  id: string
+  toolCallId: string
+  at: string
+  permission?: import('@tm/shared/contracts').AgentPermission
+  spec:
+    | AgentExecutionSpec
+    | { kind: 'material_download'; materialId: string; fileId: string }
+    | { kind: 'sync_fudan' }
+  syncRunId?: string
+  download?: {
+    token: string
+    expiresAt: string
+    status: 'running' | 'succeeded' | 'failed'
+    result: AgentArtifact | null
+    error: Record<string, unknown> | null
+    terminal: boolean
+  }
+}
+
+/** 模型在外部工具边界保存状态；恢复只消费持久结果，不重发未知命令。 */
+export type AgentModelState = {
+  messages: ModelMessage[]
+  pending: AgentPendingCall[]
+  target: AgentToolTarget | null
+  plan: ItemCommand[] | null
+  intent: 'preview' | 'execute'
+  trace: AgentQueryResponse['tools']
+  usage: AgentQueryResponse['usage']
+  stepOffset: number
+  consecutiveFailures: number
+  summary: string | null
+  stream: boolean
+}
 
 /**
  * 应用依赖容器 —— 通过 Hono 的 context 传递，不用模块级单例。
@@ -39,14 +92,24 @@ export type ElearningFetchFn = typeof fetchElearningData
  * 抓取要几十秒，`POST /sync/fudan` 的契约是「**已被接受**，不是已完成」
  * （`triggerSyncResponseSchema`），所以抓取不能挂在请求上等它跑完。
  *
- * 传了就用它（测试里用来把后台任务收起来 `await`，Vercel 入口将来可以传运行时的
- * `waitUntil`）；不传则由路由层就地 fire-and-forget —— **常驻服务器
- * （`serve.ts`）上这是有效的**，但在 Serverless 上响应返回后进程可能被冻结，
- * 长任务会被中断。这条限制如实写在这里：**当前没有接 `waitUntil`**。
+ * Vercel 入口适配到 `waitUntil`，测试收集任务后明确等待；常驻 Node 不传时，
+ * 通用提交器持有 Promise 并记录意外异常。业务代码不直接引用平台库。
  */
 export type BackgroundRunner = (task: Promise<unknown>) => void
 
 export interface AppDeps {
+  /** 仅由显式启用的 Windows 本机常驻入口注入。 */
+  localWorkspaces?: {
+    origin: URL
+    listPolicies(userId: string, devices: AgentDevice[]): Promise<Record<string, AgentToolPolicy>>
+    setPolicy(userId: string, device: AgentDevice, policy: AgentToolPolicy): Promise<void>
+    select(
+      devices: AgentDevicesService,
+      userId: string,
+      sessionId: string,
+      signal: AbortSignal,
+    ): Promise<{ device: AgentDevice; workspaceId: string; policy: AgentToolPolicy } | null>
+  }
   db: Database
   env: Env
   /** 业务时区换算器 —— 全项目唯一做「UTC ↔ 业务日期」换算的地方 */
@@ -55,8 +118,14 @@ export interface AppDeps {
   fudanFetch?: FudanFetchFn
   /** eLearning 抓取函数（不传 = 真的走网络，见 `ElearningFetchFn`） */
   elearningFetch?: ElearningFetchFn
-  /** 后台任务的执行方式（不传 = 就地 fire-and-forget，见 `BackgroundRunner`） */
+  /** 后台任务的执行方式（不传 = 常驻 Node 直接执行，见 `BackgroundRunner`） */
   background?: BackgroundRunner
+  authClientAddress?: (request: Request) => string | undefined
+  /** 模型协议级替身用于验证工具循环；不传时直连用户配置的 DeepSeek。 */
+  agentModel?: LanguageModel
+  /** 资料获取的认证及外域响应可注入；生产沿用真实 SSO 与受控公网连接器。 */
+  elearningAuthenticate?: typeof authenticate
+  materialExternalFetch?: typeof fetch
 }
 
 /** Hono 的 Variables 映射：middleware 写入、handler 读取的东西放这里 */
@@ -64,4 +133,7 @@ export interface AppVariables {
   deps: AppDeps
   /** 鉴权中间件解析出的当前用户 id */
   userId: string
+  sessionId: string
+  /** 仅 runner 协议鉴权设置，不授予用户会话权限。 */
+  runnerIdentity: import('./services/agent/devices.js').AgentDeviceIdentity
 }

@@ -1,5 +1,6 @@
 node_modules/
 .pnpm-store/
+/.vercel/
 
 # 构建产物
 dist/

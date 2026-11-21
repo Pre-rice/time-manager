@@ -77,6 +77,7 @@ export const ELEARNING_TARGET: FudanServiceTarget = {
 export interface FudanSessionOptions {
   username: string
   password: string
+  signal?: AbortSignal
   /** 换票据的业务系统。**不传 = 教务**（既有调用方行为不变） */
   target?: FudanServiceTarget
   /** 覆盖 IdP 地址（测试用；生产不传） */
@@ -95,6 +96,8 @@ export interface FudanSessionOptions {
 /** 一次已认证的会话。**不可序列化复用** —— 复旦的登录态只有 2 小时 */
 export interface FudanSession {
   readonly target: FudanServiceTarget
+  /** 仅当前业务原点的原始响应；30秒默认限时只等响应头，正文由调用方控制停止。 */
+  fetchBinary(url: string, signal: AbortSignal): Promise<Response>
   /** 拿一个页面（自动带 cookie；被重定向回登录页会抛 `FudanAuthError`） */
   fetchText(url: string, context: string): Promise<string>
   /** 拿一个 JSON 接口（返回体不是 JSON 即报错，附原文） */
@@ -109,6 +112,8 @@ export interface FudanSession {
   fetchJsonPage(url: string, context: string): Promise<{ body: unknown; nextUrl: string | null }>
   /** 当前持有的 cookie（调试用；**不要**落库或打日志） */
   cookieHeader(): string
+  /** 受控学校写入，不跟随POST重定向、不重试；外域不可使用本能力。 */
+  schoolRequest?(url: string, init: RequestInit, signal: AbortSignal): Promise<Response>
 }
 
 const DEFAULT_TIMEOUT_MS = 30_000
@@ -134,7 +139,12 @@ export async function authenticate(options: FudanSessionOptions): Promise<FudanS
   }
   const fetchImpl: typeof fetch = resolved
 
-  async function request(url: string, init: RequestInit, context: string): Promise<Response> {
+  async function request(
+    url: string,
+    init: RequestInit,
+    context: string,
+    headersOnly = false,
+  ): Promise<Response> {
     const headers = new Headers(init.headers)
     const cookie = jar.header()
     if (cookie.length > 0) headers.set('cookie', cookie)
@@ -145,6 +155,14 @@ export async function authenticate(options: FudanSessionOptions): Promise<FudanS
       )
     }
 
+    // 附件可能持续传输很久，取得响应头后撤掉请求计时，仍保留调用方的停止信号。
+    const headerTimeout = headersOnly ? new AbortController() : null
+    const timer = headerTimeout
+      ? setTimeout(
+          () => headerTimeout.abort(new DOMException('等待附件响应头超时', 'TimeoutError')),
+          timeoutMs,
+        )
+      : undefined
     let response: Response
     try {
       response = await fetchImpl(url, {
@@ -152,13 +170,19 @@ export async function authenticate(options: FudanSessionOptions): Promise<FudanS
         headers,
         // 手动跟随：每一步都要读 Set-Cookie 与 Location
         redirect: 'manual',
-        signal: AbortSignal.timeout(timeoutMs),
+        signal: AbortSignal.any([
+          headerTimeout?.signal ?? AbortSignal.timeout(timeoutMs),
+          ...(options.signal ? [options.signal] : []),
+          ...(init.signal ? [init.signal] : []),
+        ]),
       })
     } catch (cause) {
       throw new FudanFetchError(
         `${context}：请求失败（${cause instanceof Error ? cause.message : String(cause)}）`,
         { source: 'fudan_course', cause, itemRef: url },
       )
+    } finally {
+      clearTimeout(timer)
     }
 
     jar.absorb(response)
@@ -497,7 +521,29 @@ export async function authenticate(options: FudanSessionOptions): Promise<FudanS
   }
 
   return {
+    schoolRequest: async (url, init, signal) => {
+      const address = new URL(url)
+      const origin = new URL(target.baseUrl).origin
+      if (target.baseUrl !== ELEARNING_TARGET.baseUrl || address.origin !== origin ||
+          address.username || address.password ||
+          !(/^\/api\/v1\/courses\/\d+\/assignments\/\d+\/submissions(?:\/\d+\/files|\/self\/files)?$/.test(address.pathname) ||
+            /^\/files_api(?:\/|$)/.test(address.pathname)))
+        throw new FudanFetchError('学校写入目标不属于受控提交接口', { itemRef: address.origin + address.pathname })
+      if (init.method !== 'POST')
+        throw new FudanFetchError('学校写入仅接受明确的POST，不自动改写请求', {})
+      const cookie = jar.header().split(';').map(value => value.trim()).find(value => value.startsWith('_csrf_token='))
+      if (!cookie) throw new FudanAuthError('学校会话缺少CSRF值，未发送写入请求', {})
+      const headers = new Headers(init.headers)
+      headers.set('x-csrf-token', decodeURIComponent(cookie.slice('_csrf_token='.length)))
+      headers.set('origin', origin)
+      return request(url, { ...init, headers, signal }, '学校受控提交', true)
+    },
     target,
+    fetchBinary: (url, signal) => {
+      if (new URL(url).origin !== new URL(target.baseUrl).origin)
+        throw new FudanFetchError('文件请求不属于当前业务原点', { source: 'fudan_elearning' })
+      return request(url, { signal }, '下载业务附件', true)
+    },
     fetchText,
     fetchJson,
     fetchJsonPage,

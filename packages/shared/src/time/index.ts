@@ -56,6 +56,18 @@ export function compareBusinessDate(a: BusinessDate, b: BusinessDate): -1 | 0 | 
   return 0
 }
 
+/** 对纯业务日期做日历加减，不以固定24小时跨越时区边界。 */
+export function shiftBusinessDate(date: BusinessDate, days: number): BusinessDate {
+  if (!Number.isInteger(days)) throw new Error('业务日期的偏移天数必须为整数')
+  const shifted = new Date(0)
+  shifted.setUTCFullYear(date.year, date.month - 1, date.day + days)
+  return {
+    year: shifted.getUTCFullYear(),
+    month: shifted.getUTCMonth() + 1,
+    day: shifted.getUTCDate(),
+  }
+}
+
 export interface BusinessTimeZone {
   /** IANA 时区标识，例如 Asia/Shanghai */
   readonly tzid: string

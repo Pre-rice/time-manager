@@ -27,9 +27,18 @@ export interface DataStateProps<T> {
   onRetry: () => void
   emptyText: string
   children: (data: T) => ReactNode
+  /** 日历和混合事项视图即使没有日程，也要保留月格或待办。 */
+  renderEmpty?: boolean
 }
 
-export function DataState<T>({ state, label, onRetry, emptyText, children }: DataStateProps<T>) {
+export function DataState<T>({
+  state,
+  label,
+  onRetry,
+  emptyText,
+  children,
+  renderEmpty = false,
+}: DataStateProps<T>) {
   if (state.kind === 'loading') {
     return <p className={styles.loading}>正在载入{label}…</p>
   }
@@ -99,7 +108,7 @@ export function DataState<T>({ state, label, onRetry, emptyText, children }: Dat
   return (
     <>
       {state.error !== null && <StaleNotice error={state.error} cachedAt={state.cachedAt} />}
-      {!hasContent && state.error === null ? (
+      {!renderEmpty && !hasContent && state.error === null ? (
         <p className={styles.empty}>{emptyText}</p>
       ) : (
         children(state.data)

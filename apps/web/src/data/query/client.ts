@@ -1,5 +1,6 @@
 import {
   CONTRACT_SCHEMA_VERSION,
+  eventRowSchema,
   taskRowSchema,
   goalRowSchema,
   type CalendarMarker,
@@ -11,6 +12,7 @@ import {
   type GoalRow,
   type TaskRow,
 } from '@tm/shared/contracts'
+import { z } from 'zod'
 // ⚠️ **值导入**（不是 type）：`occurrenceId()` 是契约的一部分，见它在 `occurrenceFromRow` 里的用法
 import { occurrenceId } from '@tm/shared/contracts'
 // ⚠️ 值导入：缓存读回来时要按契约校验一遍（`parseSemester`）
@@ -70,6 +72,8 @@ export function createQueryClient(options: CreateQueryClientOptions): QueryClien
 
   /** 按窗口保存日程。跨月时窗口会重叠，合并时按 `occurrence.id` 去重 */
   const eventWindows = new Map<string, EventOccurrence[]>()
+  let eventRevision = 0
+  const eventReadIds = new Map<string, number>()
   const windowMeta = new Map<string, { cachedAt: string; error: LoadError | null }>()
   const FAILURE_WINDOW_KEY = '__failure__'
 
@@ -101,11 +105,15 @@ export function createQueryClient(options: CreateQueryClientOptions): QueryClien
 
   let taskState: LoadState<TaskRow[]> = { kind: 'loading' }
   let goalState: LoadState<GoalRow[]> = { kind: 'loading' }
+  let goalRevision = 0
+  let goalReadId = 0
   let markerState: LoadState<CalendarMarker[]> = { kind: 'loading' }
   let syncState: LoadState<SyncSummary> = { kind: 'loading' }
   let semesterState: LoadState<CurrentSemester | null> = { kind: 'loading' }
   let credentialState: LoadState<CredentialStatus> = { kind: 'loading' }
   let sessionState: SessionState = { kind: 'loading' }
+  // 会话切换后，旧请求的结果不能恢复旧账号或回填已清空的内存数据。
+  let sessionGeneration = 0
 
   let started = false
 
@@ -186,12 +194,14 @@ export function createQueryClient(options: CreateQueryClientOptions): QueryClien
   }
 
   async function pollSyncOnce(): Promise<void> {
+    const generation = sessionGeneration
     syncPollAttempts += 1
     const wasRunning = syncIsRunning()
 
     // `loadSync()` 末尾会再调一次 `reconcileSyncPolling()`，
     // 所以「继续下一次 / 停下」只在那里决定，这里不重复判断
     await loadSync()
+    if (generation !== sessionGeneration) return
     emit()
 
     if (wasRunning && !syncIsRunning()) {
@@ -376,9 +386,10 @@ export function createQueryClient(options: CreateQueryClientOptions): QueryClien
    * 它只有 6 个字段、每个字段都要么用来算周次、要么显示给人看，
    * 少一个就画错 —— 没有「字段集合将来会扩展」那种顾虑。
    */
-  function parseSemester(raw: unknown): CurrentSemester | null {
-    const result = currentSemesterSchema.safeParse(raw)
-    return result.success ? result.data : null
+  function parseSemester(raw: unknown): { semester: CurrentSemester | null } | null {
+    const result = currentSemesterSchema.nullable().safeParse(raw)
+    // 外包一层，区分合法的「没有学期」与解析失败。
+    return result.success ? { semester: result.data } : null
   }
 
   /**
@@ -461,7 +472,8 @@ export function createQueryClient(options: CreateQueryClientOptions): QueryClien
       clientUpdatedAt?: unknown
       fields?: unknown
     }
-    const server = isEventRow(d.server) ? d.server : null
+    const parsedServer = z.union([eventRowSchema, taskRowSchema, goalRowSchema]).safeParse(d.server)
+    const server = parsedServer.success ? parsedServer.data : null
     const client =
       typeof d.client === 'string'
         ? d.client
@@ -472,14 +484,6 @@ export function createQueryClient(options: CreateQueryClientOptions): QueryClien
       ? d.fields.filter((f): f is string => typeof f === 'string')
       : []
     return { server, clientUpdatedAt: client, fields }
-  }
-
-  function isEventRow(value: unknown): value is EventRow {
-    if (typeof value !== 'object' || value === null) return false
-    const v = value as Partial<EventRow>
-    return (
-      typeof v.id === 'string' && typeof v.title === 'string' && typeof v.updatedAt === 'string'
-    )
   }
 
   // ── 加载 ────────────────────────────────────────────────────────────────
@@ -507,7 +511,12 @@ export function createQueryClient(options: CreateQueryClientOptions): QueryClien
     toIsoDate: string,
     signal?: AbortSignal,
   ): Promise<RefreshOutcome> {
+    const generation = sessionGeneration
     const key = `${fromIsoDate}_${toIsoDate}`
+    const revision = eventRevision
+    const readId = (eventReadIds.get(key) ?? 0) + 1
+    eventReadIds.set(key, readId)
+    const isCurrent = () => generation === sessionGeneration && eventReadIds.get(key) === readId
     const startRange = clock.businessDayRange(fromIsoDate)
     const endRange = clock.businessDayRange(toIsoDate)
 
@@ -516,7 +525,15 @@ export function createQueryClient(options: CreateQueryClientOptions): QueryClien
         { from: startRange.start.toISOString(), to: endRange.end.toISOString() },
         signal === undefined ? {} : { signal },
       )
-      eventWindows.set(key, response.instances)
+      if (!isCurrent()) return { ok: false, error: null }
+      // 读取横跨写入时重取当前窗口，不能用旧响应复活已删除或已取消的安排。
+      if (revision !== eventRevision) return loadEvents(fromIsoDate, toIsoDate, signal)
+      const isPending = (occurrence: EventOccurrence) =>
+        pendingIds.has(occurrence.id) ||
+        pendingIds.has(occurrence.sourceEventId) ||
+        (occurrence.parentEventId !== null && pendingIds.has(occurrence.parentEventId))
+      const pending = (eventWindows.get(key) ?? []).filter(isPending)
+      eventWindows.set(key, [...response.instances.filter((row) => !isPending(row)), ...pending])
       windowMeta.set(key, { cachedAt: response.cachedAt, error: null })
       windowMeta.delete(FAILURE_WINDOW_KEY)
       rememberVersions(response.instances)
@@ -524,6 +541,7 @@ export function createQueryClient(options: CreateQueryClientOptions): QueryClien
       emit()
       return { ok: true, error: null }
     } catch (cause) {
+      if (!isCurrent() || revision !== eventRevision) return { ok: false, error: null }
       if (cause instanceof DOMException && cause.name === 'AbortError') {
         return { ok: false, error: null }
       }
@@ -555,22 +573,28 @@ export function createQueryClient(options: CreateQueryClientOptions): QueryClien
     write: (state: LoadState<T>) => void,
     fetch: (options: { signal?: AbortSignal }) => Promise<T>,
     signal?: AbortSignal,
+    isCurrent: () => boolean = () => true,
   ): Promise<RefreshOutcome> {
+    const generation = sessionGeneration
     try {
       const data = await fetch(signal === undefined ? {} : { signal })
+      if (generation !== sessionGeneration || !isCurrent()) return { ok: false, error: null }
       write({ kind: 'ready', data, cachedAt: new Date().toISOString(), error: null })
       emit()
       return { ok: true, error: null }
     } catch (cause) {
+      if (generation !== sessionGeneration || !isCurrent()) return { ok: false, error: null }
       if (cause instanceof DOMException && cause.name === 'AbortError') {
         return { ok: false, error: null }
       }
       const error = toLoadError(cause)
       const cached = read()
       write(
-        cached.kind === 'ready'
-          ? { kind: 'ready', data: cached.data, cachedAt: cached.cachedAt, error }
-          : { kind: 'failed', error },
+        cause instanceof ContractViolationError
+          ? { kind: 'contract-violation', issues: cause.issues, message: cause.message }
+          : cached.kind === 'ready'
+            ? { kind: 'ready', data: cached.data, cachedAt: cached.cachedAt, error }
+            : { kind: 'failed', error },
       )
       emit()
       return { ok: false, error }
@@ -593,6 +617,11 @@ export function createQueryClient(options: CreateQueryClientOptions): QueryClien
   }
 
   async function loadGoals(signal?: AbortSignal): Promise<RefreshOutcome> {
+    const revision = goalRevision
+    const readId = ++goalReadId
+    const generation = sessionGeneration
+    const isCurrent = () =>
+      revision === goalRevision && readId === goalReadId && generation === sessionGeneration
     return loadList(
       () => goalState,
       (state) => {
@@ -600,10 +629,22 @@ export function createQueryClient(options: CreateQueryClientOptions): QueryClien
       },
       async (opts) => {
         const response = await source.listGoals(opts)
+        if (!isCurrent()) return response.goals
+        // 提交中的新增、修改及删除均保持本地结果；不把临时行写进只读缓存。
+        const pending = readGoals().filter((goal) => pendingIds.has(goal.id))
+        const rows = response.goals.flatMap((goal) => {
+          if (!pendingIds.has(goal.id)) return [goal]
+          const local = pending.find((row) => row.id === goal.id)
+          return local === undefined ? [] : [local]
+        })
+        for (const goal of pending) {
+          if (!rows.some((row) => row.id === goal.id)) rows.push(goal)
+        }
         await writeCache(keyFor('goals'), response.goals)
-        return response.goals
+        return rows
       },
       signal,
+      isCurrent,
     )
   }
 
@@ -655,8 +696,8 @@ export function createQueryClient(options: CreateQueryClientOptions): QueryClien
    * **不用估算的日期顶替**：编一个起始日会让整份周次安静地错位。
    *
    * 落本地缓存（与日程 / 待办 / 目标 / 日历标识一致）：离线打开今天页时
-   * 「第几周」仍然是对的。缓存里存的可能是 `null`（没同步过），
-   * `readCache` 会把 `null` 当未命中 —— 那正好等价于「还没拿到」。
+   * 「第几周」仍然是对的。`null` 表示没有学期，是合法缓存；
+   * 网络刷新失败时保留这个空值，不把它误报为缓存损坏。
    */
   async function loadSemester(signal?: AbortSignal): Promise<RefreshOutcome> {
     return loadList(
@@ -711,8 +752,10 @@ export function createQueryClient(options: CreateQueryClientOptions): QueryClien
    * 可能好好地取回来了），但失败必须**在快照里看得见**（`failed` + 原因）。
    */
   async function loadSession(signal?: AbortSignal): Promise<void> {
+    const generation = sessionGeneration
     try {
       const user = await source.currentUser(signal === undefined ? {} : { signal })
+      if (generation !== sessionGeneration) return
       sessionState = {
         kind: 'ready',
         data: user,
@@ -720,6 +763,7 @@ export function createQueryClient(options: CreateQueryClientOptions): QueryClien
         error: null,
       }
     } catch (cause) {
+      if (generation !== sessionGeneration) return
       if (cause instanceof DOMException && cause.name === 'AbortError') return
       const error = toLoadError(cause)
       sessionState =
@@ -741,27 +785,31 @@ export function createQueryClient(options: CreateQueryClientOptions): QueryClien
     optimistic: () => void,
     commit: () => Promise<T>,
     rollback: () => void,
-    entity: 'event' | 'task',
+    entity: PendingConflict['entity'],
     label: string,
     makeRetry: (serverVersion: string | null) => () => void,
     fallbackClientVersion: string | null,
   ): Promise<{ ok: boolean; value: T | null }> {
+    if (entity === 'event') eventRevision += 1
     pendingIds.add(id)
     optimistic()
     emit()
 
     try {
       const value = await commit()
+      if (entity === 'event') eventRevision += 1
       pendingIds.delete(id)
       emit()
       return { ok: true, value }
     } catch (cause) {
+      if (entity === 'event') eventRevision += 1
       pendingIds.delete(id)
       rollback()
       if (isConflictError(cause)) {
         // 规则 4：冲突**不静默覆盖** —— 交回给用户决定
         const view = conflictViewFrom(cause.details, fallbackClientVersion)
         conflicts.push({
+          id,
           entity,
           label,
           detail: view,
@@ -816,7 +864,49 @@ export function createQueryClient(options: CreateQueryClientOptions): QueryClien
     return goalState.kind === 'ready' ? goalState.data : []
   }
   function setGoals(rows: GoalRow[]): void {
+    goalRevision += 1
     goalState = { kind: 'ready', data: rows, cachedAt: new Date().toISOString(), error: null }
+  }
+
+  /** 写请求结束即使旧读取失效，不能等到后续回填才挡住它。 */
+  async function writeGoal<T>(commit: () => Promise<T>): Promise<T> {
+    try {
+      return await commit()
+    } finally {
+      goalRevision += 1
+    }
+  }
+
+  function restoreGoal(goal: GoalRow, index: number): void {
+    const rows = [...readGoals()]
+    const current = rows.findIndex((row) => row.id === goal.id)
+    if (current >= 0) rows[current] = goal
+    else rows.splice(Math.min(index, rows.length), 0, goal)
+    setGoals(rows)
+  }
+
+  async function retryGoalChange(
+    id: string,
+    version: string | null,
+    write: (latest: string) => Promise<boolean>,
+  ): Promise<void> {
+    if (version !== null) {
+      await write(version)
+      return
+    }
+    pendingIds.add(id)
+    emit()
+    let latest: GoalRow | undefined
+    try {
+      latest = (await source.listGoals()).goals.find((row) => row.id === id)
+      if (latest === undefined) throw new Error('这个目标已不在服务端列表里，无法重新提交')
+    } catch (cause) {
+      pushWriteError(id, cause)
+    } finally {
+      pendingIds.delete(id)
+      emit()
+    }
+    if (latest !== undefined) await write(latest.updatedAt)
   }
 
   /** 把一条源记录变成「一次发生」（非重复日程：发生就是它自己） */
@@ -939,6 +1029,7 @@ export function createQueryClient(options: CreateQueryClientOptions): QueryClien
    * 这是正常的 —— 界面此时该显示的是登录入口。
    */
   function adoptSession(user: CurrentUser | null): void {
+    sessionGeneration += 1
     dropAccountData()
     sessionState = { kind: 'ready', data: user, cachedAt: new Date().toISOString(), error: null }
     emit()
@@ -971,7 +1062,9 @@ export function createQueryClient(options: CreateQueryClientOptions): QueryClien
     commit: () => Promise<CurrentUser>,
   ): Promise<boolean> {
     try {
-      adoptSession(await commit())
+      const user = await commit()
+      client.dismissWriteError(AUTH_ERROR_ID)
+      adoptSession(user)
       return true
     } catch (cause) {
       pushWriteError(AUTH_ERROR_ID, new Error(`${label}失败：${messageOf(cause)}`))
@@ -980,9 +1073,60 @@ export function createQueryClient(options: CreateQueryClientOptions): QueryClien
     }
   }
 
+  /** 助手响应也必须服从账号代际，旧请求不得在退出后恢复历史。 */
+  async function assistantCall<T>(request: () => Promise<T>): Promise<T> {
+    const generation = sessionGeneration
+    try {
+      const result = await request()
+      if (generation !== sessionGeneration) throw new DOMException('会话已变化', 'AbortError')
+      return result
+    } catch (cause) {
+      if (generation !== sessionGeneration) throw new DOMException('会话已变化', 'AbortError')
+      if (cause instanceof ApiRequestError && cause.isUnauthorized) adoptSession(null)
+      throw cause
+    }
+  }
+
   // ── 对外实现 ────────────────────────────────────────────────────────────
 
   const client: QueryClient = {
+    assistant: {
+      schoolInventory: (termId, inventoryId, offset, opts) =>
+        assistantCall(() => source.assistant.schoolInventory(termId, inventoryId, offset, opts)),
+      schoolSubmission: (taskId, id, action, updatedAt, opts) =>
+        assistantCall(() => source.assistant.schoolSubmission(taskId, id, action, updatedAt, opts)),
+      conversations: (opts) => assistantCall(() => source.assistant.conversations(opts)),
+      createConversation: (input, opts) =>
+        assistantCall(() => source.assistant.createConversation(input, opts)),
+      reviseAutomation: (id, input, opts) =>
+        assistantCall(() => source.assistant.reviseAutomation(id, input, opts)),
+      openAutomation: (id, draftId, opts) =>
+        assistantCall(() => source.assistant.openAutomation(id, draftId, opts)),
+      revokeAutomation: (id, ruleId, opts) =>
+        assistantCall(() => source.assistant.revokeAutomation(id, ruleId, opts)),
+      devices: (opts) => assistantCall(() => source.assistant.devices(opts)),
+      selectLocalWorkspace: (opts) =>
+        assistantCall(() => source.assistant.selectLocalWorkspace(opts)),
+      setLocalWorkspacePolicy: (input, opts) =>
+        assistantCall(() => source.assistant.setLocalWorkspacePolicy(input, opts)),
+      upload: (input, file, opts) =>
+        assistantCall(() => source.assistant.upload(input, file, opts)),
+      permission: (id, permissionId, allow, opts) =>
+        assistantCall(() => source.assistant.permission(id, permissionId, allow, opts)),
+      conversation: (query, opts) =>
+        assistantCall(() => source.assistant.conversation(query, opts)),
+      send: (input, opts) => assistantCall(() => source.assistant.send(input, opts)),
+      get: (id, opts) => assistantCall(() => source.assistant.get(id, opts)),
+      revise: (id, input, opts) => assistantCall(() => source.assistant.revise(id, input, opts)),
+      apply: (id, version, opts) => assistantCall(() => source.assistant.apply(id, version, opts)),
+      edit: (id, input, opts) => assistantCall(() => source.assistant.edit(id, input, opts)),
+      stop: (id, opts) => assistantCall(() => source.assistant.stop(id, opts)),
+      undo: (id, opts) => assistantCall(() => source.assistant.undo(id, opts)),
+      credential: (opts) => assistantCall(() => source.assistant.credential(opts)),
+      saveCredential: (input, opts) =>
+        assistantCall(() => source.assistant.saveCredential(input, opts)),
+      deleteCredential: (opts) => assistantCall(() => source.assistant.deleteCredential(opts)),
+    },
     subscribe(listener) {
       listeners.add(listener)
       return () => listeners.delete(listener)
@@ -1007,7 +1151,7 @@ export function createQueryClient(options: CreateQueryClientOptions): QueryClien
           readCachedArray(keyFor('tasks'), parseTaskRow, '待办'),
           readCachedArray(keyFor('goals'), parseGoalRow, '目标'),
           readCachedArray(keyFor('markers', `:${String(year)}`), parseMarker, '日历标识'),
-          readCache<CurrentSemester>(keyFor('semester'), parseSemester),
+          readCache(keyFor('semester'), parseSemester),
         ])
       noteDiscard(cachedSemester, '学期')
 
@@ -1042,7 +1186,7 @@ export function createQueryClient(options: CreateQueryClientOptions): QueryClien
       if (cachedSemester.kind === 'hit') {
         semesterState = {
           kind: 'ready',
-          data: cachedSemester.data,
+          data: cachedSemester.data.semester,
           cachedAt: cachedSemester.cachedAt,
           error: null,
         }
@@ -1064,6 +1208,7 @@ export function createQueryClient(options: CreateQueryClientOptions): QueryClien
     },
 
     async refreshAll() {
+      const generation = sessionGeneration
       const today = clock.businessDate(new Date())
       const { from, to } = defaultWindow(today)
       const controller = new AbortController()
@@ -1076,9 +1221,12 @@ export function createQueryClient(options: CreateQueryClientOptions): QueryClien
         loadSemester(controller.signal),
         loadCredential(controller.signal),
       ])
+      // 会话变更等同于取消旧刷新，不能再用服务端残留会话恢复登录。
+      if (generation !== sessionGeneration) return { ok: false, error: null }
       // 会话**不参与成败判定**（它自己处理失败并落进快照），但必须一起重取 ——
       // 「登录在别处被踢掉」正是在刷新时才会发现的
       await loadSession(controller.signal)
+      if (generation !== sessionGeneration) return { ok: false, error: null }
       const failed = outcomes.find((o) => !o.ok && o.error !== null)
       return { ok: failed === undefined, error: failed?.error ?? null }
     },
@@ -1106,14 +1254,17 @@ export function createQueryClient(options: CreateQueryClientOptions): QueryClien
     async logout() {
       try {
         await source.logout()
-        // 登出**不发任何请求**（见 `adoptSession` 的说明）：会话状态是本地已知的
-        // 事实，立刻落进快照（界面马上回到未登录），而刷新在未登录时只会得到 401。
-        adoptSession(null)
+        client.dismissWriteError(AUTH_ERROR_ID)
         return true
       } catch (cause) {
-        pushWriteError(AUTH_ERROR_ID, new Error(`登出失败：${messageOf(cause)}`))
-        emit()
+        pushWriteError(
+          AUTH_ERROR_ID,
+          new Error(`已从本机退出，服务端登出失败：${messageOf(cause)}`),
+        )
         return false
+      } finally {
+        // 服务端失败也清本次本地会话和内存数据，停止轮询；不靠刷新确认登出。
+        adoptSession(null)
       }
     },
 
@@ -1153,6 +1304,22 @@ export function createQueryClient(options: CreateQueryClientOptions): QueryClien
         emit()
         return null
       }
+    },
+
+    async loadSourceTask(id) {
+      const generation = sessionGeneration
+      const response = await source.listTasks({ status: 'all' })
+      if (generation !== sessionGeneration) throw new DOMException('会话已变化', 'AbortError')
+      const row = response.tasks.find((item) => item.id === id)
+      return row ? taskRowSchema.parse(row) : null
+    },
+
+    async loadSourceGoal(id) {
+      const generation = sessionGeneration
+      const response = await source.listGoals()
+      if (generation !== sessionGeneration) throw new DOMException('会话已变化', 'AbortError')
+      const row = response.goals.find((item) => item.id === id)
+      return row ? goalRowSchema.parse(row) : null
     },
 
     // ── 日程 ──────────────────────────────────────────────────────────────
@@ -1301,6 +1468,8 @@ export function createQueryClient(options: CreateQueryClientOptions): QueryClien
       if (replacement !== null && targetKey !== null) {
         eventWindows.set(targetKey, [...(eventWindows.get(targetKey) ?? []), replacement])
       }
+      // 新系列的源记录只代表首发，后续发生必须从数据源的权威展开结果读取。
+      if (result.value.event.rrule !== null) await reloadWindows()
       // 新建没进视野时也刷新一次，保证用户能看到它。
       // 两种情况：算不出发生时刻（无时间），或者根本没有可用的窗口可供它落脚。
       if (replacement === null || targetKey === null) void client.refreshAll()
@@ -1331,19 +1500,26 @@ export function createQueryClient(options: CreateQueryClientOptions): QueryClien
       const result = await withOptimistic(
         id,
         () => {
-          applyToOccurrence(id, (occ) => ({
-            ...occ,
-            ...(body.title === undefined ? {} : { title: body.title }),
-            ...(body.description === undefined ? {} : { description: body.description }),
-            ...(body.isAllDay === undefined ? {} : { isAllDay: body.isAllDay }),
-            ...(body.isImportant === undefined ? {} : { isImportant: body.isImportant }),
-            ...(body.startAt === undefined || body.startAt === null
-              ? {}
-              : { startAt: body.startAt }),
-            ...(body.durationMin === undefined || body.durationMin === null
-              ? {}
-              : { durationMin: body.durationMin }),
-          }))
+          applyToOccurrence(id, (occ) =>
+            target.rrule !== null && occ.exceptionId !== null
+              ? occ
+              : {
+                  ...occ,
+                  ...(body.type === undefined ? {} : { type: body.type }),
+                  ...(body.title === undefined ? {} : { title: body.title }),
+                  ...(body.description === undefined ? {} : { description: body.description }),
+                  ...(body.location === undefined ? {} : { location: body.location }),
+                  ...(body.isAllDay === undefined ? {} : { isAllDay: body.isAllDay }),
+                  ...(body.isImportant === undefined ? {} : { isImportant: body.isImportant }),
+                  // 系列起点不是每次发生的时刻；展开交给数据源，不能把首日复制到全部发生。
+                  ...(target.rrule !== null || body.startAt === undefined || body.startAt === null
+                    ? {}
+                    : { startAt: body.startAt }),
+                  ...(body.durationMin === undefined || body.durationMin === null
+                    ? {}
+                    : { durationMin: body.durationMin }),
+                },
+          )
         },
         () => attempt(clientUpdatedAt),
         () => restoreWindows(before),
@@ -1351,17 +1527,8 @@ export function createQueryClient(options: CreateQueryClientOptions): QueryClien
         `修改日程「${target.title}」`,
         (serverVersion) => () => {
           if (serverVersion === null) return
-          void (async () => {
-            const outcome = await source.updateEvent(id, {
-              ...body,
-              clientUpdatedAt: serverVersion,
-            })
-            // 这是 withOptimistic 的冲突重试路径，所以走 `kind === 'ok'` 分支
-            if (outcome.kind === 'ok' && outcome.event !== null) {
-              rememberRow(outcome.event)
-            }
-            await client.refreshAll()
-          })()
+          sourceVersions.set(id, serverVersion)
+          void client.updateEvent(id, body)
         },
         clientUpdatedAt,
       )
@@ -1382,35 +1549,16 @@ export function createQueryClient(options: CreateQueryClientOptions): QueryClien
           },
           retry: () => {
             // 带上服务端最新版本重试，因此不会再撞同一次冲突
-            void (async () => {
-              const next = await source.updateEvent(id, {
-                ...body,
-                clientUpdatedAt: server.updatedAt,
-              })
-              if (next.kind === 'ok' && next.event !== null) rememberRow(next.event)
-              await client.refreshAll()
-            })()
+            sourceVersions.set(id, server.updatedAt)
+            void client.updateEvent(id, body)
           },
         })
         emit()
         return false
       }
-      if (outcome.event !== null) {
-        rememberRow(outcome.event)
-        // 用服务端权威版本回填（而不是留着乐观值）
-        const saved = outcome.event
-        applyToOccurrence(id, (occ) => ({
-          ...occ,
-          title: saved.title,
-          description: saved.description,
-          isAllDay: saved.isAllDay,
-          isImportant: saved.isImportant,
-          startAt: saved.startAt ?? occ.startAt,
-          durationMin: saved.durationMin ?? occ.durationMin,
-          rrule: saved.rrule,
-          userModified: saved.userModified,
-        }))
-      }
+      if (outcome.event !== null) rememberRow(outcome.event)
+      // 源记录不能顶替展开产物。重取所有窗口，移除旧发生并保留例外行的独立字段。
+      await reloadWindows()
       emit()
       return true
     },
@@ -1481,7 +1629,8 @@ export function createQueryClient(options: CreateQueryClientOptions): QueryClien
     // ── 单次修改（例外行）──────────────────────────────────────────────────
 
     async patchOccurrence(sourceEventId, body) {
-      const target = findOccurrence(sourceEventId)
+      const occurrenceKey = `${sourceEventId}@${body.recurrenceAt}`
+      const target = findOccurrence(occurrenceKey) ?? findOccurrence(sourceEventId)
       if (target === null) {
         pushWriteError(sourceEventId, new Error('这条日程已不在当前列表里，请刷新后重试'))
         emit()
@@ -1502,19 +1651,19 @@ export function createQueryClient(options: CreateQueryClientOptions): QueryClien
         source.patchOccurrence(sourceEventId, { ...body, clientUpdatedAt: baseVersion })
 
       const result = await withOptimistic(
-        target.id,
+        occurrenceKey,
         () => {
           if (body.cancelled === true) {
             // 「这一次不上了」：那一次立刻从界面上消失（规则本身不动）
             for (const [key, list] of eventWindows) {
               eventWindows.set(
                 key,
-                list.filter((occ) => occ.id !== target.id),
+                list.filter((occ) => occ.id !== occurrenceKey),
               )
             }
             return
           }
-          applyToOccurrence(target.id, (occ) => ({
+          applyToOccurrence(occurrenceKey, (occ) => ({
             ...occ,
             ...(body.title === undefined ? {} : { title: body.title }),
             ...(body.description === undefined ? {} : { description: body.description }),
@@ -1732,7 +1881,16 @@ export function createQueryClient(options: CreateQueryClientOptions): QueryClien
         () => setTasks(before),
         'task',
         `修改待办「${target.title}」`,
-        () => () => void client.updateTask(id, body),
+        (serverVersion) => () => {
+          if (serverVersion === null) return
+          // 用户选了覆盖，才采用冲突响应里的权威基线；仍走正常的失败回滚路径。
+          setTasks(
+            readTasks().map((task) =>
+              task.id === id ? { ...task, updatedAt: serverVersion } : task,
+            ),
+          )
+          void client.updateTask(id, body)
+        },
         target.updatedAt,
       )
 
@@ -1768,8 +1926,7 @@ export function createQueryClient(options: CreateQueryClientOptions): QueryClien
     // ── 目标 ──────────────────────────────────────────────────────────────
 
     async createGoal(body) {
-      const before = readGoals()
-      const tempId = `temp-${String(Date.now())}`
+      const tempId = `temp-${crypto.randomUUID()}`
       const now = new Date().toISOString()
       const optimistic: GoalRow = {
         id: tempId,
@@ -1783,21 +1940,23 @@ export function createQueryClient(options: CreateQueryClientOptions): QueryClien
       }
       const result = await withOptimistic(
         tempId,
-        () => setGoals([...before, optimistic]),
-        () => source.createGoal(body),
-        () => setGoals(before),
-        'task',
+        () => setGoals([...readGoals(), optimistic]),
+        () => writeGoal(() => source.createGoal(body)),
+        () => setGoals(readGoals().filter((goal) => goal.id !== tempId)),
+        'goal',
         `新建目标「${body.title}」`,
         () => () => void client.refreshAll(),
         null,
       )
       if (result.value === null) return false
-      setGoals([...before, result.value.goal])
+      const saved = result.value.goal
+      setGoals(readGoals().map((goal) => (goal.id === tempId ? saved : goal)))
       emit()
       return true
     },
 
-    async updateGoal(id, body) {
+    async updateGoal(id, body, clientUpdatedAt) {
+      if (pendingIds.has(id)) return false
       const before = readGoals()
       const target = before.find((g) => g.id === id)
       if (target === undefined) {
@@ -1805,6 +1964,7 @@ export function createQueryClient(options: CreateQueryClientOptions): QueryClien
         emit()
         return false
       }
+      const version = clientUpdatedAt ?? target.updatedAt
       const result = await withOptimistic(
         id,
         () =>
@@ -1823,12 +1983,13 @@ export function createQueryClient(options: CreateQueryClientOptions): QueryClien
                 : g,
             ),
           ),
-        () => source.updateGoal(id, { ...body, clientUpdatedAt: target.updatedAt }),
-        () => setGoals(before),
-        'task',
+        () => writeGoal(() => source.updateGoal(id, { ...body, clientUpdatedAt: version })),
+        () => restoreGoal(target, before.indexOf(target)),
+        'goal',
         `修改目标「${target.title}」`,
-        () => () => void client.updateGoal(id, body),
-        target.updatedAt,
+        (serverVersion) => () =>
+          void retryGoalChange(id, serverVersion, (latest) => client.updateGoal(id, body, latest)),
+        version,
       )
       if (result.value === null) return false
       const saved = result.value.goal
@@ -1837,19 +1998,26 @@ export function createQueryClient(options: CreateQueryClientOptions): QueryClien
       return true
     },
 
-    async deleteGoal(id) {
+    async deleteGoal(id, clientUpdatedAt) {
+      if (pendingIds.has(id)) return false
       const before = readGoals()
       const target = before.find((g) => g.id === id)
-      if (target === undefined) return false
+      if (target === undefined) {
+        pushWriteError(id, new Error('这个目标已不在当前列表里，请刷新后重试'))
+        emit()
+        return false
+      }
+      const version = clientUpdatedAt ?? target.updatedAt
       const result = await withOptimistic(
         id,
         () => setGoals(before.filter((g) => g.id !== id)),
-        () => source.deleteGoal(id, target.updatedAt),
-        () => setGoals(before),
-        'task',
+        () => writeGoal(() => source.deleteGoal(id, version)),
+        () => restoreGoal(target, before.indexOf(target)),
+        'goal',
         `删除目标「${target.title}」`,
-        () => () => void client.deleteGoal(id),
-        target.updatedAt,
+        (serverVersion) => () =>
+          void retryGoalChange(id, serverVersion, (latest) => client.deleteGoal(id, latest)),
+        version,
       )
       return result.ok
     },
@@ -1936,8 +2104,14 @@ export function createQueryClient(options: CreateQueryClientOptions): QueryClien
     // ── 冲突与错误的处理 ──────────────────────────────────────────────────
 
     dismissConflict(index) {
-      conflicts.splice(index, 1)
+      const [conflict] = conflicts.splice(index, 1)
       emit()
+      if (conflict === undefined) return
+      if (conflict.entity === 'event') {
+        sourceRows.clear()
+        void reloadWindows()
+      } else if (conflict.entity === 'goal') void loadGoals()
+      else void loadTasks()
     },
 
     resolveConflictWithMine(index) {

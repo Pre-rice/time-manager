@@ -65,7 +65,7 @@ declare global {
  * | 开发 / 浏览器 | `''`（相对路径） | `/api/v1/auth/me` → 由 Vite 代理转给 `:3000` |
  * | 桌面发行 | 只给「源」，例如 `https://api.xxx` | `https://api.xxx/api/v1/auth/me` |
  */
-function resolveApiBase(): string {
+export function resolveApiBase(): string {
   const configured = import.meta.env.VITE_API_BASE
   if (typeof configured === 'string' && configured.length > 0) {
     // 只去掉结尾斜杠，**不追加 `/api`**（理由见上）

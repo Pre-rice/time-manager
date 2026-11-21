@@ -30,7 +30,7 @@ export function isOpen(task: TaskRow): boolean {
 }
 
 export function isFinished(task: TaskRow): boolean {
-  return task.status === 'done' || task.status === 'cancelled'
+  return task.status === 'done' || task.status === 'cancelled' || task.status === 'missed'
 }
 
 /**

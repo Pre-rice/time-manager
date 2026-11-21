@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNull, sql } from 'drizzle-orm'
+import { and, eq, inArray, isNull, sql, type SQL } from 'drizzle-orm'
 import {
   FUDAN_TZID,
   buildRecurrence,
@@ -16,7 +16,8 @@ import type { FailureSource, JobRun } from '@tm/shared/contracts'
 import type { Database } from '../db/client.js'
 import { events, tasks } from '../db/schema.js'
 import { CredentialsService } from './credentials.js'
-import { JobsService, type RunStats } from './jobs.js'
+import { JobsService, type LeaseResult } from './jobs.js'
+import { runInBackground } from '../lib/background.js'
 import { SemestersService } from './semesters.js'
 import type { AppDeps, ElearningFetchFn, FudanFetchFn } from '../types.js'
 
@@ -166,6 +167,15 @@ export class FudanSyncService {
     return this.deps.db
   }
 
+  /** 手动与定时入口共用同一把租约；只返回接受状态，结果由运行记录承载。 */
+  async start(userId: string, trigger: 'cron' | 'manual'): Promise<LeaseResult> {
+    const lease = await this.jobs.acquire(userId, 'daily_sync', trigger)
+    if (!lease.alreadyRunning) {
+      runInBackground(this.deps, this.run(userId, lease.run.id))
+    }
+    return lease
+  }
+
   /**
    * 跑一次完整同步。
    *
@@ -253,19 +263,16 @@ export class FudanSyncService {
       // 单独一处 try/catch：**eLearning 挂了不该让刚抓到的课表与考试白抓**
       // （否则会变成「教务明明成功了、却一条都没落库」）。失败照旧记成失败条目、
       // 整轮按既有规则降级为 `partial` —— 这正是「部分失败必须显式建模」的用法。
-      stats['markedMissing'] += await this.syncElearning(
-        userId,
-        runId,
-        payload,
-        semester,
-        stats,
-        redact,
-      )
+      const elearning = await this.syncElearning(userId, runId, payload, semester, stats, redact)
+      stats['markedMissing'] += elearning.missing
 
       stats['failures'] = await this.jobs.countFailures(runId)
-      const options: { stats: RunStats; errorSummary?: string } = { stats }
-      if (stats['failures'] > 0) {
-        options.errorSummary = `本轮有 ${stats['failures']} 条没有落地（详见失败条目）`
+      const options = {
+        stats,
+        successEffects: { userId, statements: elearning.successStatements },
+        ...(stats['failures'] > 0
+          ? { errorSummary: `本轮有 ${stats['failures']} 条没有落地（详见失败条目）` }
+          : {}),
       }
       // 报 success，由 `finish` 按规则 4 决定要不要降级成 partial ——
       // 「部分失败不等于成功」这条判断只放在那一处，不在这里重复一遍。
@@ -693,7 +700,7 @@ export class FudanSyncService {
     semester: FudanSemester,
     stats: Record<StatKey, number>,
     redact: Redactor,
-  ): Promise<number> {
+  ): Promise<{ missing: number; successStatements: SQL[] }> {
     let result
     try {
       result = await this.elearningFetch({
@@ -709,7 +716,7 @@ export class FudanSyncService {
         redact,
         failureOf(cause, { source: 'fudan_elearning', itemRef: null }),
       )
-      return 0
+      return { missing: 0, successStatements: [] }
     }
 
     stats['elearningCourses'] = result.courses.length
@@ -735,7 +742,7 @@ export class FudanSyncService {
                 .map((term) => `${term.id} ${term.name} ${formatTermRange(term)}`)
                 .join('；'),
       })
-      return 0
+      return { missing: 0, successStatements: [] }
     }
 
     const seen = new Set<string>()
@@ -748,7 +755,31 @@ export class FudanSyncService {
       stats,
       redact,
     )
-    return await this.markMissingTasks(userId, result.term.id, seen)
+    const missing = await this.markMissingTasks(userId, result.term.id, seen)
+    let successStatements: SQL[] = []
+    try {
+      const { AgentAutomationSources } = await import('./agent/automationSources.js')
+      await new AgentAutomationSources(this.deps).sync(userId)
+      // 不把部分落库或失败同步作为持续规则的新作业发现依据。
+      if ((await this.jobs.countFailures(runId)) === 0) {
+        const { AgentCourseAutomations } = await import('./agent/courseAutomations.js')
+        successStatements = (
+          await new AgentCourseAutomations(this.deps).prepareRecord(
+            userId,
+            result.term.id,
+            result.courses,
+            result.assignments,
+          )
+        ).statements
+      }
+    } catch (cause) {
+      await this.recordFailure(
+        runId,
+        redact,
+        failureOf(cause, { source: 'fudan_elearning', itemRef: '自动作业来源核验' }),
+      )
+    }
+    return { missing, successStatements }
   }
 
   /** 逐条作业落库。一条坏数据不中断其余（与课程那边同一套取舍） */

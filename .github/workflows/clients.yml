@@ -1,10 +1,7 @@
 name: 客户端构建
 
-# 职责边界（见 ARCHITECTURE.md 部署与交付、docs/drafts/P0-契约与骨架设计.md §9.2）：
-#   - **测试与 typecheck 主要由 Vercel 承担** —— 它们前置在 Vercel 的构建命令里，
-#     因为 Vercel 才是部署入口，测试不过就不该部署。
-#   - 这里负责**客户端**（Windows / Android）的构建 ——
-#     Vercel 构建不了 Tauri，也构建不了 React Native。
+# 职责边界见 ARCHITECTURE.md 的部署与交付。这里用测试库跑完整门禁，并构建客户端。
+# Vercel 负责构建并部署 Web 与 API。
 #
 # 为什么 Windows 能在这里真跑而本机不行：
 #   本机没有 Rust 工具链（见 docs/PROGRESS.md「已知约束」），
@@ -42,6 +39,8 @@ jobs:
   contracts:
     name: 契约一致性
     runs-on: ubuntu-latest
+    env:
+      pnpm_config_virtual_store_dir: node_modules/.pnpm
     steps:
       - uses: actions/checkout@v5
       - uses: pnpm/action-setup@v4

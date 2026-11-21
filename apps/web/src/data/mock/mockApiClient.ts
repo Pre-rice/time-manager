@@ -110,6 +110,78 @@ export function createMockApiClient(clock: Clock): DataSource {
 }
 
 export class MockApiClient implements DataSource {
+  // 演示数据源不连接模型，不能用示例回答冒充真实执行。
+  readonly assistant: DataSource['assistant'] = {
+    schoolInventory: async () => {
+      throw new Error('请连接真实服务读取学校作业清单')
+    },
+    schoolSubmission: async () => {
+      throw new Error('演示数据源不能提交学校作业')
+    },
+    conversations: async () => {
+      throw new Error('请连接真实服务使用主题会话')
+    },
+    createConversation: async () => {
+      throw new Error('请连接真实服务使用主题会话')
+    },
+    reviseAutomation: async () => {
+      throw new Error('请连接真实服务使用自动规则')
+    },
+    openAutomation: async () => {
+      throw new Error('请连接真实服务使用自动规则')
+    },
+    revokeAutomation: async () => {
+      throw new Error('请连接真实服务使用自动规则')
+    },
+    devices: async () => {
+      throw new Error('演示数据源不提供设备，请切换到服务端数据。')
+    },
+    selectLocalWorkspace: async () => {
+      throw new Error('请连接真实服务选择本机目录')
+    },
+    setLocalWorkspacePolicy: async () => {
+      throw new Error('请连接真实服务更改工作目录权限')
+    },
+    upload: async () => {
+      throw new Error('演示数据源不接收文件，请切换到服务端数据。')
+    },
+    permission: async () => {
+      throw new Error('演示数据源不提供执行授权，请切换到服务端数据。')
+    },
+    conversation: async () => {
+      throw new Error('演示数据源不提供助手，请切换到服务端数据。')
+    },
+    send: async () => {
+      throw new Error('演示数据源不提供助手，请切换到服务端数据。')
+    },
+    get: async () => {
+      throw new Error('演示数据源不提供助手，请切换到服务端数据。')
+    },
+    revise: async () => {
+      throw new Error('演示数据源不提供助手，请切换到服务端数据。')
+    },
+    apply: async () => {
+      throw new Error('演示数据源不提供助手，请切换到服务端数据。')
+    },
+    edit: async () => {
+      throw new Error('演示数据源不提供助手，请切换到服务端数据。')
+    },
+    stop: async () => {
+      throw new Error('演示数据源不提供助手，请切换到服务端数据。')
+    },
+    undo: async () => {
+      throw new Error('演示数据源不提供助手，请切换到服务端数据。')
+    },
+    credential: async () => {
+      throw new Error('演示数据源不保存 AI 凭据，请切换到服务端数据。')
+    },
+    saveCredential: async () => {
+      throw new Error('演示数据源不保存 AI 凭据，请切换到服务端数据。')
+    },
+    deleteCredential: async () => {
+      throw new Error('演示数据源不保存 AI 凭据，请切换到服务端数据。')
+    },
+  }
   private events: FixtureEvent[]
   private tasks: TaskRow[]
   private goals: GoalRow[]

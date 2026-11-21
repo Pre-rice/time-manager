@@ -108,13 +108,15 @@ export function toLoadError(cause: unknown): LoadError {
 
 /** 一条冲突的差异。服务端可能给不出版本详情，这时 `server` 为 `null` 且如实说明 */
 export interface ConflictView {
-  server: EventRow | null
+  server: EventRow | TaskRow | GoalRow | null
   clientUpdatedAt: string | null
   fields: string[]
 }
 
 export interface PendingConflict {
-  entity: 'event' | 'task'
+  /** 原记录 id，用于在用户解决冲突后结束对应的编辑草稿。 */
+  id?: string
+  entity: 'event' | 'task' | 'goal'
   /** 给人看的说明（哪一条、什么问题） */
   label: string
   detail: ConflictView
@@ -205,6 +207,8 @@ export interface RefreshOutcome {
 }
 
 export interface QueryClient {
+  /** 会话隔离后的助手接口；历史与过程只保存在服务端，不写业务缓存。 */
+  assistant: DataSource['assistant']
   subscribe(listener: () => void): () => void
   getSnapshot(): AppSnapshot
 
@@ -272,6 +276,8 @@ export interface QueryClient {
    * 取不到时返回 `null`，界面据此如实说明，**不拿这一次的日期冒充系列起点**。
    */
   loadSourceEvent(sourceEventId: string): Promise<EventRow | null>
+  loadSourceTask(id: string): Promise<TaskRow | null>
+  loadSourceGoal(id: string): Promise<GoalRow | null>
 
   createTask(body: CreateTaskRequest): Promise<boolean>
   setTaskStatus(id: string, status: TaskRow['status']): Promise<boolean>
@@ -279,8 +285,12 @@ export interface QueryClient {
   deleteTask(id: string): Promise<boolean>
 
   createGoal(body: CreateGoalRequest): Promise<boolean>
-  updateGoal(id: string, body: Omit<UpdateGoalRequest, 'clientUpdatedAt'>): Promise<boolean>
-  deleteGoal(id: string): Promise<boolean>
+  updateGoal(
+    id: string,
+    body: Omit<UpdateGoalRequest, 'clientUpdatedAt'>,
+    clientUpdatedAt?: string,
+  ): Promise<boolean>
+  deleteGoal(id: string, clientUpdatedAt?: string): Promise<boolean>
 
   triggerSync(): Promise<void>
 

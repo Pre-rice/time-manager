@@ -57,12 +57,15 @@ export function createApp(deps?: AppDeps) {
   return app
 }
 
-function createDepsFromEnv(): AppDeps {
+export function createDepsFromEnv(
+  runtime: Pick<AppDeps, 'background' | 'authClientAddress'> = {},
+): AppDeps {
   const env = parseEnv(process.env)
   return {
     db: createDb(env.DATABASE_URL),
     env,
     tz: createBusinessTimeZone(env.APP_TIMEZONE),
+    ...runtime,
   }
 }
 

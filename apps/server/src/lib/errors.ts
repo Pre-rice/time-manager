@@ -93,3 +93,14 @@ export class UnauthorizedError extends Error {
     this.name = 'UnauthorizedError'
   }
 }
+
+/** 仅接收经过脱敏的详情，避免 SDK 错误对象携带请求头或密钥进入日志。 */
+export class AgentExecutionError extends Error {
+  constructor(
+    message: string,
+    readonly details: unknown,
+  ) {
+    super(message)
+    this.name = 'AgentExecutionError'
+  }
+}

@@ -21,11 +21,7 @@ import type { AppDeps } from '../types.js'
  * 「查看登录设备」与「远程踢掉其他设备」。本机登出有效，远程撤销没有。
  * 见 `ARCHITECTURE.md` §三「鉴权与携带方式」的说明。
  *
- * ## 两条安全相关的做法，改动前请先读
- *
- * 1. **登录失败不区分「用户不存在」与「密码不对」** —— 两者返回同一句话。
- *    区分开等于给攻击者一个用户名枚举接口。
- * 2. **邀请码用恒定时间比较** —— 普通 `===` 会按响应时间泄露前缀。
+ * 登录失败统一返回「用户名或密码不正确」，避免通过错误消息枚举用户。
  */
 
 /** 会话有效期 —— 与 `middleware/auth.ts` 的滑动续期用同一个值 */
@@ -34,44 +30,11 @@ const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000
 export class AuthService {
   constructor(private readonly deps: AppDeps) {}
 
-  /**
-   * 注册。
-   *
-   * ⚠️ **2026-09-14 用户定案：邀请码已去掉。** 后果要认下：**能访问到这个服务的人都能注册**。
-   * 本项目是自用/自托管、服务不公开；**若将来部署到公网，必须先把那道门加回来**
-   * （`docs/drafts/客户端主干与鉴权设计.md` 的「注册方式」一条已同样修订）。
-   *
-   * 用户名**大小写不敏感唯一**（数据库层是 `lower(username)` 唯一索引）。
-   * 这里先查一次给出可读的 400，但**真正的保证在数据库**——
-   * 「先查后插」在并发下有竞态窗口，靠唯一索引兜底并转成同一个 400。
-   */
+  /** 开发环境自助注册，创建账号后直接签发会话。 */
   async register(username: string, password: string): Promise<LoginResponseWithToken> {
-    const name = username.trim()
-    if (name.length === 0) {
-      throw new ValidationError('用户名不能为空', { field: 'username' })
-    }
-
-    const passwordHash = await hashPassword(password)
-
-    let created: { id: string; username: string; createdAt: Date }
-    try {
-      const rows = await this.deps.db
-        .insert(users)
-        .values({ username: name, passwordHash })
-        .returning({ id: users.id, username: users.username, createdAt: users.createdAt })
-      const row = rows[0]
-      if (row === undefined) throw new Error('insert 未返回行')
-      created = row
-    } catch (cause) {
-      // 唯一索引冲突 → 转成可读的 400。**不吞**其他错误。
-      if (isUniqueViolation(cause)) {
-        throw new ValidationError('这个用户名已经被使用了', { field: 'username' })
-      }
-      throw cause
-    }
-
-    const { token, expiresAt } = await this.issueSession(created.id)
-    return { user: toCurrentUser(created), expiresAt, token, __token: token }
+    const user = await createUser(this.deps.db, username, password)
+    const { token, expiresAt } = await this.issueSession(user.id)
+    return { user, expiresAt, token, __token: token }
   }
 
   /**
@@ -197,6 +160,38 @@ export class AuthService {
  */
 export interface LoginResponseWithToken extends LoginResponse {
   __token: string
+}
+
+/** 管理员建号与开发注册复用同一套密码哈希及用户名唯一约束。 */
+export async function createUser(
+  db: AppDeps['db'],
+  username: string,
+  password: string,
+): Promise<CurrentUser> {
+  const name = username.trim()
+  if (name.length === 0) {
+    throw new ValidationError('用户名不能为空', { field: 'username' })
+  }
+
+  const passwordHash = await hashPassword(password)
+
+  let created: { id: string; username: string; createdAt: Date }
+  try {
+    const rows = await db
+      .insert(users)
+      .values({ username: name, passwordHash })
+      .returning({ id: users.id, username: users.username, createdAt: users.createdAt })
+    const row = rows[0]
+    if (row === undefined) throw new Error('insert 未返回行')
+    created = row
+  } catch (cause) {
+    // 唯一索引冲突 → 转成可读的 400。**不吞**其他错误。
+    if (isUniqueViolation(cause)) {
+      throw new ValidationError('这个用户名已经被使用了', { field: 'username' })
+    }
+    throw cause
+  }
+  return toCurrentUser(created)
 }
 
 function toCurrentUser(row: { id: string; username: string; createdAt: Date }): CurrentUser {

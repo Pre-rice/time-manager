@@ -98,6 +98,10 @@ export interface EventFormValues {
 }
 
 export interface EventFormProps {
+  submitLabel?: string | undefined
+  fixedScope?: EventFormScope | undefined
+  showPreparations?: boolean | undefined
+  presentation?: 'modal' | 'panel' | undefined
   clock: Clock
   mode: 'create' | 'edit'
   /** 新建时的缺省日期（业务日期串） */
@@ -133,6 +137,10 @@ export interface EventFormProps {
 }
 
 export function EventForm({
+  submitLabel = '保存',
+  fixedScope,
+  showPreparations = true,
+  presentation,
   clock,
   mode,
   defaultDate,
@@ -165,7 +173,7 @@ export function EventForm({
   const [description, setDescription] = useState(initial.description)
   const [repeat, setRepeat] = useState<RepeatState>(initial.repeat)
   const [scope, setScope] = useState<EventFormScope>(
-    editing !== undefined && editing.exceptionId !== null ? 'occurrence' : 'series',
+    fixedScope ?? (editing !== undefined && editing.exceptionId !== null ? 'occurrence' : 'series'),
   )
   const [scopeHint, setScopeHint] = useState<string | null>(null)
 
@@ -474,7 +482,7 @@ export function EventForm({
     }
 
     setError(null)
-    await submit.run(() =>
+    await runAction(() =>
       onSubmit({
         scope,
         title: title.trim(),
@@ -567,31 +575,34 @@ export function EventForm({
   return (
     <Dialog
       title={mode === 'create' ? '新建日程' : '编辑日程'}
-      width={560}
+      width={presentation === 'panel' ? 416 : 560}
+      presentation={presentation}
       heading="label"
       showClose={false}
       headingAside={
         headerIdentity === null ? undefined : (
           <>
             <span className={styles.modeText}>{headerIdentity}</span>
-            <div className={styles.mode} role="group" aria-label="修改范围">
-              <button
-                type="button"
-                className={styles.modeBtn}
-                data-on={scope === 'series'}
-                onClick={() => switchScope('series')}
-              >
-                改整条系列
-              </button>
-              <button
-                type="button"
-                className={styles.modeBtn}
-                data-on={scope === 'occurrence'}
-                onClick={() => switchScope('occurrence')}
-              >
-                只改这一次
-              </button>
-            </div>
+            {fixedScope === undefined && (
+              <div className={styles.mode} role="group" aria-label="修改范围">
+                <button
+                  type="button"
+                  className={styles.modeBtn}
+                  data-on={scope === 'series'}
+                  onClick={() => switchScope('series')}
+                >
+                  改整条系列
+                </button>
+                <button
+                  type="button"
+                  className={styles.modeBtn}
+                  data-on={scope === 'occurrence'}
+                  onClick={() => switchScope('occurrence')}
+                >
+                  只改这一次
+                </button>
+              </div>
+            )}
           </>
         )
       }
@@ -643,13 +654,13 @@ export function EventForm({
             onClick={() => void handleSubmit()}
             disabled={busy}
           >
-            {busy ? '保存中…' : '保存'}
+            {busy ? '保存中…' : submitLabel}
           </button>
         </>
       }
     >
       <input
-        className={styles.fTitle}
+        className={`field ${styles.fTitle}`}
         value={title}
         onChange={(event) => setTitle(event.target.value)}
         placeholder="做什么"
@@ -808,7 +819,7 @@ export function EventForm({
           ) : (
             <>
               <input
-                className={`${styles.v} ${styles.d} ${styles.num}`}
+                className={`field ${styles.v} ${styles.d} ${styles.num}`}
                 type="date"
                 value={date}
                 onChange={(event) => changeDate(event.target.value)}
@@ -823,7 +834,7 @@ export function EventForm({
         <span className={styles.th}>时间</span>
         <span className={styles.td}>
           <input
-            className={`${styles.v} ${styles.t} ${styles.num}`}
+            className={`field ${styles.v} ${styles.t} ${styles.num}`}
             type="time"
             value={startTime}
             onChange={(event) => changeStartTime(event.target.value)}
@@ -832,7 +843,7 @@ export function EventForm({
           />
           <span className={styles.dash}>–</span>
           <input
-            className={`${styles.v} ${styles.t} ${styles.num}`}
+            className={`field ${styles.v} ${styles.t} ${styles.num}`}
             type="time"
             value={endTime}
             onChange={(event) => setEndTime(event.target.value)}
@@ -856,7 +867,7 @@ export function EventForm({
         <span className={styles.th}>地点</span>
         <span className={styles.td}>
           <input
-            className={styles.v}
+            className={`field ${styles.v}`}
             value={location}
             onChange={(event) => setLocation(event.target.value)}
             placeholder="如：六教 201"
@@ -864,7 +875,7 @@ export function EventForm({
           />
         </span>
 
-        {/* 重复 —— 永远在一行里显示三个框（准备时段没有这一行） */}
+        {/* 重复控件随可用宽度换行，准备时段没有这一行。 */}
         {!isPreparation && (
           <>
             <span className={styles.th}>重复</span>
@@ -929,7 +940,7 @@ export function EventForm({
                   <span className={styles.box}>
                     <span className={styles.lead}>从</span>
                     <input
-                      className={`${styles.ini} ${styles.date} ${styles.num}`}
+                      className={`field ${styles.ini} ${styles.date} ${styles.num}`}
                       type="date"
                       value={repeat.startDate}
                       onChange={(event) =>
@@ -947,7 +958,7 @@ export function EventForm({
                       <>
                         <span className={styles.lead}>共</span>
                         <input
-                          className={`${styles.ini} ${styles.n} ${styles.num}`}
+                          className={`field ${styles.ini} ${styles.n} ${styles.num}`}
                           type="number"
                           min={1}
                           value={repeat.end.count}
@@ -966,7 +977,7 @@ export function EventForm({
                       <>
                         <span className={styles.lead}>到</span>
                         <input
-                          className={`${styles.ini} ${styles.date} ${styles.num}`}
+                          className={`field ${styles.ini} ${styles.date} ${styles.num}`}
                           type="date"
                           value={repeat.end.date}
                           onChange={(event) =>
@@ -1030,7 +1041,7 @@ export function EventForm({
 
         {/* 准备：一行摘要 + 展开成列表 +「＋ 添加准备」
             （准备时段自己没有这一行；**新建时也没有** —— 还没有日程可挂准备） */}
-        {!isPreparation && mode === 'edit' && (
+        {showPreparations && !isPreparation && mode === 'edit' && (
           <>
             <span className={styles.th}>准备</span>
             <span className={styles.td}>
@@ -1129,7 +1140,7 @@ export function EventForm({
         <span className={styles.th}>说明</span>
         <span className={styles.td}>
           <input
-            className={styles.v}
+            className={`field ${styles.v}`}
             value={description}
             onChange={(event) => setDescription(event.target.value)}
             placeholder="备注（可空）"

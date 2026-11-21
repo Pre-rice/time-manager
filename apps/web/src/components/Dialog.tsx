@@ -1,16 +1,13 @@
-import { useState, type ReactNode } from 'react'
+import { useContext, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { useAppSnapshot, useRuntime } from '../app/runtime.js'
+import { ConflictBanner } from './ConflictBanner.js'
+import { WriteErrorBanner } from './WriteErrorBanner.js'
+import { DockedDetailContext } from './SplitView.js'
 import styles from './Dialog.module.css'
 
 /**
- * 一个最小的模态对话框。
- *
- * 为什么自己写而不是引组件库：`docs/视图与交互设计.md` §三 明确要避开
- * 「Material 默认样式」，组件库会把视觉方向按回去。而对话框要的东西很少：
- * 遮罩、Esc 关闭、点遮罩关闭、焦点进入、`role="dialog"`。
- *
- * ⚠️ 已如实说明的**未做项**：完整的焦点陷阱（focus trap）没有实现 ——
- * Tab 仍可能走到遮罩后的内容上。这对桌面端是真实的可达性缺口，
- * 已记入 P1-C 报告的「没做到的」一节，不假装做了。
+ * 共用容器：居中表单、右侧模态，或桌面分栏里的非模态详情。
+ * 只有模态约束背景与焦点；分栏保留左侧操作和两侧独立滚动。
  */
 
 export interface DialogProps {
@@ -18,13 +15,7 @@ export interface DialogProps {
   onClose: () => void
   children: ReactNode
   footer?: ReactNode | undefined
-  /**
-   * 弹窗宽度（px）。**缺省 460**。
-   *
-   * 日程弹窗要 **560** —— 「重复」那一行永远并排三个框，460 装不下
-   * （实测：三个框最紧的一帧需要 465px，加内边距后 560 是下限）。
-   * 所以宽度不能写死在样式里。
-   */
+  /** 弹窗宽度（px），默认 460；详情与同位编辑按调用方指定。 */
   width?: number
   /**
    * 抬头的字号：`'title'`（17px 黑字，缺省）｜`'label'`（12px 灰字）。
@@ -44,6 +35,9 @@ export interface DialogProps {
   bodyClassName?: string | undefined
   /** 底部的附加类名（日程弹窗要「左边删除、右边取消/保存」） */
   footerClassName?: string | undefined
+  presentation?: 'modal' | 'panel' | undefined
+  onBack?: (() => void) | undefined
+  backLabel?: string | undefined
 }
 
 export function Dialog({
@@ -57,56 +51,171 @@ export function Dialog({
   headingAside,
   bodyClassName,
   footerClassName,
+  presentation = 'modal',
+  onBack,
+  backLabel = '返回',
 }: DialogProps) {
-  return (
+  const docked = useContext(DockedDetailContext) && presentation === 'panel'
+  const ref = useRef<HTMLDialogElement>(null)
+  const contentRef = useRef<HTMLDivElement>(null)
+  const closeRef = useRef(onClose)
+  closeRef.current = onClose
+  useLayoutEffect(() => {
+    if (docked) {
+      const content = contentRef.current
+      const previous = document.activeElement
+      content
+        ?.querySelector<HTMLElement>('input:not([disabled]), textarea')
+        ?.focus({ preventScroll: true })
+      const onEscape = (event: KeyboardEvent) => {
+        if (
+          event.key !== 'Escape' ||
+          event.defaultPrevented ||
+          document.querySelector('dialog[open]') !== null
+        )
+          return
+        event.preventDefault()
+        closeRef.current()
+      }
+      document.addEventListener('keydown', onEscape)
+      return () => {
+        document.removeEventListener('keydown', onEscape)
+        // 焦点已回到左侧时，不因切换日期又抢回旧条目。
+        if (
+          content?.contains(document.activeElement) &&
+          previous instanceof HTMLElement &&
+          previous.isConnected
+        )
+          previous.focus({ preventScroll: true })
+      }
+    }
+    const dialog = ref.current
+    if (dialog === null) return
+    const previous = document.activeElement
+    const overflow = document.body.style.overflow
+    dialog.showModal()
+    document.body.style.overflow = 'hidden'
+    const input = dialog.querySelector<HTMLElement>('input:not([disabled]), textarea')
+    ;(input ?? dialog.querySelector<HTMLElement>('[data-dialog-body]'))?.focus({
+      preventScroll: true,
+    })
+    return () => {
+      dialog.close()
+      document.body.style.overflow = overflow
+      if (previous instanceof HTMLElement && previous.isConnected)
+        previous.focus({ preventScroll: true })
+    }
+  }, [docked])
+
+  const content = (
     <div
-      className={styles.overlay}
-      role="presentation"
+      ref={contentRef}
+      className={`${styles.dialog} ${presentation === 'panel' ? styles.panel : ''} ${docked ? styles.docked : ''}`}
+      style={docked ? undefined : { maxWidth: `${String(width)}px` }}
+      role={docked ? 'region' : undefined}
+      aria-label={docked ? title : undefined}
+      onKeyDown={(event) => {
+        if (event.key === 'Escape') {
+          event.preventDefault()
+          event.stopPropagation()
+          onClose()
+        }
+        if (event.key === 'Tab' && !docked) {
+          // 原生 dialog 会把末尾 Tab 交给浏览器工具栏；在内容内首尾循环。
+          const controls = Array.from(
+            event.currentTarget.querySelectorAll<HTMLElement>(
+              'button, input, textarea, select, a[href], [tabindex]',
+            ),
+          ).filter(
+            (element) =>
+              element.tabIndex >= 0 &&
+              !element.matches(':disabled') &&
+              element.getClientRects().length > 0,
+          )
+          const edge = event.shiftKey ? controls[0] : controls.at(-1)
+          if (
+            document.activeElement === edge ||
+            !controls.includes(document.activeElement as HTMLElement)
+          ) {
+            event.preventDefault()
+            ;(event.shiftKey ? controls.at(-1) : controls[0])?.focus()
+          }
+        }
+      }}
+    >
+      <header className={styles.header}>
+        {onBack !== undefined && (
+          <button type="button" className="btn-plain" onClick={onBack}>
+            {backLabel}
+          </button>
+        )}
+        <h2 className={heading === 'label' ? styles.titleLabel : styles.title}>{title}</h2>
+        {headingAside !== undefined && <div className={styles.headingAside}>{headingAside}</div>}
+        {showClose && (
+          <button type="button" className="btn-plain" onClick={onClose} aria-label="关闭">
+            关闭
+          </button>
+        )}
+      </header>
+
+      {/* 自动聚焦第一个可交互元素：Esc 才能立刻生效 */}
+      <div
+        className={bodyClassName === undefined ? styles.body : `${styles.body} ${bodyClassName}`}
+        autoFocus={!docked}
+        tabIndex={-1}
+        data-dialog-body
+      >
+        <DialogFeedback />
+        {children}
+      </div>
+
+      {footer !== undefined && (
+        <footer
+          className={
+            footerClassName === undefined ? styles.footer : `${styles.footer} ${footerClassName}`
+          }
+        >
+          {footer}
+        </footer>
+      )}
+    </div>
+  )
+  if (docked) return content
+  return (
+    <dialog
+      ref={ref}
+      className={`${styles.overlay} ${presentation === 'panel' ? styles.panelOverlay : ''}`}
+      aria-label={title}
+      onCancel={(event) => {
+        event.preventDefault()
+        onClose()
+      }}
       onClick={(event) => {
-        // 只在点遮罩本身时关闭（点内容不应关闭）
+        // 只在点遮罩本身时关闭（点内容不应关闭）。
         if (event.target === event.currentTarget) onClose()
       }}
     >
-      <div
-        className={styles.dialog}
-        style={{ maxWidth: `${String(width)}px` }}
-        role="dialog"
-        aria-modal="true"
-        aria-label={title}
-        onKeyDown={(event) => {
-          if (event.key === 'Escape') onClose()
-        }}
-      >
-        <header className={styles.header}>
-          <h2 className={heading === 'label' ? styles.titleLabel : styles.title}>{title}</h2>
-          {headingAside !== undefined && <div className={styles.headingAside}>{headingAside}</div>}
-          {showClose && (
-            <button type="button" className="btn-plain" onClick={onClose} aria-label="关闭">
-              关闭
-            </button>
-          )}
-        </header>
+      {content}
+    </dialog>
+  )
+}
 
-        {/* 自动聚焦第一个可交互元素：Esc 才能立刻生效 */}
-        <div
-          className={bodyClassName === undefined ? styles.body : `${styles.body} ${bodyClassName}`}
-          autoFocus
-          tabIndex={-1}
-        >
-          {children}
-        </div>
-
-        {footer !== undefined && (
-          <footer
-            className={
-              footerClassName === undefined ? styles.footer : `${styles.footer} ${footerClassName}`
-            }
-          >
-            {footer}
-          </footer>
-        )}
-      </div>
-    </div>
+/** 原生模态会隔离背景；失败原因和冲突选择也必须在当前容器里可见、可操作。 */
+function DialogFeedback() {
+  const snapshot = useAppSnapshot()
+  const { client } = useRuntime()
+  return (
+    <>
+      <WriteErrorBanner
+        errors={snapshot.writeErrors}
+        onDismiss={(id) => client.dismissWriteError(id)}
+      />
+      <ConflictBanner
+        conflicts={snapshot.conflicts}
+        onResolve={(index) => client.dismissConflict(index)}
+        onRetry={(index) => client.resolveConflictWithMine(index)}
+      />
+    </>
   )
 }
 

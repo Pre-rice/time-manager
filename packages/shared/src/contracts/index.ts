@@ -1,4 +1,10 @@
 import { z } from 'zod'
+import { agentArtifactSchema } from './agentMaterials.js'
+import { agentPermissionSchema } from './agentExecution.js'
+import { agentAutomationStateSchema } from './agentAutomation.js'
+import { agentSchoolSubmissionSchema } from './agentSchool.js'
+export * from './agentMaterials.js'
+export * from './agentExecution.js'
 
 /**
  * API 契约 —— 请求/响应的形状定义，客户端与服务端**共用同一份**。
@@ -43,6 +49,10 @@ export const API_ERROR_CODES = [
   'bad_request',
   /** 未登录 / 会话无效或过期（401） */
   'unauthorized',
+  /** 正式环境由部署者建号（403）。 */
+  'registration_closed',
+  /** 登录尝试超过频率上限（429）。 */
+  'rate_limited',
   /** 无权访问或资源不存在（404）—— 两者不区分，不泄露资源是否存在 */
   'not_found',
   /** 并发冲突：服务端版本比客户端提交的基线新（409） */
@@ -53,6 +63,8 @@ export const API_ERROR_CODES = [
   'not_implemented',
   /** 服务端内部错误（500） */
   'internal_error',
+  /** Agent 模型或工具失败（502）；详情脱敏，不伪装成空结果。 */
+  'agent_failed',
 ] as const
 export const apiErrorCodeSchema = z.enum(API_ERROR_CODES)
 export type ApiErrorCode = z.infer<typeof apiErrorCodeSchema>
@@ -1034,6 +1046,258 @@ export type CredentialStatusResponse = z.infer<typeof credentialStatusResponseSc
 export const deleteCredentialResponseSchema = z.object({ ok: z.literal(true) })
 export type DeleteCredentialResponse = z.infer<typeof deleteCredentialResponseSchema>
 
+/** AI 密钥只写入，读取接口只返回配置状态。 */
+export const putAiCredentialRequestSchema = z.strictObject({
+  apiKey: z.string().trim().min(1, 'API key 不能为空').max(512),
+})
+export type PutAiCredentialRequest = z.infer<typeof putAiCredentialRequestSchema>
+export const aiCredentialStatusSchema = credentialStatusSchema.extend({ kind: z.literal('ai') })
+export type AiCredentialStatus = z.infer<typeof aiCredentialStatusSchema>
+export const aiCredentialStatusResponseSchema = z.object({ credential: aiCredentialStatusSchema })
+
+/** 只读接入端点；写入任务及持久对话使用后续独立契约。 */
+export const agentQueryRequestSchema = z.strictObject({
+  message: z.string().trim().min(1).max(8_000),
+})
+export const agentQueryResponseSchema = z.object({
+  mode: z.literal('read_only'),
+  status: z.enum(['completed', 'limited']),
+  model: z.string(),
+  text: z.string(),
+  tools: z.array(z.object({ name: z.string(), input: z.unknown(), output: z.unknown() })),
+  usage: z.object({
+    inputTokens: z.number().int().nonnegative().nullable(),
+    outputTokens: z.number().int().nonnegative().nullable(),
+    totalTokens: z.number().int().nonnegative().nullable(),
+  }),
+})
+export type AgentQueryResponse = z.infer<typeof agentQueryResponseSchema>
+
+/** 一份完整日程变更清单；身份由会话绑定，新建 id 由服务端生成。 */
+export const eventCommandSchema = z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('create'), id: z.uuid(), input: createEventRequestSchema }),
+  z.strictObject({ kind: z.literal('update'), id: z.uuid(), input: updateEventRequestSchema }),
+  z.strictObject({ kind: z.literal('delete'), id: z.uuid(), clientUpdatedAt: isoDateTime }),
+  z.strictObject({
+    kind: z.literal('patch_occurrence'),
+    id: z.uuid(),
+    input: occurrencePatchRequestSchema,
+  }),
+  z.strictObject({
+    kind: z.literal('reset_occurrence'),
+    id: z.uuid(),
+    input: occurrenceDeleteRequestSchema,
+  }),
+])
+export type EventCommand = z.infer<typeof eventCommandSchema>
+/** 新类别显式标记；无 entity 的历史命令仍严格按日程读取。 */
+export const itemCommandSchema = z.union([
+  eventCommandSchema,
+  z.discriminatedUnion('kind', [
+    z.strictObject({
+      entity: z.literal('task'),
+      kind: z.literal('create'),
+      id: z.uuid(),
+      input: createTaskRequestSchema.strict(),
+    }),
+    z.strictObject({
+      entity: z.literal('task'),
+      kind: z.literal('update'),
+      id: z.uuid(),
+      input: updateTaskRequestSchema.strict(),
+    }),
+    z.strictObject({
+      entity: z.literal('task'),
+      kind: z.literal('delete'),
+      id: z.uuid(),
+      clientUpdatedAt: isoDateTime,
+    }),
+  ]),
+  z.discriminatedUnion('kind', [
+    z.strictObject({
+      entity: z.literal('goal'),
+      kind: z.literal('create'),
+      id: z.uuid(),
+      input: createGoalRequestSchema.strict(),
+    }),
+    z.strictObject({
+      entity: z.literal('goal'),
+      kind: z.literal('update'),
+      id: z.uuid(),
+      input: updateGoalRequestSchema.strict(),
+    }),
+    z.strictObject({
+      entity: z.literal('goal'),
+      kind: z.literal('delete'),
+      id: z.uuid(),
+      clientUpdatedAt: isoDateTime,
+    }),
+  ]),
+])
+export type ItemCommand = z.infer<typeof itemCommandSchema>
+export function isEventCommand(command: ItemCommand): command is EventCommand {
+  return !('entity' in command)
+}
+const eventStateSchema = z.object({
+  event: eventRowSchema,
+  deleted: z.boolean(),
+  cancelled: z.boolean(),
+})
+const taskStateSchema = z.object({
+  entity: z.literal('task'),
+  task: taskRowSchema,
+  deleted: z.boolean(),
+})
+const goalStateSchema = z.object({
+  entity: z.literal('goal'),
+  goal: goalRowSchema,
+  deleted: z.boolean(),
+})
+/** 方案工具的公开输出；次数仅对应明确列出的核对区间。 */
+export const agentPlanPreviewSchema = z.object({
+  saved: z.literal(false),
+  preview: z.array(
+    z.union([
+      z.object({
+        event: eventRowSchema,
+        deleted: z.boolean(),
+        cancelled: z.boolean(),
+        checkedFrom: isoDateTime.nullable(),
+        checkedTo: isoDateTime.nullable(),
+        occurrenceCount: z.number().int().nonnegative(),
+        firstStarts: z.array(isoDateTime),
+      }),
+      taskStateSchema,
+      goalStateSchema,
+    ]),
+  ),
+})
+export type AgentPlanPreview = z.infer<typeof agentPlanPreviewSchema>
+export const agentPlanRequestSchema = z.strictObject({
+  plan: z.array(itemCommandSchema).min(1).max(30),
+  clientUpdatedAt: isoDateTime,
+})
+export type AgentPlanRequest = z.infer<typeof agentPlanRequestSchema>
+export const agentApplyRequestSchema = z.strictObject({ clientUpdatedAt: isoDateTime })
+export const agentEditRequestSchema = z.strictObject({
+  requestId: z.uuid(),
+  message: z.string().trim().min(1).max(8_000),
+  plan: z.array(itemCommandSchema).min(1).max(30),
+})
+export type AgentEditRequest = z.infer<typeof agentEditRequestSchema>
+
+export const agentTaskStatusSchema = z.enum([
+  'running',
+  'needs_input',
+  'preview',
+  'verified',
+  'verification_pending',
+  'failed',
+  'stopped',
+  'interrupted',
+  'undone',
+])
+export const agentTaskMessageSchema = z.strictObject({
+  requestId: z.uuid(),
+  role: z.enum(['user', 'assistant']),
+  text: z.string(),
+  mode: z.enum(['preview', 'execute']).optional(),
+  conversationId: z.uuid().optional(),
+  workItemId: z.uuid().optional(),
+  executionTarget: z
+    .strictObject({ deviceId: z.uuid(), workspaceId: z.uuid() })
+    .nullable()
+    .optional(),
+  attachments: z.array(agentArtifactSchema).optional(),
+})
+export const agentTaskRequestSchema = z.strictObject({
+  requestId: z.uuid(),
+  message: z.string().trim().min(1).max(8_000),
+  mode: z.enum(['preview', 'execute']),
+  conversationId: z.uuid().optional(),
+  workItemId: z.uuid().optional(),
+  executionTarget: z
+    .strictObject({ deviceId: z.uuid(), workspaceId: z.uuid() })
+    .nullable()
+    .optional(),
+  attachments: z.array(z.uuid()).optional(),
+})
+export const agentActivitySchema = z.object({
+  id: z.uuid(),
+  at: isoDateTime,
+  kind: z.enum([
+    'started',
+    'tool_started',
+    'tool_completed',
+    'tool_failed',
+    'reply',
+    'reasoning',
+    'saving',
+    'verified',
+    'completed',
+    'failed',
+    'stopped',
+    'undone',
+  ]),
+  label: z.string(),
+  toolCallId: z.string().optional(),
+  step: z.number().int().nonnegative().optional(),
+  details: z.unknown().optional(),
+})
+export type AgentActivity = z.infer<typeof agentActivitySchema>
+export const agentTaskSchema = z.object({
+  id: z.uuid(),
+  conversationId: z.uuid().nullable().optional(),
+  workItemId: z.uuid().nullable().optional(),
+  workRevision: z.number().int().positive().optional(),
+  summary: z.string().nullable().optional(),
+  memoryVersions: z
+    .array(z.object({ id: z.uuid(), version: z.number().int().positive() }))
+    .optional(),
+  superseded: z.boolean().optional(),
+  status: agentTaskStatusSchema,
+  mode: z.enum(['preview', 'execute']),
+  messages: z.array(agentTaskMessageSchema),
+  permissions: z.array(agentPermissionSchema).optional(),
+  automation: agentAutomationStateSchema.nullable().optional(),
+  schoolSubmissions: z.array(agentSchoolSubmissionSchema).optional(),
+  artifacts: z.array(agentArtifactSchema).optional(),
+  activity: z.array(agentActivitySchema),
+  plan: z.array(itemCommandSchema).nullable(),
+  preview: agentPlanPreviewSchema.shape.preview.nullable().default(null),
+  changes: z.array(
+    z.union([
+      z.object({ before: eventStateSchema.nullable(), after: eventStateSchema }),
+      z.object({ before: taskStateSchema.nullable(), after: taskStateSchema }),
+      z.object({ before: goalStateSchema.nullable(), after: goalStateSchema }),
+    ]),
+  ),
+  changedEventIds: z.array(z.uuid()),
+  changedItems: z
+    .array(z.object({ entity: z.enum(['event', 'task', 'goal']), id: z.uuid() }))
+    .optional(),
+  committedAt: isoDateTime.nullable(),
+  error: z.string().nullable(),
+  result: agentQueryResponseSchema.omit({ mode: true }).nullable(),
+  createdAt: isoDateTime,
+  updatedAt: isoDateTime,
+})
+export const agentTaskResponseSchema = z.object({ task: agentTaskSchema })
+export type AgentTask = z.infer<typeof agentTaskSchema>
+export type AgentTaskRequest = z.infer<typeof agentTaskRequestSchema>
+export const agentConversationQuerySchema = z.object({
+  conversationId: z.uuid().optional(),
+  before: z.uuid().optional(),
+  search: z.string().trim().min(1).max(200).optional(),
+})
+export const agentConversationResponseSchema = z.object({
+  tasks: z.array(agentTaskSchema),
+  nextBefore: z.uuid().nullable(),
+})
+export type AgentConversationQuery = z.infer<typeof agentConversationQuerySchema>
+export type AgentConversationResponse = z.infer<typeof agentConversationResponseSchema>
+export * from './agentMemory.js'
+
 // ─────────────────────────────────────────────────────────────────────────────
 // 健康检查
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1046,3 +1310,5 @@ export const healthResponseSchema = z.object({
   timezone: z.string(),
 })
 export type HealthResponse = z.infer<typeof healthResponseSchema>
+export * from './agentAutomation.js'
+export * from './agentSchool.js'

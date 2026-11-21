@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useState } from 'react'
-import type { TaskRow } from '@tm/shared/contracts'
+import { useMemo, useState } from 'react'
 import { useAppSnapshot, useRuntime } from '../app/runtime.js'
 import { DataState, FreshnessNotice } from '../components/DataState.js'
 import { TaskForm, type TaskFormValues } from '../components/TaskForm.js'
+import { ItemDetails } from '../components/ItemDetails.js'
+import { useTaskFinish } from '../components/useTaskFinish.js'
 import { groupTasks, isFinished } from '../domain/tasks.js'
 import styles from './TasksPage.module.css'
 
@@ -23,27 +24,15 @@ import styles from './TasksPage.module.css'
  * 所以这里的做法是：
  *   - 点击勾选 → **立即** `setTaskStatus(id, 'done')`（服务端马上知道）
  *   - 但本次「在场」期间，该条**留在原地、显示为划掉**
- *   - 离开页面再回来 → 组件重新挂载 → `completedThisVisit` 清空 → 它自然消失
+ *   - 离开页面再回来 → 组件重新挂载 → 本页留行记录清空 → 它自然消失
  */
 export function TasksPage() {
   const { clock, client } = useRuntime()
   const snapshot = useAppSnapshot()
   const [creating, setCreating] = useState(false)
-  const [editing, setEditing] = useState<TaskRow | null>(null)
+  const [selectedId, setSelectedId] = useState<string | null>(null)
   const [showDone, setShowDone] = useState(false)
-
-  /**
-   * 本次「在场」期间刚被勾掉的条目。
-   *
-   * 用 `useState` 而不是 `useRef`：它要参与渲染。组件卸载即清空 ——
-   * 这正是「离开再回来才消失」的实现方式。
-   */
-  const [completedThisVisit, setCompletedThisVisit] = useState<readonly string[]>([])
-
-  // 每次重新进入页面都从零开始（这就是「下次切回才消失」）
-  useEffect(() => {
-    setCompletedThisVisit([])
-  }, [])
+  const { finishedNow, changeStatus, toggleDone } = useTaskFinish()
 
   const now = new Date()
   const today = clock.businessDate(now)
@@ -57,24 +46,17 @@ export function TasksPage() {
   const forGrouping = useMemo(
     () =>
       tasks.map((task) =>
-        completedThisVisit.includes(task.id) ? { ...task, status: 'todo' as const } : task,
+        finishedNow[task.id] !== undefined ? { ...task, status: 'todo' as const } : task,
       ),
-    [tasks, completedThisVisit],
+    [tasks, finishedNow],
   )
 
   const groups = useMemo(() => groupTasks(forGrouping, clock, today), [forGrouping, clock, today])
-  const finished = useMemo(() => tasks.filter(isFinished), [tasks])
-
-  async function complete(task: TaskRow): Promise<void> {
-    // 先记录下来（界面立刻变成划掉且留在原地），再写服务端
-    setCompletedThisVisit((prev) => [...prev, task.id])
-    await client.setTaskStatus(task.id, 'done')
-  }
-
-  async function uncomplete(task: TaskRow): Promise<void> {
-    setCompletedThisVisit((prev) => prev.filter((id) => id !== task.id))
-    await client.setTaskStatus(task.id, 'todo')
-  }
+  const finished = useMemo(
+    () => tasks.filter((task) => isFinished(task) && finishedNow[task.id] === undefined),
+    [tasks, finishedNow],
+  )
+  const retainedCount = tasks.filter((task) => finishedNow[task.id] !== undefined).length
 
   return (
     <div className={styles.page}>
@@ -108,19 +90,22 @@ export function TasksPage() {
                 </h2>
                 <ul className={styles.list}>
                   {group.tasks.map((task) => {
-                    const done = completedThisVisit.includes(task.id)
+                    const finish = finishedNow[task.id]
+                    const done = finish === 'done'
+                    const pending = snapshot.pendingIds.includes(task.id)
                     return (
-                      <li key={task.id} className={styles.item}>
+                      <li key={task.id} className={styles.item} data-finished={finish}>
                         <input
                           type="checkbox"
                           checked={done}
-                          onChange={() => void (done ? uncomplete(task) : complete(task))}
+                          disabled={pending}
+                          onChange={() => toggleDone(task.id)}
                           aria-label={`${done ? '取消完成' : '完成'}「${task.title}」`}
                         />
                         <button
                           type="button"
-                          className={done ? styles.titleDone : styles.title}
-                          onClick={() => setEditing(task)}
+                          className={finish === undefined ? styles.title : styles.titleDone}
+                          onClick={() => setSelectedId(task.id)}
                         >
                           {task.title}
                         </button>
@@ -129,6 +114,7 @@ export function TasksPage() {
                         <button
                           type="button"
                           className={task.isImportant ? styles.starOn : styles.starOff}
+                          disabled={pending}
                           onClick={() =>
                             void client.updateTask(task.id, { isImportant: !task.isImportant })
                           }
@@ -152,9 +138,9 @@ export function TasksPage() {
               </section>
             ))}
 
-            {completedThisVisit.length > 0 && (
+            {retainedCount > 0 && (
               <p className={styles.visitHint}>
-                刚勾掉的 {completedThisVisit.length} 条仍留在原地。
+                刚结束的 {retainedCount} 条仍留在原地。
                 <strong>离开这个页面再回来</strong>
                 它们才会消失 —— 这样你可以继续看、继续改，不会因为来不及撤销而误操作。
               </p>
@@ -173,6 +159,7 @@ export function TasksPage() {
                         <input
                           type="checkbox"
                           checked={task.status === 'done'}
+                          disabled={snapshot.pendingIds.includes(task.id)}
                           onChange={() =>
                             void client.setTaskStatus(
                               task.id,
@@ -181,11 +168,18 @@ export function TasksPage() {
                           }
                           aria-label={`切换「${task.title}」的完成状态`}
                         />
-                        <span className={styles.titleDone}>{task.title}</span>
+                        <button
+                          type="button"
+                          className={styles.titleDone}
+                          onClick={() => setSelectedId(task.id)}
+                        >
+                          {task.title}
+                        </button>
                         <span className="tag">{task.status === 'done' ? '已完成' : '已取消'}</span>
                         <button
                           type="button"
                           className="btn-plain"
+                          disabled={snapshot.pendingIds.includes(task.id)}
                           onClick={() => void client.deleteTask(task.id)}
                         >
                           删除
@@ -218,22 +212,12 @@ export function TasksPage() {
         />
       )}
 
-      {editing !== null && (
-        <TaskForm
-          clock={clock}
-          mode="edit"
-          editing={editing}
-          onClose={() => setEditing(null)}
-          onSubmit={async (values: TaskFormValues) => {
-            const ok = await client.updateTask(editing.id, {
-              title: values.title,
-              description: values.description,
-              location: values.location,
-              deadline: values.deadline,
-            })
-            if (ok) setEditing(null)
-            return ok
-          }}
+      {selectedId !== null && (
+        <ItemDetails
+          key={selectedId}
+          selection={{ kind: 'task', id: selectedId }}
+          onClose={() => setSelectedId(null)}
+          onTaskStatus={changeStatus}
         />
       )}
     </div>

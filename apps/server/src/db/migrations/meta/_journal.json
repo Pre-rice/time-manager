@@ -71,6 +71,125 @@
       "when": 1789712200000,
       "tag": "0009_semesters_updated_at_trigger",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1793590521578,
+      "tag": "0010_burly_ozymandias",
+      "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1793603352888,
+      "tag": "0011_quick_fabian_cortez",
+      "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1793614060307,
+      "tag": "0012_bored_santa_claus",
+      "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1793632319409,
+      "tag": "0013_slim_red_skull",
+      "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "7",
+      "when": 1793679008998,
+      "tag": "0014_unusual_starhawk",
+      "breakpoints": true
+    },
+    {
+      "idx": 15,
+      "version": "7",
+      "when": 1793679067663,
+      "tag": "0015_perfect_purple_man",
+      "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "7",
+      "when": 1793700693151,
+      "tag": "0016_gray_jocasta",
+      "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "7",
+      "when": 1793717961421,
+      "tag": "0017_cheerful_morlun",
+      "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1793719551135,
+      "tag": "0018_left_luminals",
+      "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1793719749589,
+      "tag": "0019_brown_zemo",
+      "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1793723551236,
+      "tag": "0020_steep_wind_dancer",
+      "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1794208604212,
+      "tag": "0021_jittery_umar",
+      "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "7",
+      "when": 1794291159206,
+      "tag": "0022_tough_mockingbird",
+      "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "7",
+      "when": 1794313900765,
+      "tag": "0023_breezy_kang",
+      "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1794844096291,
+      "tag": "0024_brief_ultimates",
+      "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "7",
+      "when": 1794845524129,
+      "tag": "0025_orange_flatman",
+      "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "7",
+      "when": 1795254974885,
+      "tag": "0026_magical_scalphunter",
+      "breakpoints": true
     }
   ]
 }

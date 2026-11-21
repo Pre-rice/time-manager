@@ -1,9 +1,11 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+import { NeonDbError } from '@neondatabase/serverless'
 import { createBusinessTimeZone } from '@tm/shared'
 import { createApp } from '../src/app.js'
 import type { AppDeps } from '../src/types.js'
 import type { Database } from '../src/db/client.js'
 import type { Env } from '../src/env.js'
+import { runInBackground } from '../src/lib/background.js'
 
 /**
  * P0 用**假 db**，不引入 testcontainers（已定案 D10）。
@@ -37,6 +39,93 @@ function makeApp(overrides: Partial<AppDeps> = {}) {
     ...overrides,
   })
 }
+
+describe('后台异常诊断', () => {
+  it.each([false, true])(
+    '记录 Neon sourceError 的网络原因并脱敏（循环引用：%s）',
+    async (cyclic) => {
+      const logger = vi.spyOn(console, 'error').mockImplementation(() => {})
+      const connection = Object.assign(new Error(`read ECONNRESET ${testEnv.DATABASE_URL}`), {
+        code: 'ECONNRESET',
+      })
+      const fetchError = new TypeError('fetch failed', { cause: connection })
+      const neonError = new NeonDbError('Error connecting to database: TypeError: fetch failed')
+      neonError.sourceError = fetchError
+      if (cyclic) {
+        neonError.cause = fetchError
+        connection.cause = neonError
+      }
+      const error = new Error('Failed query: insert into sessions\nparams: 私有会话参数', {
+        cause: neonError,
+      })
+      let background: Promise<unknown> | undefined
+      try {
+        runInBackground(
+          {
+            db: forbiddenDb,
+            env: testEnv,
+            tz: createBusinessTimeZone(testEnv.APP_TIMEZONE),
+            background: (task) => {
+              background = task
+            },
+          },
+          Promise.reject(error),
+        )
+        await expect(background).rejects.toBe(error)
+        expect(logger).toHaveBeenCalledTimes(1)
+        const logged = String(logger.mock.calls[0]![1])
+        expect(logged).toContain('NeonDbError: Error connecting to database')
+        expect(logged).toContain('TypeError: fetch failed')
+        expect(logged).toContain('Error (ECONNRESET): read ECONNRESET')
+        expect(logged.match(/原因：/g)).toHaveLength(3)
+        expect(logged).not.toContain(testEnv.DATABASE_URL)
+        expect(logged).not.toContain('私有会话参数')
+      } finally {
+        logger.mockRestore()
+      }
+    },
+  )
+
+  it('保留底层连接原因与错误码，隐藏凭据和查询参数，继续传递原异常', async () => {
+    const logger = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const connection = Object.assign(new Error('connect ETIMEDOUT'), { code: 'ETIMEDOUT' })
+    const error = new Error(`Failed query: select 1\nparams: 私有查询参数`, {
+      cause: new AggregateError(
+        [connection],
+        `${testEnv.DATABASE_URL} ${testEnv.SESSION_SECRET} ${testEnv.CREDENTIAL_MASTER_KEY}`,
+      ),
+    })
+    let background: Promise<unknown> | undefined
+    try {
+      runInBackground(
+        {
+          db: forbiddenDb,
+          env: testEnv,
+          tz: createBusinessTimeZone(testEnv.APP_TIMEZONE),
+          background: (task) => {
+            background = task
+          },
+        },
+        Promise.reject(error),
+      )
+      await expect(background).rejects.toBe(error)
+      expect(logger).toHaveBeenCalledTimes(1)
+      const logged = String(logger.mock.calls[0]![1])
+      expect(logged).toContain('Failed query: select 1')
+      expect(logged).toContain('Error (ETIMEDOUT): connect ETIMEDOUT')
+      for (const secret of [
+        testEnv.DATABASE_URL,
+        testEnv.SESSION_SECRET,
+        testEnv.CREDENTIAL_MASTER_KEY,
+        '私有查询参数',
+      ]) {
+        expect(logged).not.toContain(secret)
+      }
+    } finally {
+      logger.mockRestore()
+    }
+  })
+})
 
 describe('GET /api/v1/health', () => {
   it('返回 200 与约定的形状', async () => {
@@ -115,6 +204,19 @@ describe('鉴权中间件 —— 无凭据一律 401', () => {
 })
 
 describe('请求校验 —— 不合契约即 400，且逐条列出问题', () => {
+  it('生产环境在解析正文或访问数据库前关闭公开注册', async () => {
+    const app = makeApp({ env: { ...testEnv, NODE_ENV: 'production' } })
+    const response = await app.request('/api/v1/auth/register', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: '{',
+    })
+
+    expect(response.status).toBe(403)
+    expect(response.headers.get('set-cookie')).toBeNull()
+    expect(await response.json()).toMatchObject({ error: { code: 'registration_closed' } })
+  })
+
   it('登录缺字段时返回 400 与 issue 列表', async () => {
     const app = makeApp()
     const res = await app.request('/api/v1/auth/login', {

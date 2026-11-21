@@ -41,7 +41,12 @@ export function SyncStatusLine({
     // 连同步状态都取不到，是必须如实说的事 —— 不能悄悄不显示这一行
     return (
       <div className={styles.line}>
-        <span className="danger-text">同步状态读取失败</span>
+        <span className="danger-text">
+          同步状态读取失败：
+          {state.kind === 'failed'
+            ? state.error.raw
+            : `响应与客户端契约不一致（客户端可能版本过旧）：${state.message}`}
+        </span>
         <button type="button" className="btn-plain" onClick={onRetryLoad}>
           重试
         </button>
@@ -59,7 +64,7 @@ export function SyncStatusLine({
         <span className={styles.text}>{statusText}</span>
 
         {state.error !== null && (
-          <span className={styles.staleHint}>（同步状态本身也刷新失败）</span>
+          <span className={styles.staleHint}>（同步状态刷新失败：{state.error.raw}）</span>
         )}
 
         {/* 用户明确要求：按钮就在这行显示的旁边 */}
@@ -68,17 +73,28 @@ export function SyncStatusLine({
           className="btn-quiet"
           onClick={onSync}
           disabled={syncing || running}
-          title={running ? '已有一次同步正在进行' : '立即同步复旦教务数据'}
+          title={running ? '已有一次同步正在进行' : '立即同步课表、考试与 eLearning 作业'}
         >
           {syncing ? '同步中…' : running ? '正在同步' : '同步'}
         </button>
 
         {failures.length > 0 && (
-          <button type="button" className="btn-plain" onClick={() => setExpanded((v) => !v)}>
+          <button
+            type="button"
+            className="btn-plain"
+            aria-expanded={expanded}
+            onClick={() => setExpanded((v) => !v)}
+          >
             {expanded ? '收起' : `${String(failures.length)} 条失败条目`}
           </button>
         )}
       </div>
+
+      {lastRun !== null && lastRun.errorSummary !== null && (
+        <p className={styles.line}>
+          <span className="danger-text">{lastRun.errorSummary}</span>
+        </p>
+      )}
 
       {expanded && failures.length > 0 && <FailureList failures={failures} clock={clock} />}
     </div>

@@ -43,6 +43,21 @@ const expected = [
   'job_runs',
   'ingest_failures',
   'pending_items',
+  'semesters',
+  'agent_tasks',
+  'agent_materials',
+  'agent_artifacts',
+  'agent_conversations',
+  'agent_work_items',
+  'agent_memories',
+  'agent_memory_revisions',
+  'agent_devices',
+  'agent_executions',
+  'agent_execution_receipts',
+  'agent_automation_rules',
+  'agent_automation_runs',
+  'agent_school_submissions',
+  'agent_school_inventories',
 ]
 for (const t of expected) {
   if (names.includes(t)) ok(`表存在：${t}`)
@@ -58,8 +73,14 @@ const triggers = await sql`
 `
 console.log(`  共 ${triggers.length} 个`)
 for (const t of triggers) console.log(`  - ${t.tbl}: ${t.trigger_name}`)
-if (triggers.length >= 7) ok('触发器数量符合预期（7 张带 updated_at 的表）')
-else fail(`触发器偏少：只有 ${triggers.length} 个`)
+const timestamped = await sql`
+  select table_name from information_schema.columns
+  where table_schema = 'public' and column_name = 'updated_at'
+`
+for (const { table_name: table } of timestamped) {
+  if (triggers.some((trigger) => trigger.tbl === table)) ok(`updated_at 触发器存在：${table}`)
+  else fail(`缺少 updated_at 触发器：${table}`)
+}
 
 console.log('\n=== 3. 关键约束验证（准备时段）===')
 

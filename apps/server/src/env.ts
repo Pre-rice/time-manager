@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { isAbsolute } from 'node:path'
 
 /**
  * 环境变量校验 —— 缺失或格式不对即**启动失败**。
@@ -29,16 +30,8 @@ const envSchema = z.object({
   SESSION_SECRET: z.string().min(32, 'SESSION_SECRET 至少 32 个字符'),
   /** 凭据加密主密钥（复旦密码、AI api_key 共用）。绝不入库、绝不进日志。 */
   CREDENTIAL_MASTER_KEY: z.string().min(32, 'CREDENTIAL_MASTER_KEY 至少 32 个字符'),
-  /*
-   * ⚠️ **`INVITE_CODE` 已删除**（2026-09-17）。
-   *
-   * 它原来是 `z.string().min(1)` 的**必填项**，但**全 `apps/server/src` 零读取点** ——
-   * 邀请码那条比对随「登录与注册合并」一起被删掉之后，这个变量就成了纯粹的负担：
-   * **部署时少填一个就起不来，而它毫无用处**。
-   *
-   * 邀请码本身（以及"公网部署前必须加回来"这件事）记在 `docs/决策日志.md`。
-   * 真要加回来时，别只加环境变量 —— 契约、服务端、客户端与 `.env.example` 要一起改。
-   */
+  /** Vercel Cron 独立密钥；开发期可不配置，但每日入口会明确拒绝执行。 */
+  CRON_SECRET: z.string().min(32, 'CRON_SECRET 至少 32 个字符').optional(),
 
   // ── 业务 ────────────────────────────────────────────────────────────────
   /**
@@ -46,6 +39,10 @@ const envSchema = z.object({
    * 这里给默认值是安全的：它不顶替任何真实数据，且 Asia/Shanghai 是本项目的实际取值。
    */
   APP_TIMEZONE: z.string().min(1).default('Asia/Shanghai'),
+  /** 真实模型列表核验后的默认型号；密钥按用户入库，不从此处共享。 */
+  AI_MODEL: z.string().min(1).optional(),
+  /** 本机资料目录；不配置时按当前系统的用户数据目录保存。 */
+  AGENT_STORAGE_ROOT: z.string().refine(isAbsolute, 'AGENT_STORAGE_ROOT 必须是绝对路径').optional(),
 
   // ── 地址 ────────────────────────────────────────────────────────────────
   PUBLIC_BASE_URL: z.url('PUBLIC_BASE_URL 必须是合法 URL'),
@@ -68,6 +65,9 @@ export function parseEnv(source: Record<string, string | undefined>): Env {
       return `  - ${field}: ${issue.message}`
     })
     throw new Error(`环境变量校验失败：\n${lines.join('\n')}`)
+  }
+  if (result.data.NODE_ENV === 'production' && result.data.CRON_SECRET === undefined) {
+    throw new Error('环境变量校验失败：\n  - CRON_SECRET: 生产环境必须配置独立的每日调度密钥')
   }
   return Object.freeze(result.data)
 }

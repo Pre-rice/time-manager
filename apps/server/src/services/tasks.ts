@@ -17,7 +17,8 @@
 import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm'
 import { tasks } from '../db/schema.js'
 import { type CreateTaskRequest, type TaskRow, type UpdateTaskRequest } from '@tm/shared/contracts'
-import { ConflictError, NotFoundError, ValidationError } from '../lib/errors.js'
+import { ConflictError, NotFoundError } from '../lib/errors.js'
+import { taskValues, taskPatch } from './items/rules.js'
 import { versionMatches } from '../lib/version.js'
 import { toTaskRow } from './mappers.js'
 import type { AppDeps } from '../types.js'
@@ -85,12 +86,7 @@ export class TasksService {
       .insert(tasks)
       .values({
         userId,
-        title: input.title,
-        description: input.description ?? null,
-        location: input.location ?? null,
-        deadline: parseNullableDate(input.deadline ?? null),
-        isImportant: input.isImportant ?? false,
-        status: input.status ?? 'todo',
+        ...taskValues(input),
         source: 'manual',
       })
       .returning()
@@ -107,20 +103,7 @@ export class TasksService {
    * `source` / `externalId` / `userModified` 不可通过接口修改（抓取模块的内部状态）。
    */
   async update(userId: string, id: string, input: UpdateTaskRequest): Promise<TaskRow> {
-    const patch: Record<string, unknown> = {}
-    if (input.title !== undefined) patch['title'] = input.title
-    if (input.description !== undefined) patch['description'] = input.description
-    if (input.location !== undefined) patch['location'] = input.location
-    if (input.deadline !== undefined) patch['deadline'] = parseNullableDate(input.deadline)
-    if (input.isImportant !== undefined) patch['isImportant'] = input.isImportant
-    if (input.status !== undefined) patch['status'] = input.status
-
-    if (Object.keys(patch).length === 0) {
-      throw new ValidationError('修改请求里没有任何可改字段', {
-        allowed: ['title', 'description', 'location', 'deadline', 'isImportant', 'status'],
-        notAllowed: ['source', 'externalId', 'userModified'],
-      })
-    }
+    const patch = taskPatch(input)
 
     const current = await this.getRow(userId, id)
     if (current.source !== 'manual') patch['userModified'] = true
@@ -193,9 +176,4 @@ export class TasksService {
       toTaskRow(row),
     )
   }
-}
-
-/** 契约里时间是 ISO 字符串，库里是 `Date`。这是两者之间唯一的转换点 */
-function parseNullableDate(value: string | null): Date | null {
-  return value === null ? null : new Date(value)
 }
