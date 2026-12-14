@@ -1,0 +1,153 @@
+import { z } from 'zod'
+import {
+  blocked,
+  margin,
+  review,
+  type Action,
+  type Context,
+  type Snapshot,
+  type State,
+} from './review'
+
+// 模型选择本次回顾内的行动。时间、对象、出处和真实读取范围不接受模型回填。
+const choice = z.strictObject({
+  pick: z.number().int().nonnegative(),
+  reason: z.string().trim().min(1),
+})
+type Option = { action: Action; wait?: number | undefined }
+
+function options({ facts, now, capacity, readings }: Context, time: (minute: number) => string) {
+  const list: Option[] = []
+  const active = facts.matters.filter((m) => !m.done && (m.due === null || m.due > now))
+  const blocks = active.flatMap((m) => m.remaining?.map((b) => ({ ...b, matter: m })) ?? [])
+  function contact(ids: string[], text: string, wait?: number) {
+    list.push({ action: { kind: 'contact', matters: [...new Set(ids)], text }, wait })
+  }
+  const { plan, unplaceable, unknown, unverified } = capacity
+  if (plan.kind === 'feasible') {
+    const involved = blocks.filter((b) => plan.binding.includes(b.id))
+    const first = blocks.filter((b) => plan.firstOptions.includes(b.id))
+    const titles = [...new Set(involved.map((b) => b.matter.title))].join('、')
+    const names = [...new Set(first.map((b) => b.matter.title + '（' + b.minutes + ' 分钟）'))]
+    const when = time(plan.latestStart)
+    const detail =
+      names.length > 1
+        ? '到时先做' + names.join('或') + '都行。你想先做哪个？'
+        : '到时可以先做' + names[0] + '。要一起看看怎么安排吗？'
+    contact(
+      involved.map((b) => b.matter.id),
+      '按你估计的用时和目前的空档，想按时做完' +
+        titles +
+        '，最晚得在' +
+        when +
+        '开始第一段。' +
+        detail,
+      plan.latestStart - now - facts.lead - margin,
+    )
+  }
+  if (plan.kind === 'infeasible') {
+    const group = blocks.filter((b) => plan.conflict.includes(b.id))
+    const needs = group.map((b) => b.matter.title + '（' + b.minutes + ' 分钟）').join('、')
+    contact(
+      group.map((b) => b.matter.id),
+      needs + '各自都有时间做，但按现在的空档没法全排下。要一起看看哪一项能调整吗？',
+    )
+  }
+  for (const m of active) {
+    const later = facts.followUps.find((f) => f.matterId === m.id)
+    if (later && m.due !== null && m.due <= later.at)
+      contact(
+        [m.id],
+        '原本约好' +
+          time(later.at) +
+          '再聊' +
+          m.title +
+          '，但现在的截止时间是' +
+          time(m.due) +
+          '。要提前看看吗？',
+      )
+    else if (later && later.at <= now)
+      contact([m.id], '上次说好再聊聊' + m.title + '。现在进展怎么样？')
+    if (unplaceable.some((b) => b.matterId === m.id))
+      contact([m.id], m.title + '在截止前找不到足够长的连续空档。要看看能否调整安排吗？')
+    if (unknown.includes(m.id) || m.remaining?.some((b) => unverified.includes(b.id)))
+      contact([m.id], m.title + '现在大概还需要多久？我可以帮你看看时间够不够。')
+    for (const grant of facts.grants.filter((g) => g.matterId === m.id)) {
+      for (const source of grant.sources)
+        list.push({ action: { kind: 'read', grant: grant.id, source } })
+    }
+    for (const r of readings.filter((r) => r.matterId === m.id)) {
+      if (r.material)
+        contact(
+          [m.id],
+          '关于' +
+            m.title +
+            '，' +
+            r.source +
+            '的原文是「' +
+            r.material +
+            '」。要一起看看接下来怎么准备吗？',
+        )
+    }
+  }
+  return list
+}
+
+export type DecideFromOptions = (input: {
+  此刻: string
+  本人原话: string[]
+  之前的联系: { 时间: string; 内容: string }[]
+  选项: {
+    编号: number
+    动作: string
+    涉及: string[]
+    距希望提醒时刻还有几分钟: number | undefined
+  }[]
+}) => Promise<unknown>
+
+export async function deliberate(
+  state: State,
+  facts: Snapshot,
+  now: number,
+  timeZone: string,
+  decide: DecideFromOptions,
+) {
+  const formatter = new Intl.DateTimeFormat('zh-CN', {
+    timeZone,
+    month: 'long',
+    day: 'numeric',
+    weekday: 'short',
+    hour: '2-digit',
+    minute: '2-digit',
+  })
+  const time = (minute: number) => formatter.format(minute * 60000)
+  let decision: unknown
+  const turn = await review(state, facts, now, async (context) => {
+    const snapshot = context.facts
+    const available = options(context, time).filter((o) => !blocked(state, snapshot, o.action, now))
+    if (!available.length) return { kind: 'quiet', reason: '当前没有可执行的提议' }
+    decision = await decide({
+      此刻: time(now),
+      本人原话: snapshot.wishes,
+      之前的联系: context.contacts.map((c) => ({ 时间: time(c.at), 内容: c.text })),
+      选项: available.map(({ action, wait }, index) => {
+        const grant = action.kind === 'read' && snapshot.grants.find((g) => g.id === action.grant)
+        const ids = action.kind === 'contact' ? action.matters : grant ? [grant.matterId] : []
+        return {
+          编号: index + 1,
+          动作:
+            action.kind === 'contact'
+              ? '联系本人，内容为「' + action.text + '」'
+              : '查阅公开资料 ' + action.source,
+          涉及: snapshot.matters.filter((m) => ids.includes(m.id)).map((m) => m.title),
+          距希望提醒时刻还有几分钟: wait,
+        }
+      }),
+    })
+    const parsed = choice.safeParse(decision)
+    if (!parsed.success) return null
+    const { pick, reason } = parsed.data
+    return pick === 0 ? { kind: 'quiet', reason } : available[pick - 1]?.action
+  })
+  return turn && { ...turn, decision }
+}

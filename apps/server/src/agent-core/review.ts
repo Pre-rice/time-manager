@@ -23,7 +23,7 @@ const proposal = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('read'), grant: z.string(), source: z.string() }),
 ])
 type Proposal = z.infer<typeof proposal>
-type Action = Exclude<Proposal, { kind: 'quiet' }>
+export type Action = Exclude<Proposal, { kind: 'quiet' }>
 type Contact = {
   at: number
   text: string
@@ -124,13 +124,13 @@ function subjects(facts: Snapshot, ids: string[], now: number) {
   })
 }
 
-function blocked(state: State, facts: Snapshot, action: Action, now: number) {
+export function blocked(state: State, facts: Snapshot, action: Action, now: number) {
   if (action.kind === 'contact') {
     if (facts.quietUntil !== undefined && now < facts.quietUntil) return '本人要求安静'
     const targets = subjects(facts, action.matters, now)
     if (targets.length !== action.matters.length) return '对象无效、已结束或约定稍后'
     if (
-      targets.some((t) =>
+      targets.every((t) =>
         state.contacts.some((c) =>
           c.subjects.some((s) => s.id === t.id && s.due === t.due && s.followUp === t.followUp),
         ),

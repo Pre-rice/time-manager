@@ -2,6 +2,7 @@ import { createDeepSeek } from '@ai-sdk/deepseek'
 import { generateText } from 'ai'
 import { initial, review, settle, type Context } from '../../src/agent-core/review'
 import { timeReview } from '../../src/agent-core/timeReview'
+import { continuity } from './continuity'
 import { at, examples, period, week } from './week'
 
 // 换日期、工作量、提前量、事项和个人约定。名字只交给记录器。
@@ -79,7 +80,7 @@ function prompt({ now, facts, capacity }: Context, assisted: boolean) {
                     latestStart: capacity.plan.latestStart,
                     example: capacity.plan.example,
                   }
-                : capacity.plan,
+              : { kind: capacity.plan.kind },
           }
         : undefined,
     },
@@ -95,7 +96,7 @@ export async function compare(
   apiKey: string,
   request: typeof fetch,
   record: (row: object) => void,
-  experiment: 'original' | 'evidence' | 'transfer' = 'original',
+  experiment: 'original' | 'evidence' | 'transfer' | 'continuity' = 'original',
 ) {
   let starts = 0
   const provider = createDeepSeek({
@@ -107,6 +108,34 @@ export async function compare(
       return request(url, { ...init, redirect: 'error' })
     },
   })
+  let receipt: object | undefined
+  async function ask(system: string, prompt: string) {
+    const result = await generateText({
+      model: provider('deepseek-flash'),
+      system,
+      prompt,
+      providerOptions: { deepseek: { thinking: { type: 'disabled' } } },
+      maxRetries: 0,
+      maxOutputTokens: 384,
+      abortSignal: AbortSignal.timeout(30000),
+    })
+    receipt = {
+      model: result.response.modelId,
+      usage: result.usage,
+      finish: result.finishReason,
+    }
+    try {
+      return JSON.parse(result.text)
+    } catch {
+      return result.text
+    }
+  }
+  if (experiment === 'continuity') {
+    return continuity(transfer(), ask, row => {
+      record({ ...row, starts, receipt })
+      receipt = undefined
+    })
+  }
   const groups =
     experiment === 'transfer'
       ? transfer()
@@ -119,31 +148,11 @@ export async function compare(
   for (const { name, facts, now } of groups) {
     for (const variant of variants[experiment]) {
       const start = performance.now()
-      let receipt
-      const turn = await review(initial(facts.owner, now), facts, now, async (context) => {
-        const result = await generateText({
-          model: provider('deepseek-flash'),
-          system: variant === 'evidence' ? reviewSystem : system,
-          prompt:
-            variant === 'evidence'
-              ? JSON.stringify(timeReview(context, 'Asia/Shanghai'))
-              : prompt(context, variant === 'example'),
-          providerOptions: { deepseek: { thinking: { type: 'disabled' } } },
-          maxRetries: 0,
-          maxOutputTokens: 384,
-          abortSignal: AbortSignal.timeout(30000),
-        })
-        receipt = {
-          model: result.response.modelId,
-          usage: result.usage,
-          finish: result.finishReason,
-        }
-        try {
-          return JSON.parse(result.text)
-        } catch {
-          return result.text
-        }
-      })
+      const turn = await review(initial(facts.owner, now), facts, now, (context) =>
+        variant === 'evidence'
+          ? ask(reviewSystem, JSON.stringify(timeReview(context, 'Asia/Shanghai')))
+          : ask(system, prompt(context, variant === 'example')),
+      )
       if (!turn) throw new Error('实验没有触发回顾')
       const outcome = settle(turn.state, facts, now, new Map())
       record({

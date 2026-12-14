@@ -44,7 +44,8 @@ function freeTime(calendar: Calendar, now: number) {
 type Job = Block & { due: number; matterId: string }
 type Placement = Period & { blockId: string; matterId: string }
 type Plan =
-  | { kind: 'empty' | 'limited' | 'infeasible' }
+  | { kind: 'empty' | 'limited' }
+  | { kind: 'infeasible'; conflict: string[] }
   | {
       kind: 'feasible'
       latestStart: number
@@ -82,7 +83,18 @@ function schedule(jobs: Job[], free: Period[]): Plan {
     })
   }
   const example = plans[all]
-  if (!example) return { kind: 'infeasible' }
+  if (!example) {
+    // 每次剔除一段后如果仍然排不下，冲突就不必归因于它。可能有多组冲突。
+    let conflict = all
+    for (let i = 0; i < jobs.length; i++) {
+      const without = conflict & ~(1 << i)
+      if (!plans[without]) conflict = without
+    }
+    return {
+      kind: 'infeasible',
+      conflict: jobs.filter((_, i) => conflict & (1 << i)).map((job) => job.id),
+    }
+  }
   const latestStart = example[0]!.start
   // 在最晚起点仍可先做哪些工作？一个试排示例只展示其中一种顺序。
   const firstOptions = jobs.filter((job) => first.get(job.id) === latestStart).map((job) => job.id)
