@@ -3,17 +3,10 @@ import { globSync, readFileSync, statSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { stripVTControlCharacters } from 'node:util'
 
-// 只检查开发入口和交接引用的文件。历史文档不参与当前设计校验。
+// 覆盖仓库入口和整个文档目录，新增专题无需另行维护文件清单。
 function checkDocs() {
   const problems = []
-  for (const file of [
-    'AGENTS.md',
-    'ARCHITECTURE.md',
-    'docs/产品需求文档.md',
-    'docs/PROGRESS.md',
-    'docs/代码地图.md',
-    'docs/界面工作流.md',
-  ]) {
+  for (const file of ['README.md', 'AGENTS.md', 'ARCHITECTURE.md', ...globSync('docs/**/*.md')]) {
     const source = readFileSync(file, 'utf8')
     if (!source.trim()) problems.push(`${file} 为空`)
     for (const [, href] of source.matchAll(/\]\(([^#\s)]+\.md)(?:#[^)]*)?\)/g)) {
