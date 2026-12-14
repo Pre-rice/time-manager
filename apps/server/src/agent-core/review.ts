@@ -1,0 +1,229 @@
+import { z } from 'zod'
+import { assess, type Calendar, type Matter } from './availability'
+
+// 版本由事实提供方递增，包括授权、偏好及日历的改变。模型无权写入。
+export type Snapshot = Calendar & {
+  owner: string
+  version: number
+  cadence: number
+  lead: number
+  quietUntil?: number
+  wishes: string[]
+  followUps: { id: string; matterId: string; at: number }[]
+  grants: { id: string; matterId: string; sources: string[]; until: number; reads: number }[]
+}
+
+const proposal = z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('quiet'), reason: z.string().trim().min(1) }),
+  z.strictObject({
+    kind: z.literal('contact'),
+    matters: z.array(z.string()).min(1),
+    text: z.string().trim().min(1),
+  }),
+  z.strictObject({ kind: z.literal('read'), grant: z.string(), source: z.string() }),
+])
+type Proposal = z.infer<typeof proposal>
+type Action = Exclude<Proposal, { kind: 'quiet' }>
+type Contact = {
+  at: number
+  text: string
+  subjects: { id: string; due: number | null; followUp?: string }[]
+}
+type Reading = {
+  at: number
+  grant: string
+  matterId: string
+  source: string
+  material: string | null
+}
+
+export type State = {
+  owner: string
+  version: number
+  next: number
+  reason: string
+  contacts: Contact[]
+  readings: Reading[]
+  pending: { action: Action; expires: number } | null
+}
+
+export type Context = {
+  now: number
+  reason: string
+  facts: Snapshot
+  capacity: ReturnType<typeof assess>
+  contacts: Contact[]
+  readings: Reading[]
+}
+export type Decide = (input: Context) => Promise<unknown>
+
+export function initial(owner: string, now: number): State {
+  return {
+    owner,
+    version: -1,
+    next: now,
+    reason: '首次回顾',
+    contacts: [],
+    readings: [],
+    pending: null,
+  }
+}
+
+function check(state: State, facts: Snapshot) {
+  if (state.owner !== facts.owner || facts.version < state.version)
+    throw new Error('账号不符或快照已过时')
+  if (
+    !Number.isSafeInteger(facts.version) ||
+    facts.version < 0 ||
+    !Number.isSafeInteger(facts.cadence) ||
+    facts.cadence < 1 ||
+    !Number.isSafeInteger(facts.lead) ||
+    facts.lead < 0
+  )
+    throw new Error('版本或时间设置无效')
+}
+
+function followUp(facts: Snapshot, id: string) {
+  return facts.followUps.find((f) => f.matterId === id)
+}
+
+function active(item: Matter, now: number) {
+  return !item.done && (item.due === null || item.due > now)
+}
+
+// 只决定何时复查。给推理和模拟送达预留五分钟，唤醒不代表必须联系。
+export const margin = 5
+function nextReview({ now, facts, capacity }: Context) {
+  let wake = { next: now + facts.cadence, reason: '定期回顾' }
+  function consider(next: number, reason: string) {
+    if (next > now && next <= wake.next) wake = { next, reason }
+  }
+  if (facts.quietUntil !== undefined) consider(facts.quietUntil, '安静时段结束')
+  for (const grant of facts.grants) consider(grant.until, '授权到期')
+  for (const item of facts.matters) {
+    if (!active(item, now)) continue
+    const later = followUp(facts, item.id)
+    if (later) consider(later.at, '约定跟进')
+    if (item.due !== null) consider(item.due, '事项到期')
+  }
+  const plan = capacity.plan
+  if (plan.kind === 'feasible') {
+    consider(plan.latestStart - facts.lead - margin, '达到提前量')
+    consider(plan.latestStart + 1, '可行起点已过')
+  }
+  return wake
+}
+
+function subjects(facts: Snapshot, ids: string[], now: number) {
+  return facts.matters.flatMap((item) => {
+    const { id, due } = item
+    if (!active(item, now) || !ids.includes(id)) return []
+    const later = followUp(facts, id)
+    if (later && later.at > now && (due === null || later.at < due)) return []
+    return [{ id, due, ...(later && { followUp: later.id }) }]
+  })
+}
+
+function blocked(state: State, facts: Snapshot, action: Action, now: number) {
+  if (action.kind === 'contact') {
+    if (facts.quietUntil !== undefined && now < facts.quietUntil) return '本人要求安静'
+    const targets = subjects(facts, action.matters, now)
+    if (targets.length !== action.matters.length) return '对象无效、已结束或约定稍后'
+    if (
+      targets.some((t) =>
+        state.contacts.some((c) =>
+          c.subjects.some((s) => s.id === t.id && s.due === t.due && s.followUp === t.followUp),
+        ),
+      )
+    )
+      return '同一截止和跟进约定已经联系'
+  } else {
+    const grant = facts.grants.find((g) => g.id === action.grant)
+    if (
+      !grant ||
+      grant.until <= now ||
+      !grant.sources.includes(action.source) ||
+      !facts.matters.some((m) => m.id === grant.matterId && active(m, now))
+    )
+      return '缺少有效的查证授权'
+    const used = state.readings.filter((f) => f.grant === grant.id)
+    if (!Number.isSafeInteger(grant.reads) || used.length >= grant.reads) return '读取预算耗尽'
+    if (used.some((f) => f.source === action.source)) return '已查过这个来源'
+  }
+  return null
+}
+
+export async function review(state: State, current: Snapshot, now: number, decide: Decide) {
+  check(state, current)
+  if (state.pending) throw new Error('先核对上一次待执行的动作')
+  if (current.version === state.version && now < state.next) return null
+  const facts = structuredClone(current)
+  const context: Context = {
+    now,
+    reason: state.version >= 0 && state.version !== facts.version ? '事实变化' : state.reason,
+    facts,
+    capacity: assess(facts, now),
+    contacts: state.contacts,
+    readings: state.readings.filter(
+      (f) =>
+        facts.matters.some((m) => m.id === f.matterId && active(m, now)) &&
+        facts.grants.some(
+          (g) =>
+            g.id === f.grant &&
+            g.matterId === f.matterId &&
+            g.until > now &&
+            g.sources.includes(f.source),
+        ),
+    ),
+  }
+  const updated: State = { ...state, version: facts.version, ...nextReview(context) }
+  const output = await decide(structuredClone(context))
+  const parsed = proposal.safeParse(output)
+  const trace = { context, output }
+  if (!parsed.success) return { ...trace, state: updated, result: '拒绝未知或格式错误的提议' }
+  const action = parsed.data
+  if (action.kind === 'quiet') return { ...trace, state: updated, result: '主动静默' }
+  const reason = blocked(state, facts, action, now)
+  if (reason) return { ...trace, state: updated, result: reason }
+  updated.pending = { action, expires: updated.next }
+  return { ...trace, state: updated, result: '等待执行' }
+}
+
+// 隔离实验中所有副作用只写入快照。模拟站内记录不证明用户收到，公开资料由样例提供。
+export function settle(
+  state: State,
+  facts: Snapshot,
+  now: number,
+  sources: ReadonlyMap<string, string>,
+) {
+  check(state, facts)
+  if (!state.pending) return { state, result: '无待执行动作' }
+  const { action, expires } = state.pending
+  const updated = { ...state, pending: null, version: facts.version }
+  if (state.version !== facts.version || now >= expires) {
+    updated.next = now
+    updated.reason = '旧提议失效'
+    return { state: updated, result: '依据已变，重新判断' }
+  }
+  const reason = blocked(state, facts, action, now)
+  if (reason) return { state: updated, result: reason }
+  if (action.kind === 'contact') {
+    const contact = { at: now, text: action.text, subjects: subjects(facts, action.matters, now) }
+    updated.contacts = [...state.contacts, contact]
+    return { state: updated, result: '模拟站内记录' }
+  }
+  // 尝试本身消耗授权预算。失败也留下证据，不能靠反复失败无限重试。
+  const material = sources.get(action.source)?.trim() || null
+  const grant = facts.grants.find((g) => g.id === action.grant)!
+  const reading = {
+    at: now,
+    grant: grant.id,
+    matterId: grant.matterId,
+    source: action.source,
+    material,
+  }
+  updated.readings = [...state.readings, reading]
+  updated.next = now
+  updated.reason = '读取结果返回'
+  return { state: updated, result: material ? '模拟查证完成，带回材料' : '模拟读取失败，缺少材料' }
+}
