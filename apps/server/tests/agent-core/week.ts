@@ -49,7 +49,7 @@ export function week(): Snapshot {
 // 仅用于回放的固定策略。只针对样例中明确的提前量，不模拟自然语言理解。
 export const baseline: Decide = async ({ capacity, facts, contacts, now }) => {
   const plan = capacity.plan
-  if (capacity.unknown.length || capacity.unverified.length)
+  if (plan.kind === 'empty' && (capacity.unknown.length || capacity.unverified.length))
     return { kind: 'quiet', reason: '缺少剩余工作量或进展证据' }
   if (plan.kind !== 'feasible' || plan.latestStart > now + facts.lead + margin)
     return { kind: 'quiet', reason: '没有临近的可行起点需要提示' }

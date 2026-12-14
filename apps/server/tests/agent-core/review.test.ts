@@ -15,6 +15,20 @@ const contact: Decide = async () => ({
 const sources = new Map([['official', '本年度材料要提前五天申请。']])
 
 describe('没有人来找助理时', () => {
+  it('另有一项用时未知或单独就排不下，不应遮住前两项的机会', async () => {
+    for (const remaining of [null, [{ id: 'long', minutes: 240 }]]) {
+      const facts = week()
+      facts.matters.push({ id: 'third', title: '第三件事', due: at(5, 10), done: false, remaining })
+      const { state, trace } = await replay(facts, at(1, 19))
+      const view = trace.at(-1)!.context.capacity
+      expect(remaining ? view.unplaceable.map((block) => block.matterId) : view.unknown).toEqual([
+        'third',
+      ])
+      expect(state.contacts.map((c) => c.at)).toEqual([at(1, 18, 25)])
+      expect(state.contacts[0]!.subjects.map((s) => s.id).sort()).toEqual(['report', 'talk'])
+    }
+  })
+
   it.each([
     ['两件事争用周四', 1],
     ['周三多两小时', 3],

@@ -33,7 +33,7 @@ describe('多件事共同使用时间', () => {
     const view = assess(facts, at(2, 9))
     expect(view.unverified).toEqual(['r'])
     expect(view.reserved).toEqual([])
-    expect(view.plan.kind).toBe('infeasible')
+    expect(view.unplaceable.map((block) => block.id)).toEqual(['t'])
     expect(facts.matters[0]!.done).toBe(false)
   })
 
@@ -73,10 +73,29 @@ describe('多件事共同使用时间', () => {
                 const occupied = (((1 << a) - 1) << x) | (((1 << b) - 1) << y)
                 if ((occupied & mask) === occupied) latest = Math.max(latest, Math.min(x, y))
               }
-            const plan = assess(facts, 0).plan
-            expect(plan.kind === 'feasible' ? plan.latestStart : plan.kind).toBe(
-              latest < 0 ? 'infeasible' : latest,
+            const { plan, unplaceable } = assess(facts, 0)
+            const alone = [a, b].map((length, i) => {
+              const slots = Array.from({ length: 6 }, (_, start) => start)
+              return slots.filter(
+                (start) =>
+                  start + length <= (i ? 6 : due) &&
+                  windows.filter((w) => w.start >= start && w.end <= start + length).length ===
+                    length,
+              )
+            })
+            expect(unplaceable.map((job) => job.id)).toEqual(
+              alone.flatMap((starts, i) => (starts.length ? [] : [String(i)])),
             )
+            if (unplaceable.length) {
+              expect(latest).toBe(-1)
+              expect(plan.kind === 'feasible' ? plan.latestStart : plan.kind).toBe(
+                alone.flat().at(-1) ?? 'empty',
+              )
+            } else {
+              expect(plan.kind === 'feasible' ? plan.latestStart : plan.kind).toBe(
+                latest < 0 ? 'infeasible' : latest,
+              )
+            }
           }
     }
   })

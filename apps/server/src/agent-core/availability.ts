@@ -44,13 +44,13 @@ function freeTime(calendar: Calendar, now: number) {
 type Job = Block & { due: number; matterId: string }
 type Placement = Period & { blockId: string; matterId: string }
 type Plan =
-  | { kind: 'covered' | 'limited' | 'infeasible' }
+  | { kind: 'empty' | 'limited' | 'infeasible' }
   | { kind: 'feasible'; latestStart: number; example: Placement[] }
 
 // 反向枚举工作顺序。固定顺序下把每段尽量向后放，留给前序的选择最多。
 // 同一组已放置的工作只保留起点最晚的方案。超过上限不对可行性作判断。
 function schedule(jobs: Job[], free: Period[]): Plan {
-  if (!jobs.length) return { kind: 'covered' }
+  if (!jobs.length) return { kind: 'empty' }
   if (jobs.length > 12) return { kind: 'limited' }
   const plans: (Placement[] | undefined)[] = [[]]
   const all = (1 << jobs.length) - 1
@@ -110,5 +110,13 @@ export function assess(calendar: Calendar, now: number) {
       else jobs.push({ ...block, due, matterId: item.id })
     }
   }
-  return { free, unknown, unverified, reserved, plan: schedule(jobs, free) }
+  // 单独也放不下的工作段保留为独立风险，不能遮住其余工作尚有的选择。
+  // 若只是合在一起排不下，则不替用户选择牺牲哪一项。
+  const unplaceable: Job[] = []
+  const candidates = jobs.filter((job) => {
+    if (free.some((slot) => Math.min(slot.end, job.due) - slot.start >= job.minutes)) return true
+    unplaceable.push(job)
+    return false
+  })
+  return { free, unknown, unverified, reserved, unplaceable, plan: schedule(candidates, free) }
 }
