@@ -1,7 +1,9 @@
 import { z } from 'zod'
+import { describeSubmission } from './submission'
 import type { Ask } from './agreements'
 import {
   blocked,
+  losesStart,
   margin,
   review,
   type Action,
@@ -43,7 +45,20 @@ function options(
   const blocks = active.flatMap((m) => m.remaining?.map((b) => ({ ...b, matter: m })) ?? [])
   function contact(ids: string[], text: string, wait?: number) {
     if (ids.some((id) => watched.includes(id))) return
-    list.push({ action: { kind: 'contact', matters: [...new Set(ids)], text }, wait })
+    const evidence = active
+      .filter((m) => ids.includes(m.id))
+      .map((m) => describeSubmission(m, time))
+      .filter(Boolean)
+    const message = [text, ...evidence].join('\n')
+    list.push({
+      action: {
+        kind: 'contact',
+        matters: [...new Set(ids)],
+        text: message,
+        ...(wait !== undefined && { startBy: now + wait + facts.lead + margin }),
+      },
+      wait,
+    })
   }
   const { plan, unplaceable, unknown, unverified } = capacity
   if (plan.kind === 'feasible') {
@@ -52,13 +67,24 @@ function options(
     const titles = [...new Set(involved.map((b) => b.matter.title))].join('、')
     const names = [...new Set(first.map((b) => b.matter.title + '（' + b.minutes + ' 分钟）'))]
     const when = time(plan.latestStart)
+    const earlier = involved.flatMap(({ matter }) => {
+      const f = facts.followUps.find((f) => f.matterId === matter.id && f.at > now)
+      return f &&
+        ((matter.due !== null && matter.due <= f.at) || losesStart(matter, facts, now, plan))
+        ? [f.at]
+        : []
+    })
+    const moved = earlier.length
+      ? `原本约好 ${time(Math.min(...earlier))} 再聊，但按目前的空档等到那时就来不及了。`
+      : ''
     const detail =
       names.length > 1
         ? `到时先做${names.join('或')}都行。你想先做哪个？`
         : `到时可以先做${names[0]}。要一起看看怎么安排吗？`
     contact(
       involved.map((b) => b.matter.id),
-      `按你估计的用时和目前的空档，想按时做完${titles}，最晚得在 ${when} 开始第一段。${detail}`,
+      moved +
+        `按你估计的用时和目前的空档，想按时做完${titles}，最晚得在 ${when} 开始第一段。${detail}`,
       plan.latestStart - now - facts.lead - margin,
     )
   }
@@ -75,7 +101,9 @@ function options(
     if (later && m.due !== null && m.due <= later.at)
       contact(
         [m.id],
-        `原本约好 ${time(later.at)} 再聊${m.title}，但现在的截止时间是 ${time(m.due)}。要提前看看吗？`,
+        m.submission
+          ? `原本约好 ${time(later.at)} 再聊${m.title}，按提交记录等到那时已经来不及了。要提前看看吗？`
+          : `原本约好 ${time(later.at)} 再聊${m.title}，但现在的截止时间是 ${time(m.due)}。要提前看看吗？`,
       )
     else if (later && later.at <= now)
       contact([m.id], '上次说好再聊聊' + m.title + '。现在进展怎么样？')

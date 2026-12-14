@@ -1,3 +1,5 @@
+import type { Submission } from './submission'
+
 // 实验时钟统一使用自 Unix 纪元起的整数分钟，输入已按用户时区展开。
 export type Period = { start: number; end: number }
 export type Block = { id: string; minutes: number }
@@ -7,6 +9,7 @@ export type Matter = {
   due: number | null
   done: boolean
   remaining: Block[] | null
+  submission?: Submission
 }
 export type Calendar = {
   windows: Period[]

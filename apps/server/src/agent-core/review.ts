@@ -12,7 +12,7 @@ export type Snapshot = Calendar & {
   quietUntil?: number
   wishes: string[]
   watches?: Watch[]
-  followUps: { id: string; matterId: string; at: number }[]
+  followUps: { id: string; matterId: string; at: number; warnBeforeLostStart?: boolean }[]
   grants: { id: string; matterId: string; sources: string[]; until: number; reads: number }[]
 }
 
@@ -21,6 +21,7 @@ const proposal = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('quiet'), reason: z.string().trim().min(1) }),
   z.strictObject({
     kind: z.literal('contact'),
+    startBy: z.number().int().optional(),
     matters: z.array(z.string()).min(1),
     text: z.string().trim().min(1),
   }),
@@ -168,12 +169,42 @@ function nextReview({ now, facts, capacity }: Context) {
   return wake
 }
 
-function subjects(facts: Snapshot, ids: string[], now: number) {
+// 「排不开就提前告诉我」是独立许可。没有这条约定时不因试排自行提前。
+export function losesStart(
+  item: Matter,
+  facts: Snapshot,
+  now: number,
+  plan: Context['capacity']['plan'],
+) {
+  const later = followUp(facts, item.id)
+  return !!(
+    later?.warnBeforeLostStart &&
+    later.at > now &&
+    plan.kind === 'feasible' &&
+    item.remaining?.some((b) => plan.binding.includes(b.id)) &&
+    plan.latestStart < later.at &&
+    plan.latestStart - facts.lead - margin <= now
+  )
+}
+
+function subjects(facts: Snapshot, ids: string[], now: number, startBy?: number) {
+  const plan = startBy === undefined ? undefined : assess(facts, now).plan
+  if (
+    plan &&
+    (plan.kind !== 'feasible' ||
+      plan.latestStart !== startBy ||
+      !plan.binding.every((id) =>
+        facts.matters.some((m) => ids.includes(m.id) && m.remaining?.some((b) => b.id === id)),
+      ))
+  )
+    return []
   return facts.matters.flatMap((item) => {
     const { id, due } = item
     if (!active(item, now) || !ids.includes(id)) return []
     const later = followUp(facts, id)
-    if (later && later.at > now && (due === null || later.at < due)) return []
+    if (later && later.at > now && (due === null || later.at < due)) {
+      if (!plan || !losesStart(item, facts, now, plan)) return []
+    }
     return [{ id, due, ...(later && { followUp: later.id }) }]
   })
 }
@@ -191,9 +222,9 @@ function previousNotice(state: State, watch: Watch) {
   )?.notice
 }
 
-function contactLimit(facts: Snapshot, ids: string[], now: number) {
+function contactLimit(facts: Snapshot, ids: string[], now: number, startBy?: number) {
   if (facts.quietUntil !== undefined && now < facts.quietUntil) return '本人要求安静'
-  if (subjects(facts, ids, now).length !== ids.length) return '对象无效、已结束或约定稍后'
+  if (subjects(facts, ids, now, startBy).length !== ids.length) return '对象无效、已结束或约定稍后'
   for (const w of facts.watches ?? []) {
     if (!ids.includes(w.matterId)) continue
     if (w.clarification) return '约定待澄清'
@@ -206,7 +237,12 @@ function contactLimit(facts: Snapshot, ids: string[], now: number) {
 export function blocked(state: State, facts: Snapshot, action: Action, now: number) {
   if (action.kind !== 'read') {
     const ids = action.kind === 'contact' ? action.matters : [action.matterId]
-    const limit = contactLimit(facts, ids, now)
+    const limit = contactLimit(
+      facts,
+      ids,
+      now,
+      action.kind === 'contact' ? action.startBy : undefined,
+    )
     if (limit) return limit
     if (action.kind === 'notice') {
       const watch = facts.watches?.find((w) => w.matterId === action.matterId)
@@ -226,7 +262,7 @@ export function blocked(state: State, facts: Snapshot, action: Action, now: numb
       return null
     }
     if (facts.watches?.some((w) => ids.includes(w.matterId))) return '此事项需先判断本人责任'
-    const targets = subjects(facts, ids, now)
+    const targets = subjects(facts, ids, now, action.startBy)
     if (
       targets.every((t) =>
         state.contacts.some(
@@ -481,7 +517,11 @@ export function settle(
     return { state: updated, result: '模拟站内记录' }
   }
   if (action.kind === 'contact') {
-    const contact = { at: now, text: action.text, subjects: subjects(facts, action.matters, now) }
+    const contact = {
+      at: now,
+      text: action.text,
+      subjects: subjects(facts, action.matters, now, action.startBy),
+    }
     updated.contacts = [...state.contacts, contact]
     if (state.pending.resume) {
       updated.next = now
