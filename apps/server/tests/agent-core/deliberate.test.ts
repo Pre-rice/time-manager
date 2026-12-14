@@ -82,7 +82,8 @@ it('同一次回放中查证、安静结束、提醒、本人改变主意和截�
   const trace: object[] = []
   await continuity(
     [],
-    async () => pick,
+    async (_, prompt) =>
+      JSON.parse(prompt).选项[0].引用资料编号 ? { ...pick, paragraph: 1 } : pick,
     (row) => trace.push(row),
   )
   expect(trace).toMatchObject([
@@ -95,4 +96,37 @@ it('同一次回放中查证、安静结束、提醒、本人改变主意和截�
     { now: at(1, 19, 1), offered: 2 },
     { offered: 0 },
   ])
+})
+
+it('只引用实际读到的一整段。未知段号、变造资料、撤权后重用原文均无效', async () => {
+  const facts = application()
+  const turn = await deliberate(start(), facts, now, zone, first)
+  const state = settle(
+    turn!.state,
+    facts,
+    now,
+    new Map([['official', '往年条件。\n今年要求。']]),
+  ).state
+  for (const invalid of [
+    pick,
+    { ...pick, paragraph: 3 },
+    { ...pick, paragraph: 1, text: '已申请' },
+  ]) {
+    expect(
+      (await deliberate(state, facts, now, zone, async () => invalid))?.state.pending,
+    ).toBeNull()
+  }
+  const quoted = await deliberate(state, facts, now, zone, async (input) => {
+    input.资料[0]!.原文![1] = '已申请'
+    return { ...pick, paragraph: 2 }
+  })
+  const after = settle(quoted!.state, facts, now, new Map()).state
+  expect(after.contacts[0]?.text).toContain('official里有这条说明「今年要求。」')
+  facts.version++
+  facts.grants = []
+  facts.matters.push(...week().matters)
+  const next = vi.fn<DecideFromOptions>(first)
+  await deliberate(after, facts, now, zone, next)
+  expect(next).toHaveBeenCalledOnce()
+  expect(JSON.stringify(next.mock.calls)).not.toContain('今年要求')
 })

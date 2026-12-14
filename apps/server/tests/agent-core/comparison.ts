@@ -80,7 +80,7 @@ function prompt({ now, facts, capacity }: Context, assisted: boolean) {
                     latestStart: capacity.plan.latestStart,
                     example: capacity.plan.example,
                   }
-              : { kind: capacity.plan.kind },
+                : { kind: capacity.plan.kind },
           }
         : undefined,
     },
@@ -96,7 +96,7 @@ export async function compare(
   apiKey: string,
   request: typeof fetch,
   record: (row: object) => void,
-  experiment: 'original' | 'evidence' | 'transfer' | 'continuity' = 'original',
+  experiment: 'original' | 'evidence' | 'transfer' | 'continuity' | 'research' = 'original',
 ) {
   let starts = 0
   const provider = createDeepSeek({
@@ -130,8 +130,8 @@ export async function compare(
       return result.text
     }
   }
-  if (experiment === 'continuity') {
-    return continuity(transfer(), ask, row => {
+  if (experiment === 'continuity' || experiment === 'research') {
+    return continuity(experiment === 'research' ? 'research' : transfer(), ask, (row) => {
       record({ ...row, starts, receipt })
       receipt = undefined
     })

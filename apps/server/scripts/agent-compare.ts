@@ -7,9 +7,10 @@ if (
   experiment !== 'original' &&
   experiment !== 'evidence' &&
   experiment !== 'transfer' &&
-  experiment !== 'continuity'
+  experiment !== 'continuity' &&
+  experiment !== 'research'
 ) {
-  console.error('实验组必须为 original、evidence、transfer 或 continuity')
+  console.error('实验组必须为 original、evidence、transfer、continuity 或 research')
   process.exitCode = 1
 } else if (!key || process.argv[2] !== '--live') {
   console.error('未启用真实评测。需显式传入 --live 并提供 DEEPSEEK_API_KEY，最多 14 次付费请求。')

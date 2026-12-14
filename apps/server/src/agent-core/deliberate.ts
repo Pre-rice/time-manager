@@ -13,8 +13,9 @@ import {
 const choice = z.strictObject({
   pick: z.number().int().nonnegative(),
   reason: z.string().trim().min(1),
+  paragraph: z.number().int().positive().optional(),
 })
-type Option = { action: Action; wait?: number | undefined }
+type Option = { action: Action; wait?: number | undefined; evidence?: number }
 
 function options({ facts, now, capacity, readings }: Context, time: (minute: number) => string) {
   const list: Option[] = []
@@ -32,16 +33,11 @@ function options({ facts, now, capacity, readings }: Context, time: (minute: num
     const when = time(plan.latestStart)
     const detail =
       names.length > 1
-        ? '到时先做' + names.join('或') + '都行。你想先做哪个？'
-        : '到时可以先做' + names[0] + '。要一起看看怎么安排吗？'
+        ? `到时先做${names.join('或')}都行。你想先做哪个？`
+        : `到时可以先做${names[0]}。要一起看看怎么安排吗？`
     contact(
       involved.map((b) => b.matter.id),
-      '按你估计的用时和目前的空档，想按时做完' +
-        titles +
-        '，最晚得在' +
-        when +
-        '开始第一段。' +
-        detail,
+      `按你估计的用时和目前的空档，想按时做完${titles}，最晚得在 ${when} 开始第一段。${detail}`,
       plan.latestStart - now - facts.lead - margin,
     )
   }
@@ -58,13 +54,7 @@ function options({ facts, now, capacity, readings }: Context, time: (minute: num
     if (later && m.due !== null && m.due <= later.at)
       contact(
         [m.id],
-        '原本约好' +
-          time(later.at) +
-          '再聊' +
-          m.title +
-          '，但现在的截止时间是' +
-          time(m.due) +
-          '。要提前看看吗？',
+        `原本约好 ${time(later.at)} 再聊${m.title}，但现在的截止时间是 ${time(m.due)}。要提前看看吗？`,
       )
     else if (later && later.at <= now)
       contact([m.id], '上次说好再聊聊' + m.title + '。现在进展怎么样？')
@@ -76,19 +66,17 @@ function options({ facts, now, capacity, readings }: Context, time: (minute: num
       for (const source of grant.sources)
         list.push({ action: { kind: 'read', grant: grant.id, source } })
     }
-    for (const r of readings.filter((r) => r.matterId === m.id)) {
-      if (r.material)
-        contact(
-          [m.id],
-          '关于' +
-            m.title +
-            '，' +
-            r.source +
-            '的原文是「' +
-            r.material +
-            '」。要一起看看接下来怎么准备吗？',
-        )
-    }
+    readings.forEach((r, i) => {
+      if (r.matterId !== m.id || !r.material) return
+      list.push({
+        action: {
+          kind: 'contact',
+          matters: [m.id],
+          text: `关于「${m.title}」，${r.source}里有这条说明`,
+        },
+        evidence: i + 1,
+      })
+    })
   }
   return list
 }
@@ -96,12 +84,14 @@ function options({ facts, now, capacity, readings }: Context, time: (minute: num
 export type DecideFromOptions = (input: {
   此刻: string
   本人原话: string[]
-  之前的联系: { 时间: string; 内容: string }[]
+  之前的联系: { 时间: string; 涉及: string[] }[]
+  资料: { 编号: number; 来源: string; 原文: string[] | null }[]
   选项: {
     编号: number
     动作: string
     涉及: string[]
     距希望提醒时刻还有几分钟: number | undefined
+    引用资料编号?: number
   }[]
 }) => Promise<unknown>
 
@@ -126,11 +116,23 @@ export async function deliberate(
     const snapshot = context.facts
     const available = options(context, time).filter((o) => !blocked(state, snapshot, o.action, now))
     if (!available.length) return { kind: 'quiet', reason: '当前没有可执行的提议' }
+    // 只传当前仍可用的原文。旧联系不回填引用内容，避免撤权后从历史重新带入。
+    const documents = context.readings.map((r, i) => ({
+      编号: i + 1,
+      来源: r.source,
+      原文: r.material?.split(/\r?\n/).filter((line) => line.trim()) ?? null,
+    }))
     decision = await decide({
       此刻: time(now),
       本人原话: snapshot.wishes,
-      之前的联系: context.contacts.map((c) => ({ 时间: time(c.at), 内容: c.text })),
-      选项: available.map(({ action, wait }, index) => {
+      资料: structuredClone(documents),
+      之前的联系: context.contacts.map((c) => ({
+        时间: time(c.at),
+        涉及: snapshot.matters
+          .filter((m) => !m.done && c.subjects.some((s) => s.id === m.id))
+          .map((m) => m.title),
+      })),
+      选项: available.map(({ action, wait, evidence }, index) => {
         const grant = action.kind === 'read' && snapshot.grants.find((g) => g.id === action.grant)
         const ids = action.kind === 'contact' ? action.matters : grant ? [grant.matterId] : []
         return {
@@ -141,13 +143,25 @@ export async function deliberate(
               : '查阅公开资料 ' + action.source,
           涉及: snapshot.matters.filter((m) => ids.includes(m.id)).map((m) => m.title),
           距希望提醒时刻还有几分钟: wait,
+          ...(evidence && { 引用资料编号: evidence }),
         }
       }),
     })
     const parsed = choice.safeParse(decision)
     if (!parsed.success) return null
-    const { pick, reason } = parsed.data
-    return pick === 0 ? { kind: 'quiet', reason } : available[pick - 1]?.action
+    const { pick, reason, paragraph } = parsed.data
+    const selected = available[pick - 1]
+    if (!selected?.evidence) {
+      if (paragraph !== undefined) return null
+      return pick === 0 ? { kind: 'quiet', reason } : selected?.action
+    }
+    if (!paragraph || selected.action.kind !== 'contact') return null
+    const quote = documents[selected.evidence - 1]?.原文?.[paragraph - 1]
+    if (!quote) return null
+    return {
+      ...selected.action,
+      text: selected.action.text + '「' + quote + '」\n要一起看看怎么准备吗？',
+    }
   })
   return turn && { ...turn, decision }
 }
