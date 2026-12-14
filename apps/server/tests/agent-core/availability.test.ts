@@ -3,6 +3,24 @@ import { assess, type Calendar } from '../../src/agent-core/availability'
 import { at, examples, period, week } from './week'
 
 describe('多件事共同使用时间', () => {
+  it('留到最晚仍可任选先后，加入无关的工作或交换输入顺序不改变选择', () => {
+    const facts = week()
+    facts.windows.push(period(5))
+    facts.matters.push({
+      id: 'late',
+      title: '下周的读书会',
+      due: at(8, 9),
+      done: false,
+      remaining: [{ id: 'l', minutes: 90 }],
+    })
+    for (const matters of [facts.matters, facts.matters.toReversed()]) {
+      const plan = assess({ ...facts, matters }, at(1, 9)).plan
+      if (plan.kind !== 'feasible') throw new Error('应能排下')
+      expect(plan.firstOptions.toSorted()).toEqual(['r', 't'])
+      expect(plan.binding.toSorted()).toEqual(['r', 't'])
+    }
+  })
+
   it('两段来自同一件事也不能共占周四，区间重叠不能增加容量', () => {
     const facts = week()
     facts.windows.push(period(4), period(4, 19, 20))
@@ -19,6 +37,8 @@ describe('多件事共同使用时间', () => {
     const plan = assess(facts, at(1, 10)).plan
     expect(plan).toMatchObject({
       latestStart: at(1, 19, 10),
+      firstOptions: ['r'],
+      binding: ['r'],
       example: [
         { matterId: 'report', end: at(1, 20, 40) },
         { matterId: 'talk', end: at(4, 21) },
@@ -67,11 +87,15 @@ describe('多件事共同使用时间', () => {
               })),
             }
             let latest = -1
+            const first = [-1, -1]
             for (let x = 0; x + a <= due; x++)
               for (let y = 0; y + b <= 6; y++) {
                 if (x + a > y && y + b > x) continue
                 const occupied = (((1 << a) - 1) << x) | (((1 << b) - 1) << y)
-                if ((occupied & mask) === occupied) latest = Math.max(latest, Math.min(x, y))
+                if ((occupied & mask) !== occupied) continue
+                const index = x < y ? 0 : 1
+                first[index] = Math.max(first[index]!, Math.min(x, y))
+                latest = Math.max(latest, Math.min(x, y))
               }
             const { plan, unplaceable } = assess(facts, 0)
             const alone = [a, b].map((length, i) => {
@@ -92,6 +116,11 @@ describe('多件事共同使用时间', () => {
                 alone.flat().at(-1) ?? 'empty',
               )
             } else {
+              if (plan.kind === 'feasible') {
+                expect(plan.firstOptions).toEqual(
+                  first.flatMap((start, i) => (start === latest ? [String(i)] : [])),
+                )
+              }
               expect(plan.kind === 'feasible' ? plan.latestStart : plan.kind).toBe(
                 latest < 0 ? 'infeasible' : latest,
               )

@@ -42,6 +42,25 @@ it('同一时刻成对提供材料，模型建议、拦截和实际动作分别�
       proposal: expect.objectContaining({ kind: 'contact' }),
     }),
   )
+  prompts.length = 0
+  await compare('isolation', request, record, 'evidence')
+  expect(prompts).toHaveLength(7)
+  expect(prompts[0]).toMatchObject({
+    此刻: '2026-12-14 18:25',
+    其余已知工作段的时间约束: {
+      到该时刻仍能任选其一先做: ['r', 't'],
+      扣除本人希望的提前量和送达时间后还能等几分钟: 0,
+    },
+  })
+  prompts.length = 0
+  await compare('isolation', request, record, 'transfer')
+  expect(prompts).toHaveLength(14)
+  expect(prompts[5]).toMatchObject({
+    其余已知工作段的时间约束: { 共同决定时限的工作段: ['a'], 到该时刻仍能任选其一先做: ['a'] },
+  })
+  for (const input of prompts.filter((_, i) => i % 2)) {
+    expect(JSON.stringify(input)).not.toMatch(/example|student|只有短片急|免打扰/)
+  }
 })
 
 it('请求异常时停止，不自动重试', async () => {

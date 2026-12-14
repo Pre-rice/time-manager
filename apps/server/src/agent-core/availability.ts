@@ -45,7 +45,13 @@ type Job = Block & { due: number; matterId: string }
 type Placement = Period & { blockId: string; matterId: string }
 type Plan =
   | { kind: 'empty' | 'limited' | 'infeasible' }
-  | { kind: 'feasible'; latestStart: number; example: Placement[] }
+  | {
+      kind: 'feasible'
+      latestStart: number
+      example: Placement[]
+      firstOptions: string[]
+      binding: string[]
+    }
 
 // 反向枚举工作顺序。固定顺序下把每段尽量向后放，留给前序的选择最多。
 // 同一组已放置的工作只保留起点最晚的方案。超过上限不对可行性作判断。
@@ -53,6 +59,7 @@ function schedule(jobs: Job[], free: Period[]): Plan {
   if (!jobs.length) return { kind: 'empty' }
   if (jobs.length > 12) return { kind: 'limited' }
   const plans: (Placement[] | undefined)[] = [[]]
+  const first = new Map<string, number>()
   const all = (1 << jobs.length) - 1
   for (let mask = 0; mask < all; mask++) {
     const suffix = plans[mask]
@@ -67,6 +74,7 @@ function schedule(jobs: Job[], free: Period[]): Plan {
         const end = Math.min(before, period.end, job.due)
         const start = end - job.minutes
         if (start < period.start) continue
+        if (next === all) first.set(job.id, start)
         if (start > (plans[next]?.[0]?.start ?? -Infinity))
           plans[next] = [{ blockId: job.id, matterId: job.matterId, start, end }, ...suffix]
         break
@@ -74,9 +82,18 @@ function schedule(jobs: Job[], free: Period[]): Plan {
     })
   }
   const example = plans[all]
-  return example
-    ? { kind: 'feasible', latestStart: example[0]!.start, example }
-    : { kind: 'infeasible' }
+  if (!example) return { kind: 'infeasible' }
+  const latestStart = example[0]!.start
+  // 在最晚起点仍可先做哪些工作？一个试排示例只展示其中一种顺序。
+  const firstOptions = jobs.filter((job) => first.get(job.id) === latestStart).map((job) => job.id)
+  // 逐个去掉不影响起点的工作，留下足以解释这个时限的一组约束。
+  let mask = all
+  for (let i = 0; i < jobs.length; i++) {
+    const without = mask & ~(1 << i)
+    if (plans[without]?.[0]?.start === latestStart) mask = without
+  }
+  const binding = jobs.filter((_, i) => mask & (1 << i)).map((job) => job.id)
+  return { kind: 'feasible', latestStart, example, firstOptions, binding }
 }
 
 export function assess(calendar: Calendar, now: number) {
