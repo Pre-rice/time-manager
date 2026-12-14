@@ -1,11 +1,6 @@
 name: 客户端构建
 
-# 职责边界见 ARCHITECTURE.md 的部署与交付。这里用测试库跑完整门禁，并构建客户端。
-# Vercel 负责构建并部署 Web 与 API。
-#
-# 为什么 Windows 能在这里真跑而本机不行：
-#   本机没有 Rust 工具链（见 docs/PROGRESS.md「已知约束」），
-#   但 GitHub 的 windows-latest runner 自带，所以 Tauri 构建放在 CI 是对的。
+# 在独立测试库上验证，再构建客户端。
 
 on:
   push:
@@ -14,28 +9,6 @@ on:
   workflow_dispatch:
 
 jobs:
-  # ── 契约一致性 ────────────────────────────────────────────────────────────
-  # 在客户端构建**之前**跑，能最早发现契约漂移。
-  # 它验证的是「各端从服务端推导的类型是否与共享契约一致」——
-  # 这正是客户端能被构建的前提。
-  #
-  # ⚠️ **这一步在有测试库时才算真通过。** 服务端一大半用例带
-  # `describe.skipIf(!hasDatabase)`（12 处，覆盖 8 个测试文件），没有 DATABASE_URL
-  # 时它们**不跑** —— 而「不跑」不能算通过。所以这里用的是 `pnpm verify --strict`：
-  # **跳过数不为 0 就是失败**，失败信息里直接告诉你缺什么。
-  #
-  # 想让它真的跑起来：把一个**测试专用**的连接串存成仓库 secret `TEST_DATABASE_URL`。
-  #   - 用 Neon 的一个分支即可（测试自己建临时用户、跑完删掉，不碰别人的数据）；
-  #   - **不要用生产库的连接串**；
-  #   - runner 到 Neon 是机房间链路，比本机跨境快得多（本机实测 112–388 秒）。
-  #
-  # 为什么不在 CI 里直接起一个 Postgres 容器（那样连通网都不用）：
-  #   生产驱动是 `neon-http`（为 Serverless 选的），它只会说 Neon 的 HTTP 协议、
-  #   连不上本机 Postgres；而业务代码里有两处 `db.batch([...])`（软删级联、例外行 upsert），
-  #   那是 neon-http 专有的能力 —— 2026-09-18 实测换成 WebSocket 驱动后 13 个集成用例
-  #   当场挂在 `this.db.batch is not a function`。**换驱动 = 动核心写入路径**，
-  #   那是设计决策，得先定。详见 `apps/server/src/db/client.ts` 顶部注释与
-  #   `docs/PROGRESS.md` 的待办。
   contracts:
     name: 契约一致性
     runs-on: ubuntu-latest
@@ -49,7 +22,7 @@ jobs:
           node-version-file: .nvmrc
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - name: typecheck + lint + 测试 + 文档门禁（有跳过即失败）
+      - name: 类型、测试与文档入口（有跳过即失败）
         env:
           DATABASE_URL: ${{ secrets.TEST_DATABASE_URL }}
         run: pnpm verify --strict
