@@ -1,16 +1,8 @@
 import { z } from 'zod'
 import { describeSubmission } from './submission'
 import type { Ask } from './agreements'
-import {
-  blocked,
-  losesStart,
-  margin,
-  review,
-  type Action,
-  type Context,
-  type Snapshot,
-  type State,
-} from './review'
+import { blocked, losesStart, margin, type Action, type Snapshot, type State } from './actions'
+import { review, type Context } from './review'
 
 // 模型选择本次回顾内的行动。时间、对象、出处和真实读取范围不接受模型回填。
 const choice = z.strictObject({

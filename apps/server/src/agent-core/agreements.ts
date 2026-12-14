@@ -1,6 +1,6 @@
 import { createBusinessTimeZone } from '@tm/shared'
 import { z } from 'zod'
-import type { Snapshot } from './review'
+import type { Snapshot } from './actions'
 
 // 只处理已定位到具体事项的主动通知。实验中本人和通知来源共用业务时区。
 export type Watch = {
