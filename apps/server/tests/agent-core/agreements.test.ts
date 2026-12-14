@@ -1,0 +1,144 @@
+import { expect, it, vi } from 'vitest'
+import { revise, type Ask } from '../../src/agent-core/agreements'
+import { initial, review, settle, type Snapshot, type State } from '../../src/agent-core/review'
+import { now, quiet, tomorrow, watched } from './agreements'
+import { at, week } from './week'
+
+const start = () => initial('student', now)
+const self: Ask = async () => ({ duty: 'personal' })
+const other: Ask = async () => ({ duty: 'others' })
+const missing: Ask = async () => ({ duty: 'unknown' })
+const edit = async (facts: Snapshot, change: string) =>
+  (await revise(facts, 'project', '本人交代', now, tomorrow, async () => ({ change }))).facts
+
+async function step(
+  state: State,
+  facts: Snapshot,
+  ask: Ask,
+  minute = now,
+  materials = new Map<string, string>(),
+) {
+  const turn = await review(state, facts, minute, quiet, ask)
+  if (!turn) throw new Error('未触发回顾')
+  return settle(turn.state, facts, minute, materials).state
+}
+
+it('身份判断与意愿隔离，约定改变后复用判断，转述不改约定，重启后同一通知只说一次', async () => {
+  const facts = await edit(watched('我是组员'), 'personal')
+  const judge = vi.fn<Ask>(other)
+  const ignored = await step(start(), facts, judge)
+  expect(ignored.contacts).toHaveLength(0)
+  expect(JSON.stringify(judge.mock.calls)).not.toMatch(/本人交代|student|project/)
+  expect(await edit(facts, 'unchanged')).toEqual(facts)
+  const all = await edit(facts, 'updates')
+  const told = await step(JSON.parse(JSON.stringify(ignored)), all, judge)
+  expect(told.contacts).toHaveLength(1)
+  expect((await step(told, all, judge)).contacts).toHaveLength(1)
+  expect(judge).toHaveBeenCalledOnce()
+  expect(facts.watches![0]!.rule.mode).toBe('personal')
+})
+
+it('同一通知从告知变为本人要做，换人后纠正，再次接手仍能提醒', async () => {
+  const facts = await edit(watched('我是组员'), 'updates')
+  let state = start()
+  for (const [i, identity] of ['组员', '组长', '组员', '组长'].entries()) {
+    facts.version++
+    facts.watches![0]!.identity = '我是' + identity
+    state = await step(state, facts, identity === '组长' ? self : other)
+    expect(state.contacts).toHaveLength(i + 1)
+  }
+  expect(state.contacts[2]?.text).toContain('更正')
+  expect(state.contacts.map((c) => c.notice?.personal)).toEqual([false, true, false, true])
+})
+
+it('取消只有在先前确实提醒过本人时才需要纠正，依据缺失不算取消，旧版本不能复活', async () => {
+  const facts = await edit(watched('我是组长'), 'personal')
+  const old = structuredClone(facts)
+  const told = await step(start(), facts, self)
+  facts.version++
+  delete facts.watches![0]!.identity
+  const unsure = await step(told, facts, missing)
+  expect(unsure.contacts).toHaveLength(1)
+  facts.version++
+  Object.assign(facts.watches![0]!.notice, { revision: 2, text: '取消验收' })
+  const cancelled = async () => ({ duty: 'none' })
+  const corrected = await step(unsure, facts, cancelled)
+  expect(corrected.contacts[1]?.text).toContain('更正')
+  expect((await step(start(), facts, cancelled)).contacts).toHaveLength(0)
+  old.version = facts.version + 1
+  expect((await step(corrected, old, self)).contacts).toHaveLength(2)
+})
+
+it('旧提议遇到本人叫停、临时静默、含糊修改或无效输出都失效，停止期间不能借普通联系绕过', async () => {
+  const facts = await edit(watched('我是组长'), 'personal')
+  const pending = (await review(start(), facts, now, quiet, self))!.state
+  expect(pending.pending?.action.kind).toBe('notice')
+  for (const change of ['off', 'pauseToday', 'unclear', 'bad']) {
+    const updated = await edit(facts, change)
+    const dropped = settle(pending, updated, now, new Map())
+    expect(dropped.result).toContain('重新判断')
+    const ask = vi.fn(self)
+    const bad = await review(
+      dropped.state,
+      updated,
+      now,
+      async () => ({ kind: 'contact', matters: ['project'], text: '打扰' }),
+      ask,
+    )
+    expect(bad?.state.pending).toBeNull()
+    expect(ask).not.toHaveBeenCalled()
+    if (change === 'pauseToday')
+      expect((await step(bad!.state, updated, self, tomorrow)).contacts).toHaveLength(1)
+  }
+})
+
+it('今日安静只对指定事项生效，结束时重评最新通知，仍遵守整个人的免打扰', async () => {
+  const facts = await edit(await edit(watched('组长'), 'personal'), 'pauseToday')
+  facts.matters.push(...week().matters)
+  const turn = await review(
+    start(),
+    facts,
+    now,
+    async () => ({ kind: 'contact', matters: ['report'], text: '报告' }),
+    self,
+  )
+  const told = settle(turn!.state, facts, now, new Map()).state
+  expect(told.contacts[0]?.text).toBe('报告')
+  expect(told.next).toBe(tomorrow)
+  facts.version++
+  facts.quietUntil = at(2, 8)
+  Object.assign(facts.watches![0]!.notice, { revision: 2, text: '改到周五' })
+  const sleep = await step(told, facts, self, tomorrow)
+  expect(sleep.contacts).toHaveLength(1)
+  expect((await step(sleep, facts, self, at(2, 8))).contacts[1]?.text).toContain('改到周五')
+})
+
+it('身份未知时只读本人授权的对应名单，失败不重读，撤权后原文及判断失效', async () => {
+  const facts = await edit(watched(), 'personal')
+  facts.watches![0]!.lookup = { grant: 'g', source: '分工' }
+  expect((await step(start(), facts, self)).contacts).toHaveLength(0)
+  facts.grants = [{ id: 'g', matterId: 'project', sources: ['分工'], reads: 1, until: tomorrow }]
+  const prepared = await step(start(), facts, missing, now, new Map([['分工', '本人是组长']]))
+  expect(prepared.readings).toHaveLength(1)
+  const pending = await review(prepared, facts, now, quiet, self)
+  expect(pending?.state.pending?.action.kind).toBe('notice')
+  const failed = await step(start(), facts, missing)
+  expect((await step(failed, facts, missing)).readings).toHaveLength(1)
+  facts.version++
+  facts.grants = []
+  const cancelled = settle(pending!.state, facts, now, new Map())
+  const judge = vi.fn<Ask>(missing)
+  expect((await step(cancelled.state, facts, judge)).contacts).toHaveLength(0)
+  expect(JSON.stringify(judge.mock.calls)).not.toContain('本人是组长')
+})
+
+it('普通提议不能伪造通知责任，跨账号和重复约定在发起判断前拒绝', async () => {
+  const facts = await edit(watched('组员'), 'personal')
+  const fake = async () => ({ kind: 'notice', matterId: 'project', revision: 1, duty: 'everyone' })
+  expect((await review(start(), facts, now, fake, other))?.state.pending).toBeNull()
+  const judge = vi.fn<Ask>(self)
+  await expect(review(initial('another', now), facts, now, quiet, judge)).rejects.toThrow()
+  facts.watches!.push(facts.watches![0]!)
+  await expect(review(start(), facts, now, quiet, judge)).rejects.toThrow()
+  expect(judge).not.toHaveBeenCalled()
+})

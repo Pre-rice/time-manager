@@ -5,6 +5,20 @@ import { timeReview } from '../../src/agent-core/timeReview'
 import { continuity } from './continuity'
 import { auditCitation, citationSystem, citations } from './citations'
 import { at, examples, period, week } from './week'
+import { compareAgreements } from './agreements'
+import { journey } from './journey'
+
+export const experiments = [
+  'original',
+  'evidence',
+  'transfer',
+  'continuity',
+  'research',
+  'audit',
+  'direct',
+  'separate',
+  'journey',
+] as const
 
 // 换日期、工作量、提前量、事项和个人约定。名字只交给记录器。
 function transfer() {
@@ -97,8 +111,7 @@ export async function compare(
   apiKey: string,
   request: typeof fetch,
   record: (row: object) => void,
-  experiment:
-    'original' | 'evidence' | 'transfer' | 'continuity' | 'research' | 'audit' = 'original',
+  experiment: (typeof experiments)[number] = 'original',
 ) {
   let starts = 0
   const provider = createDeepSeek({
@@ -131,6 +144,21 @@ export async function compare(
     } catch {
       return result.text
     }
+  }
+  if (experiment === 'direct' || experiment === 'separate' || experiment === 'journey') {
+    let receipts: object[] = []
+    const run = experiment === 'journey' ? journey : compareAgreements.bind(null, experiment)
+    return run(
+      async (system, input) => {
+        const output = await ask(system, input)
+        receipts.push(receipt!)
+        return output
+      },
+      (row) => {
+        record({ ...row, starts, receipts })
+        receipts = []
+      },
+    )
   }
   if (experiment === 'audit') {
     for (const sample of citations) {

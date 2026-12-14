@@ -1,17 +1,10 @@
-import { compare } from '../tests/agent-core/comparison'
+import { compare, experiments } from '../tests/agent-core/comparison'
 
 // 单独入口，只接收本次进程提供的评测密钥，不读应用配置和用户资料。
 const key = process.env.DEEPSEEK_API_KEY
-const experiment = process.argv[3] ?? 'original'
-if (
-  experiment !== 'original' &&
-  experiment !== 'evidence' &&
-  experiment !== 'transfer' &&
-  experiment !== 'continuity' &&
-  experiment !== 'research' &&
-  experiment !== 'audit'
-) {
-  console.error('实验组必须为 original、evidence、transfer、continuity、research 或 audit')
+const experiment = experiments.find((name) => name === (process.argv[3] ?? 'original'))
+if (!experiment) {
+  console.error('实验组须为 ' + experiments.join('、'))
   process.exitCode = 1
 } else if (!key || process.argv[2] !== '--live') {
   console.error('未启用真实评测。需显式传入 --live 并提供 DEEPSEEK_API_KEY，最多 14 次付费请求。')

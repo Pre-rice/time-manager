@@ -27,7 +27,11 @@ export type CheckCitation = (input: {
   拟发消息: string
   同一事项的资料: { 来源: string; 原文: string | null }[]
 }) => Promise<unknown>
-type Option = { action: Action; wait?: number | undefined; evidence?: number }
+type Option = {
+  action: Exclude<Action, { kind: 'notice' }>
+  wait?: number | undefined
+  evidence?: number
+}
 
 function options({ facts, now, capacity, readings }: Context, time: (minute: number) => string) {
   const list: Option[] = []

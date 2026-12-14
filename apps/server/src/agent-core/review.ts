@@ -1,5 +1,7 @@
+import { createHash } from 'node:crypto'
 import { z } from 'zod'
 import { assess, type Calendar, type Matter } from './availability'
+import { noticeAction, responsibility, type Watch, type Ask } from './agreements'
 
 // 版本由事实提供方递增，包括授权、偏好及日历的改变。模型无权写入。
 export type Snapshot = Calendar & {
@@ -9,11 +11,13 @@ export type Snapshot = Calendar & {
   lead: number
   quietUntil?: number
   wishes: string[]
+  watches?: Watch[]
   followUps: { id: string; matterId: string; at: number }[]
   grants: { id: string; matterId: string; sources: string[]; until: number; reads: number }[]
 }
 
 const proposal = z.discriminatedUnion('kind', [
+  noticeAction,
   z.strictObject({ kind: z.literal('quiet'), reason: z.string().trim().min(1) }),
   z.strictObject({
     kind: z.literal('contact'),
@@ -27,6 +31,7 @@ export type Action = Exclude<Proposal, { kind: 'quiet' }>
 type Contact = {
   at: number
   text: string
+  notice?: { source: string; id: string; revision: number; personal: boolean }
   subjects: { id: string; due: number | null; followUp?: string }[]
 }
 type Reading = {
@@ -44,6 +49,7 @@ export type State = {
   reason: string
   contacts: Contact[]
   readings: Reading[]
+  findings?: { key: string; duty: z.infer<typeof noticeAction>['duty'] }[]
   pending: { action: Action; expires: number } | null
 }
 
@@ -81,6 +87,19 @@ function check(state: State, facts: Snapshot) {
     facts.lead < 0
   )
     throw new Error('版本或时间设置无效')
+  const seen = new Set<string>()
+  for (const { matterId, notice } of facts.watches ?? []) {
+    if (
+      seen.has(matterId) ||
+      !notice.source.trim() ||
+      !notice.id.trim() ||
+      !Number.isSafeInteger(notice.revision) ||
+      notice.revision < 0 ||
+      !notice.text.trim()
+    )
+      throw new Error('重复的事项约定或无效通知')
+    seen.add(matterId)
+  }
 }
 
 function followUp(facts: Snapshot, id: string) {
@@ -99,6 +118,8 @@ function nextReview({ now, facts, capacity }: Context) {
     if (next > now && next <= wake.next) wake = { next, reason }
   }
   if (facts.quietUntil !== undefined) consider(facts.quietUntil, '安静时段结束')
+  for (const watch of facts.watches ?? [])
+    if (watch.pause) consider(watch.pause.until, '单项静默结束')
   for (const grant of facts.grants) consider(grant.until, '授权到期')
   for (const item of facts.matters) {
     if (!active(item, now)) continue
@@ -124,15 +145,61 @@ function subjects(facts: Snapshot, ids: string[], now: number) {
   })
 }
 
+function personal(action: Extract<Action, { kind: 'notice' }>) {
+  return action.duty === 'personal' || action.duty === 'everyone'
+}
+
+function previousNotice(state: State, watch: Watch) {
+  return state.contacts.findLast(
+    (c) =>
+      c.notice?.source === watch.notice.source &&
+      c.notice.id === watch.notice.id &&
+      c.subjects.some((s) => s.id === watch.matterId),
+  )?.notice
+}
+
+function contactLimit(facts: Snapshot, ids: string[], now: number) {
+  if (facts.quietUntil !== undefined && now < facts.quietUntil) return '本人要求安静'
+  if (subjects(facts, ids, now).length !== ids.length) return '对象无效、已结束或约定稍后'
+  for (const w of facts.watches ?? []) {
+    if (!ids.includes(w.matterId)) continue
+    if (w.clarification) return '约定待澄清'
+    if (w.rule.mode === 'off') return '此事项已停止主动联系'
+    if (w.pause && now < w.pause.until) return '此事项暂不打扰'
+  }
+  return null
+}
+
 export function blocked(state: State, facts: Snapshot, action: Action, now: number) {
-  if (action.kind === 'contact') {
-    if (facts.quietUntil !== undefined && now < facts.quietUntil) return '本人要求安静'
-    const targets = subjects(facts, action.matters, now)
-    if (targets.length !== action.matters.length) return '对象无效、已结束或约定稍后'
+  if (action.kind !== 'read') {
+    const ids = action.kind === 'contact' ? action.matters : [action.matterId]
+    const limit = contactLimit(facts, ids, now)
+    if (limit) return limit
+    if (action.kind === 'notice') {
+      const watch = facts.watches?.find((w) => w.matterId === action.matterId)
+      if (!watch || watch.notice.revision !== action.revision) return '通知版本无效'
+      const prior = previousNotice(state, watch)
+      if (prior && prior.revision > action.revision) return '通知版本过时'
+      // 已经告诉本人要行动，后来换人或取消，旧提醒也需要纠正。失去依据不代表取消。
+      const correction = prior?.personal && (action.duty === 'others' || action.duty === 'none')
+      if (watch.rule.mode === 'personal' && !personal(action) && !correction)
+        return '缺少本人必须行动的依据'
+      if (
+        prior?.revision === action.revision &&
+        !correction &&
+        (prior.personal || !personal(action))
+      )
+        return '相同通知和责任已经联系'
+      return null
+    }
+    if (facts.watches?.some((w) => ids.includes(w.matterId))) return '此事项需先判断本人责任'
+    const targets = subjects(facts, ids, now)
     if (
       targets.every((t) =>
-        state.contacts.some((c) =>
-          c.subjects.some((s) => s.id === t.id && s.due === t.due && s.followUp === t.followUp),
+        state.contacts.some(
+          (c) =>
+            !c.notice &&
+            c.subjects.some((s) => s.id === t.id && s.due === t.due && s.followUp === t.followUp),
         ),
       )
     )
@@ -153,7 +220,63 @@ export function blocked(state: State, facts: Snapshot, action: Action, now: numb
   return null
 }
 
-export async function review(state: State, current: Snapshot, now: number, decide: Decide) {
+// 同一依据只判断一次。原话或角色资料不重复保存在判断记录中。
+async function inspectNotices(state: State, context: Context, ask: Ask) {
+  const { facts, now, readings } = context
+  const findings: NonNullable<State['findings']> = []
+  const checks = []
+  for (const watch of facts.watches ?? []) {
+    const { matterId, notice, lookup } = watch
+    const limit = contactLimit(facts, [matterId], now)
+    if (limit) {
+      checks.push({ matterId, result: limit })
+      continue
+    }
+    const reading =
+      lookup &&
+      readings.find(
+        (r) => r.grant === lookup.grant && r.source === lookup.source && r.matterId === matterId,
+      )
+    const identity = watch.identity ?? reading?.material ?? undefined
+    const key = createHash('sha256')
+      .update(JSON.stringify([matterId, notice, identity]))
+      .digest('hex')
+    const cached = state.findings?.find((f) => f.key === key)
+    const duty = cached?.duty ?? (await responsibility(watch, identity, ask))
+    if (!duty) {
+      checks.push({ matterId, result: '未取得有效的责任判断' })
+      continue
+    }
+    findings.push({ key, duty })
+    if (
+      duty === 'unknown' &&
+      watch.rule.mode === 'personal' &&
+      !identity &&
+      lookup &&
+      !reading &&
+      facts.grants.some((g) => g.id === lookup.grant && g.matterId === matterId)
+    ) {
+      const read = { kind: 'read', grant: lookup.grant, source: lookup.source } as const
+      if (!blocked(state, facts, read, now)) {
+        checks.push({ matterId, duty, result: '先核对身份' })
+        return { action: read, checks, findings }
+      }
+    }
+    const action = { kind: 'notice', matterId, revision: notice.revision, duty } as const
+    const reason = blocked(state, facts, action, now)
+    checks.push({ matterId, duty, result: reason ?? '拟联系' })
+    if (!reason) return { action, checks, findings }
+  }
+  return { action: null, checks, findings }
+}
+
+export async function review(
+  state: State,
+  current: Snapshot,
+  now: number,
+  decide: Decide,
+  ask?: Ask,
+) {
   check(state, current)
   if (state.pending) throw new Error('先核对上一次待执行的动作')
   if (current.version === state.version && now < state.next) return null
@@ -177,10 +300,13 @@ export async function review(state: State, current: Snapshot, now: number, decid
     ),
   }
   const updated: State = { ...state, version: facts.version, ...nextReview(context) }
-  const output = await decide(structuredClone(context))
+  const inspection = ask && facts.watches?.length ? await inspectNotices(state, context, ask) : null
+  if (inspection) updated.findings = inspection.findings
+  const output = inspection?.action ?? (await decide(structuredClone(context)))
   const parsed = proposal.safeParse(output)
-  const trace = { context, output }
-  if (!parsed.success) return { ...trace, state: updated, result: '拒绝未知或格式错误的提议' }
+  const trace = { context, output, checks: inspection?.checks }
+  if (!parsed.success || (parsed.data.kind === 'notice' && !inspection?.action))
+    return { ...trace, state: updated, result: '拒绝未知或格式错误的提议' }
   const action = parsed.data
   if (action.kind === 'quiet') return { ...trace, state: updated, result: '主动静默' }
   const reason = blocked(state, facts, action, now)
@@ -207,6 +333,28 @@ export function settle(
   }
   const reason = blocked(state, facts, action, now)
   if (reason) return { state: updated, result: reason }
+  if (action.kind === 'notice') {
+    const watch = facts.watches!.find((w) => w.matterId === action.matterId)!
+    const { source, id, revision, text } = watch.notice
+    const prior = previousNotice(state, watch)
+    const lead = personal(action)
+      ? '这次有你的任务。'
+      : prior?.personal && action.duty !== 'unknown'
+        ? '更正一下，上次提醒你的任务现在不用你做了。'
+        : action.duty === 'unknown'
+          ? '还不确定这条要求是否涉及你。'
+          : ''
+    const contact = {
+      at: now,
+      subjects: subjects(facts, [action.matterId], now),
+      notice: { source, id, revision, personal: personal(action) },
+      text: lead + source + '「' + text + '」',
+    }
+    updated.contacts = [...state.contacts, contact]
+    updated.next = now
+    updated.reason = '继续回顾其余事项'
+    return { state: updated, result: '模拟站内记录' }
+  }
   if (action.kind === 'contact') {
     const contact = { at: now, text: action.text, subjects: subjects(facts, action.matters, now) }
     updated.contacts = [...state.contacts, contact]
