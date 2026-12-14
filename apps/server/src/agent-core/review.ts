@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { z } from 'zod'
 import { assess, type Calendar, type Matter } from './availability'
-import { noticeAction, quote, responsibility, type Watch, type Ask } from './agreements'
+import { assigned, noticeAction, quote, responsibility, type Watch, type Ask } from './agreements'
 
 // 版本由事实提供方递增，包括授权、偏好及日历的改变。模型无权写入。
 export type Snapshot = Calendar & {
@@ -36,7 +36,13 @@ export type Action = Exclude<Proposal, { kind: 'quiet' }>
 type Contact = {
   at: number
   text: string
-  notice?: { source: string; id: string; revision: number; personal: boolean }
+  notice?: {
+    source: string
+    id: string
+    revision: number
+    personal: boolean
+    evidence: 'source' | 'model'
+  }
   subjects: { id: string; due: number | null; followUp?: string }[]
 }
 type Reading = {
@@ -94,10 +100,12 @@ function check(state: State, facts: Snapshot, now: number) {
   )
     throw new Error('版本或时间设置无效')
   const seen = new Set<string>()
-  for (const { matterId, notice, timeZone } of facts.watches ?? []) {
+  for (const { matterId, notice, timeZone, roster } of facts.watches ?? []) {
     if (
       seen.has(matterId) ||
       !timeZone?.trim() ||
+      notice.requiredGroups?.some((id) => !id.trim()) ||
+      (roster && (!Number.isSafeInteger(roster.until) || roster.groups.some((id) => !id.trim()))) ||
       !Number.isSafeInteger(notice.publishedAt) ||
       notice.publishedAt > now ||
       !notice.source.trim() ||
@@ -127,8 +135,10 @@ function nextReview({ now, facts, capacity }: Context) {
     if (next > now && next <= wake.next) wake = { next, reason }
   }
   if (facts.quietUntil !== undefined) consider(facts.quietUntil, '安静时段结束')
-  for (const watch of facts.watches ?? [])
+  for (const watch of facts.watches ?? []) {
     if (watch.pause) consider(watch.pause.until, '单项静默结束')
+    if (watch.roster) consider(watch.roster.until, '分工依据到期')
+  }
   for (const grant of facts.grants) consider(grant.until, '授权到期')
   for (const item of facts.matters) {
     if (!active(item, now)) continue
@@ -241,7 +251,7 @@ export function blocked(state: State, facts: Snapshot, action: Action, now: numb
 }
 
 // 同一依据只判断一次。原话或角色资料不重复保存在判断记录中。
-async function inspectNotices(state: State, context: Context, ask: Ask) {
+async function inspectNotices(state: State, context: Context, ask?: Ask) {
   const { facts, now, readings } = context
   const findings: NonNullable<State['findings']> = []
   const checks = []
@@ -250,6 +260,11 @@ async function inspectNotices(state: State, context: Context, ask: Ask) {
     const limit = contactLimit(facts, [matterId], now)
     if (limit) {
       checks.push({ matterId, result: limit })
+      continue
+    }
+    const assignment = assigned(watch, now)
+    if (!assignment && !ask) {
+      checks.push({ matterId, result: '尚未启用通知语义判断' })
       continue
     }
     const reading =
@@ -266,14 +281,17 @@ async function inspectNotices(state: State, context: Context, ask: Ask) {
       .update(JSON.stringify([matterId, notice, watch.membership, identity]))
       .digest('hex')
     const cached = state.findings?.find((f) => f.key === key)
-    const finding = cached ?? (await responsibility(watch, identity, ask))
+    const finding = assignment
+      ? ({ duty: assignment, audience: undefined } as const)
+      : (cached ?? (await responsibility(watch, identity, ask!)))
     if (!finding) {
       checks.push({ matterId, result: '未取得有效的责任判断' })
       continue
     }
     const { duty, audience } = finding
-    findings.push({ key, ...finding })
+    if (!assignment) findings.push({ key, duty, ...(audience && { audience }) })
     if (
+      !assignment &&
       duty === 'unknown' &&
       watch.rule.mode === 'personal' &&
       !identity &&
@@ -294,7 +312,13 @@ async function inspectNotices(state: State, context: Context, ask: Ask) {
     }
     const action = { kind: 'notice', matterId, revision: notice.revision, duty } as const
     const reason = blocked(state, facts, action, now)
-    checks.push({ matterId, duty, audience, result: reason ?? '拟联系' })
+    checks.push({
+      matterId,
+      duty,
+      audience,
+      evidence: assignment ? 'source' : 'model',
+      result: reason ?? '拟联系',
+    })
     if (!reason) return { action, checks, findings }
   }
   return { action: null, checks, findings }
@@ -330,7 +354,7 @@ export async function review(
     ),
   }
   const updated: State = { ...state, version: facts.version, ...nextReview(context) }
-  const inspection = ask && facts.watches?.length ? await inspectNotices(state, context, ask) : null
+  const inspection = facts.watches?.length ? await inspectNotices(state, context, ask) : null
   if (inspection) updated.findings = inspection.findings
   // 名单只用于核对本人分工，不作为其他提议的通用资料。
   const ordinary = async () => {
@@ -381,17 +405,24 @@ export function settle(
     const watch = facts.watches!.find((w) => w.matterId === action.matterId)!
     const { source, id, revision } = watch.notice
     const prior = previousNotice(state, watch)
-    const lead = personal(action)
-      ? '这次有你的任务。'
-      : prior?.personal && action.duty !== 'unknown'
+    const verified = assigned(watch, now) === action.duty
+    let lead = ''
+    if (personal(action)) lead = verified ? '这次有你的任务。' : '这条要求可能和你有关。'
+    else if (action.duty === 'unknown') lead = '还不确定这条要求是否涉及你。'
+    else if (prior?.personal)
+      lead = verified
         ? '更正一下，上次提醒你的任务现在不用你做了。'
-        : action.duty === 'unknown'
-          ? '还不确定这条要求是否涉及你。'
-          : ''
-    const contact = {
+        : '更正一下，上次提醒你的要求可能已不适用，请核对最新分工。'
+    const contact: Contact = {
       at: now,
       subjects: subjects(facts, [action.matterId], now),
-      notice: { source, id, revision, personal: personal(action) },
+      notice: {
+        source,
+        id,
+        revision,
+        personal: personal(action),
+        evidence: verified ? 'source' : 'model',
+      },
       text: lead + quote(watch, now),
     }
     updated.contacts = [...state.contacts, contact]

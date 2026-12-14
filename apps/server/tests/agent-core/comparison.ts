@@ -5,7 +5,7 @@ import { timeReview } from '../../src/agent-core/timeReview'
 import { continuity } from './continuity'
 import { auditCitation, citationSystem, citations } from './citations'
 import { at, examples, period, week } from './week'
-import { challenge, compareAgreements, scope } from './agreements'
+import { compareAgreements, scope } from './agreements'
 import { journey } from './journey'
 
 export const experiments = [
@@ -19,7 +19,6 @@ export const experiments = [
   'separate',
   'journey',
   'scope',
-  'challenge',
 ] as const
 
 // 换日期、工作量、提前量、事项和个人约定。名字只交给记录器。
@@ -151,13 +150,11 @@ export async function compare(
     experiment === 'direct' ||
     experiment === 'separate' ||
     experiment === 'journey' ||
-    experiment === 'scope' ||
-    experiment === 'challenge'
+    experiment === 'scope'
   ) {
     let receipts: object[] = []
     const run = {
       journey,
-      challenge,
       scope,
       direct: compareAgreements.bind(null, 'direct'),
       separate: compareAgreements.bind(null, 'separate'),

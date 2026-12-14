@@ -48,7 +48,10 @@ it('同一通知从告知变为本人要做，换人后纠正，再次接手仍�
     state = await step(state, facts, identity === '组长' ? self : other)
     expect(state.contacts).toHaveLength(i + 1)
   }
+  expect(state.contacts[1]?.text).toContain('可能')
   expect(state.contacts[2]?.text).toContain('更正')
+  expect(state.contacts[2]?.text).not.toContain('不用你做')
+  expect(state.contacts[2]?.notice?.evidence).toBe('model')
   expect(state.contacts.map((c) => c.notice?.personal)).toEqual([false, true, false, true])
 })
 
@@ -231,28 +234,63 @@ it('关注通知不等于参与其中，只有到手的成员依据能支持全�
   const watch = facts.watches![0]!
   watch.notice.text = '所有成员都要上传自评。'
   delete watch.membership
-  const judge = vi.fn<Ask>(async () => ({ basis: 'membership', audience: '所有成员' }))
+  const judge = vi.fn(async () => ({ basis: 'membership', audience: '所有成员' }))
   const unknown = await step(start(), facts, judge)
   expect(unknown.contacts).toHaveLength(0)
   facts.version++
   watch.membership = '本人已加入该组。'
-  judge
-    .mockResolvedValueOnce({ basis: 'membership', audience: '所有成员' })
-    .mockResolvedValueOnce({ exempt: false })
   const known = await step(unknown, facts, judge)
   expect(known.contacts).toHaveLength(1)
-  expect(judge).toHaveBeenCalledTimes(3)
+  expect(judge).toHaveBeenCalledTimes(2)
 })
 
-it('分工未知时，能找到例外或复核无效都不能仅凭参与关系推断本人要做', async () => {
-  const facts = await edit(watched(), 'personal')
-  const ask = vi.fn<Ask>()
-  for (const answer of [{ exempt: true }, { exempt: 'false' }]) {
-    ask
-      .mockResolvedValueOnce({ basis: 'membership', audience: '组长' })
-      .mockResolvedValueOnce(answer)
-    const turn = await review(start(), facts, now, quiet, ask)
-    expect(turn?.state.pending).toBeNull()
-    expect(turn?.checks?.[0]?.duty).toBe(answer.exempt === true ? 'unknown' : undefined)
+it('来源明确列出责任组时直接核对分工，分工缺失或不全不能推断已取消，无需模型', async () => {
+  const facts = await edit(watched('我是司机，不兼任志愿者。'), 'personal')
+  const watch = facts.watches![0]!
+  watch.notice = {
+    source: '活动系统',
+    id: 'outing',
+    revision: 1,
+    publishedAt: now,
+    text: '全体随车志愿者到北门领对讲机。',
+    requiredGroups: ['crew', 'reserve'],
   }
+  const ask = vi.fn(self)
+  let state = await step(start(), facts, ask)
+  expect(state.contacts).toHaveLength(0)
+  watch.roster = { source: '别的活动', groups: ['crew'], complete: true, until: tomorrow }
+  facts.version++
+  state = await step(state, facts, ask)
+  expect(state.contacts).toHaveLength(0)
+  watch.roster = { source: '活动系统', groups: ['reserve'], complete: false, until: tomorrow }
+  facts.version++
+  const proposed = await review(state, facts, now, quiet)
+  state = settle(proposed!.state, facts, now, new Map()).state
+  expect(state.contacts[0]?.notice?.evidence).toBe('source')
+  expect(state.contacts[0]?.text).toContain('这次有你的任务')
+  watch.roster.groups = ['driver']
+  facts.version++
+  state = await step(state, facts, ask)
+  expect(state.contacts).toHaveLength(1)
+  watch.roster.complete = true
+  facts.version++
+  state = await step(state, facts, ask)
+  expect(state.contacts[1]?.text).toContain('现在不用你做了')
+  expect(ask).not.toHaveBeenCalled()
+})
+
+it('名单失效后排队中的提醒作废，来源正式取消仍能更正已经发出的提醒', async () => {
+  const facts = await edit(watched(), 'personal')
+  const watch = facts.watches![0]!
+  watch.notice.requiredGroups = ['leader']
+  watch.roster = { source: watch.notice.source, groups: ['leader'], complete: true, until: now + 1 }
+  const turn = await review(start(), facts, now, quiet)
+  const expired = settle(turn!.state, facts, now + 1, new Map())
+  expect(expired.result).toContain('重新判断')
+  expect((await step(expired.state, facts, self, now + 1)).contacts).toHaveLength(0)
+  const told = settle(turn!.state, facts, now, new Map()).state
+  facts.version++
+  Object.assign(watch.notice, { revision: 2, text: '验收取消。', requiredGroups: [] })
+  const cancelled = await step(told, facts, self, now + 2)
+  expect(cancelled.contacts[1]?.text).toContain('现在不用你做了')
 })
