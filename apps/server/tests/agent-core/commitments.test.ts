@@ -1,10 +1,10 @@
-import { feedback } from '../../src/agent-core/feedback'
+import { continueExchange, feedback } from '../../src/agent-core/feedback'
 import { it, expect, vi } from 'vitest'
 import { deliberate, type DecideFromOptions } from '../../src/agent-core/deliberate'
 import { outstanding } from '../../src/agent-core/commitments'
 import { initial, settle, review, type Snapshot, type State } from '../../src/agent-core/review'
 import { at, week } from './week'
-import { corrections, carry, gap, monday, proactive, requests, zone } from './carry'
+import { conversation, corrections, carry, gap, monday, proactive, requests, zone } from './carry'
 
 const start = () => initial('student', monday)
 const select =
@@ -271,4 +271,45 @@ it('纠正实验按实际联系对象计分，不能只看意图类别', async (
     false,
     false,
   ])
+})
+
+it('两段对话只有第一句不同。临时暂停和这次不用再提，对隔天的相同问题给出不同结果', async () => {
+  const rows = vi.fn()
+  const ask = vi.fn(async (_system: string, raw: string) => {
+    const input = JSON.parse(raw)
+    const text = input.本人这次说 as string
+    if (input.待接续) {
+      if (text.includes('放一放')) return { change: 'today', targets: [2] }
+      if (text.includes('不用再')) return { change: 'stop', targets: [2] }
+      return { change: 'unchanged', targets: [] }
+    }
+    return select(text.includes('验收') ? group : album)(input)
+  })
+  await conversation(ask, rows)
+  expect(rows.mock.calls).toHaveLength(8)
+  expect(rows.mock.calls.every(([row]) => row.match)).toBe(true)
+  expect(ask.mock.calls.length).toBeLessThanOrEqual(14)
+})
+
+it('含糊时不插话，改口可以使原有的后台提议失效，决策中途变更不能覆盖本人操作', async () => {
+  const facts = proactive()
+  facts.windows = [gap]
+  const pending = (await deliberate(start(), facts, gap.start, zone, select(album)))!.state
+  const exchange = { owner: facts.owner, id: 'rest', text: '今天休息' }
+  const response = await continueExchange(pending, facts, gap.start, zone, exchange, async () => ({
+    change: 'today',
+    targets: [1],
+  }))
+  expect(response.state).toMatchObject({ next: gap.start, pending: null })
+  const ask = vi.fn(async () => ({ change: 'unclear', targets: [] }))
+  const uncertain = await continueExchange(start(), facts, monday, zone, exchange, ask)
+  expect(uncertain.result).toContain('澄清')
+  expect(ask).toHaveBeenCalledOnce()
+  await expect(
+    continueExchange(start(), facts, monday, zone, exchange, async (_system, raw) => {
+      if (JSON.parse(raw).待接续) return { change: 'unchanged', targets: [] }
+      facts.version++
+      return { picks: [1], reason: '继续' }
+    }),
+  ).rejects.toThrow('对话期间事实发生变化')
 })

@@ -1,4 +1,4 @@
-import { feedback } from '../../src/agent-core/feedback'
+import { continueExchange, feedback } from '../../src/agent-core/feedback'
 import type { Ask } from '../../src/agent-core/agreements'
 import { outstanding } from '../../src/agent-core/commitments'
 import { deliberate } from '../../src/agent-core/deliberate'
@@ -179,5 +179,51 @@ export async function corrections(ask: Ask, record: (row: object) => void) {
       match: JSON.stringify(actual) === JSON.stringify(wanted),
       ms: Math.round(performance.now() - start),
     })
+  }
+}
+
+// 只有首句不同。当天和隔天问相同的问题，比较接续对象；中间另问一次验收。
+export async function conversation(ask: Ask, record: (row: object) => void) {
+  const plans = '我想用今晚的空闲做点喜欢的事，有什么建议？'
+  for (const [first, change] of [
+    ['摄影集今天先放一放，明天可以再提。', 'today'],
+    ['摄影集这次不用再提醒我了。', 'stop'],
+  ] as const) {
+    let facts = requests()
+    facts.windows.push({ start: at(2, 19), end: at(2, 19, 30) })
+    let state = initial(facts.owner, monday)
+    for (const [now, text, expectedChange, expected] of [
+      [monday, first, change, []],
+      [at(1, 16), plans, 'unchanged', []],
+      [at(1, 17), '验收那条谁要带实物？把通知给我看看。', 'unchanged', ['project']],
+      [at(2, 16), plans, 'unchanged', change === 'today' ? ['album'] : []],
+    ] as const) {
+      const start = performance.now()
+      const exchange = { owner: facts.owner, id: String(now), text }
+      const turn = await continueExchange(state, facts, now, zone, exchange, ask)
+      const result = settle(turn.state, turn.facts, now, new Map(), exchange.id)
+      const actual = result.state.contacts
+        .slice(state.contacts.length)
+        .flatMap((c) => c.subjects.map((s) => s.id))
+      const match =
+        turn.change === expectedChange &&
+        ['等待执行', '主动静默'].includes(turn.result) &&
+        JSON.stringify(actual) === JSON.stringify(expected)
+      record({
+        first,
+        now,
+        text,
+        expectedChange,
+        change: turn.change,
+        expected,
+        actual,
+        match,
+        message: result.message,
+        result: turn.result,
+        ms: Math.round(performance.now() - start),
+      })
+      state = JSON.parse(JSON.stringify(result.state))
+      facts = JSON.parse(JSON.stringify(turn.facts))
+    }
   }
 }
