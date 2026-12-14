@@ -697,6 +697,98 @@ describe.skipIf(!hasDatabase)('助手连续对话：真实数据库与可控模�
     ).toBe(400)
   })
 
+  it('入口可以收窄学校范围，仍可查日历，重发不能移除限制', async () => {
+    const model = conversationModel({
+      doGenerate: [
+        call('list_events', { startDate: '2026-11-09', endDate: '2026-11-10' }),
+        final(),
+      ],
+    })
+    const { service, flush, deps } = setup(model)
+    const app = createApp(deps)
+    const input = request('看看有哪些考试')
+    const send = (data: AgentTaskRequest) =>
+      app.request('/api/v1/agent/conversation/messages', {
+        method: 'POST',
+        headers: actor.headers,
+        body: JSON.stringify(data),
+      })
+    expect((await send({ ...input, schoolAccess: 'stored' })).status).toBe(200)
+    await flush()
+    const result = await service.get(actor.userId, input.requestId)
+    expect(result.messages[0]?.schoolAccess).toBe('stored')
+    expect(result.result?.status).toBe('completed')
+    expect(result.committedAt).toBeNull()
+    expect(result.result?.tools).toMatchObject([{ name: 'list_events' }])
+    const tools = model.doStreamCalls[0]?.tools?.map((tool) => tool.name)
+    expect(tools).toContain('get_school_sync_status')
+    expect(tools).toContain('read_assignment')
+    for (const name of [
+      'sync_fudan',
+      'get_assignment',
+      'download_assignment_file',
+      'prepare_school_submission',
+    ])
+      expect(tools).not.toContain(name)
+    expect(JSON.stringify(model.doStreamCalls[0]?.prompt)).toContain('未向学校查新')
+    expect((await send(input)).status).toBe(409)
+    expect((await send({ ...input, schoolAccess: 'stored' })).status).toBe(200)
+    expect(model.doStreamCalls).toHaveLength(2)
+  })
+
+  it('续接同一任务只采用本轮限制，下一轮可明确查新，预览仍不发起同步', async () => {
+    const model = new MockLanguageModelV4({ doGenerate: [final(), final(), final(), final()] })
+    const { service } = setup(model)
+    const task = await service.start(actor.userId, {
+      ...request('同步一下复旦'),
+      schoolAccess: 'stored',
+    })
+    await service.continue(actor.userId, task.id, request('同步一下复旦'))
+    await service.continue(actor.userId, task.id, request('这次别同步，只看日历'))
+    await service.continue(actor.userId, task.id, request('同步一下复旦', 'preview'))
+    expect(
+      model.doGenerateCalls.map(({ tools }) => tools?.some((t) => t.name === 'sync_fudan')),
+    ).toEqual([false, true, false, false])
+  })
+
+  it.each([
+    { kind: 'sync_fudan', scope: 'full' },
+    { kind: 'material_download', materialId: randomUUID(), fileId: '9' },
+  ] as const)('从旧版本挂起状态恢复时，拒绝与本轮要求冲突的 $kind', async (spec) => {
+    const model = conversationModel({ doGenerate: [final()] })
+    const { service, flush, deps } = setup(model)
+    const task = await service.message(actor.userId, request('别同步，看看我日历上有哪些考试'))
+    await flush()
+    const id = randomUUID()
+    await testDb
+      .update(agentTasks)
+      .set({
+        status: 'running',
+        runToken: randomUUID(),
+        runExpiresAt: null,
+        result: null,
+        modelState: {
+          messages: [],
+          pending: [{ id, toolCallId: id, at: new Date().toISOString(), spec }],
+          target: null,
+          plan: null,
+          intent: 'preview',
+          trace: [],
+          usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
+          stepOffset: 1,
+          consecutiveFailures: 0,
+          summary: null,
+          stream: true,
+        },
+      })
+      .where(eq(agentTasks.id, task.id))
+    const result = await new AgentTasksService(deps).get(actor.userId, task.id)
+    expect(result.status).toBe('interrupted')
+    expect(result.error).toContain('本轮学校读取范围')
+    expect(result.activity.at(-1)?.kind).toBe('tool_failed')
+    expect(model.doStreamCalls).toHaveLength(1)
+  })
+
   it('对话查询上次教务同步状态，直接返回既有失败，没有要求先查新', async () => {
     const model = conversationModel({
       doGenerate: [call('get_school_sync_status', {}), final()],

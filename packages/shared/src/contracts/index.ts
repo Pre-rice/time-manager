@@ -1204,6 +1204,7 @@ export const agentTaskMessageSchema = z.strictObject({
   role: z.enum(['user', 'assistant']),
   text: z.string(),
   mode: z.enum(['preview', 'execute']).optional(),
+  schoolAccess: z.literal('stored').optional(),
   conversationId: z.uuid().optional(),
   workItemId: z.uuid().optional(),
   executionTarget: z
@@ -1216,6 +1217,8 @@ export const agentTaskRequestSchema = z.strictObject({
   requestId: z.uuid(),
   message: z.string().trim().min(1).max(8_000),
   mode: z.enum(['preview', 'execute']),
+  // 入口只能收窄这次请求，不能通过字段授予额外权限。
+  schoolAccess: z.literal('stored').optional(),
   conversationId: z.uuid().optional(),
   workItemId: z.uuid().optional(),
   executionTarget: z

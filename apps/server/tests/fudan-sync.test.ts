@@ -57,6 +57,7 @@ import {
   flushBackground,
   hasDatabase,
   makeTestDeps,
+  stubElearningFetch,
   testDb,
   testTz,
   type TestActor,
@@ -149,6 +150,111 @@ const TEST_USERNAME = '20302010001'
 const TEST_PASSWORD = 'fudan-p@ssw0rd-中文-🔐-XyZ'
 
 describe.skipIf(!hasDatabase)('网页助手的复旦同步', () => {
+  // 用已绑定账号观察真正派发的读取。只看聊天记录会漏掉后台查新。
+  it.each([
+    ['别同步，看看我日历上有哪些考试', false, []],
+    ['别同步，只看我日历里明天的安排', false, []],
+    ['别重新同步，只看上次同步的结果', true, []],
+    ['只看日历里已有的考试', false, []],
+    ['不要联网，查一下这周的作业', false, []],
+    ['这句话“同步学校数据，看看有哪些考试”是什么意思？', false, []],
+    ['上次同步的结果怎么样', false, []],
+    ['请同步学校数据，看看有哪些考试', false, ['教务', 'eLearning']],
+  ] as const)('本轮学校读取范围（%s）', async (message, misuse, expected) => {
+    const account = await createTestActor()
+    const reads: string[] = []
+    let calls = 0
+    const model = new MockLanguageModelV4({
+      doStream: async () => {
+        const issueSync = misuse && ++calls === 1
+        return {
+          stream: simulateReadableStream({
+            chunks: [
+              { type: 'stream-start' as const, warnings: [] },
+              ...(issueSync
+                ? [
+                    {
+                      type: 'tool-call' as const,
+                      toolCallId: 'first',
+                      toolName: 'sync_fudan',
+                      input: '{}',
+                    },
+                  ]
+                : [
+                    { type: 'text-start' as const, id: 'result' },
+                    { type: 'text-delta' as const, id: 'result', delta: '测试回复' },
+                    { type: 'text-end' as const, id: 'result' },
+                  ]),
+              {
+                type: 'finish' as const,
+                finishReason: {
+                  unified: issueSync ? ('tool-calls' as const) : ('stop' as const),
+                  raw: undefined,
+                },
+                usage: {
+                  inputTokens: { total: 5, noCache: 5, cacheRead: 0, cacheWrite: 0 },
+                  outputTokens: { total: 7, text: 7, reasoning: 0 },
+                },
+              },
+            ],
+          }),
+        }
+      },
+    })
+    const deps = makeTestDeps(testDb, {
+      agentModel: model,
+      tz: { ...testTz, businessDate: () => testTz.businessDate(new Date('2026-11-30T06:00:00Z')) },
+      fudanFetch: async () => {
+        reads.push('教务')
+        return fixtureResult()
+      },
+      elearningFetch: async (input) => {
+        reads.push('eLearning')
+        return stubElearningFetch(input)
+      },
+    })
+    try {
+      const credentials = new CredentialsService(deps)
+      await credentials.putAi(account.userId, { apiKey: 'fixture-sync-key' })
+      await credentials.putFudan(account.userId, {
+        username: TEST_USERNAME,
+        password: TEST_PASSWORD,
+      })
+      await testDb.insert(semesters).values({
+        userId: account.userId,
+        externalId: SEMESTER_ID,
+        name: '测试学期',
+        startDate: '2026-09-06',
+        endDate: '2027-01-09',
+        weekCount: 18,
+      })
+      const app = createApp(deps)
+      const requestId = randomUUID()
+      const sent = await app.request('/api/v1/agent/conversation/messages', {
+        method: 'POST',
+        headers: account.headers,
+        body: JSON.stringify({ requestId, mode: 'execute', message }),
+      })
+      expect(sent.status).toBe(200)
+      await flushBackground()
+      expect(reads, `模型调用 ${model.doStreamCalls.length} 次`).toEqual(expected)
+      if (!expected.length) {
+        const response = await app.request(`/api/v1/agent/tasks/${requestId}`, {
+          headers: account.headers,
+        })
+        const { task } = agentTaskResponseSchema.parse(await response.json())
+        expect(task.result?.text, task.error ?? undefined).toBe('测试回复')
+        expect(model.doStreamCalls.length).toBe(misuse ? 2 : 1)
+        expect(
+          await testDb.select().from(jobRuns).where(eq(jobRuns.userId, account.userId)),
+        ).toHaveLength(0)
+      }
+    } finally {
+      await flushBackground()
+      await deleteTestActor(account)
+    }
+  })
+
   it.each([
     '帮我看看这个目录里第十周概率论作业有没有算错。',
     '把这个目录里这周的概率论作业做了，我审核后自己交。',

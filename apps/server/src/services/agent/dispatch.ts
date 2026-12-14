@@ -12,6 +12,7 @@ import { AgentExecutionsService } from './executions.js'
 import { memoryContextGuard } from './context.js'
 import { automationGuard } from './automationPolicy.js'
 import { AgentMaterialDispatch } from './materialDispatch.js'
+import { schoolTurn } from './schoolTurn.js'
 
 type TaskRow = typeof agentTasks.$inferSelect
 
@@ -133,6 +134,7 @@ export class AgentToolDispatch {
     let failures = state.consecutiveFailures
     let batchFailure: { value: unknown } | null = null
     let terminal: string | null = null
+    const school = schoolTurn(row)
     const messages: ModelMessage[] = [...state.messages]
     const trace = [...state.trace]
     let plan = state.plan
@@ -158,6 +160,26 @@ export class AgentToolDispatch {
           ),
         )
       if (!known) return this.current(row)
+      // 重启后可能遇到旧版本留下的调用。取租约前复核，已在传输的附件走现有停止协议。
+      if (
+        eligible &&
+        !terminal &&
+        ((call.spec.kind === 'sync_fudan' &&
+          school.sync !== 'tool' &&
+          school.sync !== (call.spec.scope ?? 'full')) ||
+          (call.spec.kind === 'material_download' && school.storedOnly))
+      ) {
+        terminal = '本轮学校读取范围不允许这项操作，已停止后续派发。'
+        results.push({
+          id: randomUUID(),
+          at: new Date().toISOString(),
+          kind: 'tool_failed',
+          label: toolName,
+          toolCallId: call.toolCallId,
+          step: state.stepOffset - 1,
+          details: { error: terminal },
+        })
+      }
       if (!eligible || terminal) {
         // 同步租约可能由手动入口或调度共用，停止对话仅取消后续处理。
         if (call.spec.kind === 'sync_fudan') continue
@@ -221,7 +243,11 @@ export class AgentToolDispatch {
             run = await jobs.readSyncRun(row.userId, call.syncRunId)
           }
           if (run?.status === 'running') return this.current(row)
-          if (run?.scope === 'academic' || run?.semesterDiscoveryPending || (scope === 'full' && run?.scope === 'elearning')) {
+          if (
+            run?.scope === 'academic' ||
+            run?.semesterDiscoveryPending ||
+            (scope === 'full' && run?.scope === 'elearning')
+          ) {
             await this.linkSync(row, state, call, guard, scope)
             return this.current(row)
           }
@@ -229,7 +255,8 @@ export class AgentToolDispatch {
           let reasons =
             failed && run
               ? await jobs.syncFailureReasons(
-                  run.id, scope === 'elearning' ? 'fudan_elearning' : undefined,
+                  run.id,
+                  scope === 'elearning' ? 'fudan_elearning' : undefined,
                 )
               : []
           if (failed && run?.scope === 'full' && scope === 'elearning' && reasons.length === 0)

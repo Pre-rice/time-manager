@@ -87,8 +87,8 @@ afterAll(async () => {
     .where(or(inArray(users.id, createdUserIds), inArray(users.username, [...createdUsernames])))
 })
 
-describe.skipIf(!hasDatabase)('登录与对话后台查新', () => {
-  it('普通请求不等学校，同账号只抓一次，失败冷却和换凭据后重试', async () => {
+describe.skipIf(!hasDatabase)('登录查新与对话隔离', () => {
+  it('普通对话不查学校，登录查新不阻塞，失败冷却和换凭据后重试', async () => {
     const { username, password, userId, cookie } = await registerRandom()
     let release!: () => void
     let markEntered!: () => void
@@ -159,6 +159,10 @@ describe.skipIf(!hasDatabase)('登录与对话后台查新', () => {
         password: 'fixture-password-updated',
       })
       expect((await send()).status).toBe(200)
+      await flushBackground()
+      expect(fetches).toBe(1)
+      expect(await runs()).toHaveLength(1)
+      expect((await login()).status).toBe(200)
       await flushBackground()
       expect((await runs()).map(({ status }) => status).sort()).toEqual(['failed', 'success'])
       expect(await sync.refreshElearning(userId, 'manual')).toBeNull()

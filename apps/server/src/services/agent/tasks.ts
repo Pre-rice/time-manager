@@ -24,8 +24,8 @@ import { NotFoundError, StateConflictError, ValidationError } from '../../lib/er
 import type { AppDeps } from '../../types.js'
 import { runBatch, runInBackground } from '../../lib/background.js'
 import { AgentService, AGENT_TOTAL_TIMEOUT_MS } from '../agent.js'
-import { FudanSyncService } from '../fudanSync.js'
-import { LEASE_MS as SYNC_LEASE_MS, type SchoolSyncScope } from '../jobs.js'
+import { schoolTurn } from './schoolTurn.js'
+import { LEASE_MS as SYNC_LEASE_MS } from '../jobs.js'
 import { createMaterialTools, downloadAssignmentFileSchema } from './materials.js'
 import { AgentWorksService } from './works.js'
 import { AgentContext, memoryContextGuard } from './context.js'
@@ -62,41 +62,6 @@ type TaskRow = typeof agentTasks.$inferSelect
 const activeRuns = new Map<string, AbortController>()
 // 总时限之后留一分钟落库和回读，避免仍在正常执行时被轮询判为中断。
 const LEASE_MS = AGENT_TOTAL_TIMEOUT_MS + 60_000
-
-function asksForSyncStatus(message: string) {
-  // 查询已有同步状态先交给模型，避免一打开旧结果就触发新的全量抓取。
-  return /(?:上次|上一次|最近一次|刚才)[^，。！？；,.!?;\n]{0,20}同步|同步(?:的)?(?:状态|进度|结果|失败原因|成功了吗|完成了吗|怎么样)/.test(
-    message,
-  )
-}
-
-function schoolLookupScope({ message, attachments }: AgentTaskRequest): SchoolSyncScope | null {
-  if (asksForSyncStatus(message)) return null
-  if (/(?:课表|课程|考试|论文|教务)/.test(message) &&
-      /录入方式|添加方式|先确认|直接录入|自动录入|直接添加/.test(message))
-    return null
-  const refersToSchool = /eLearning|复旦教务|学校(?:网站|系统|平台)?[里上]/i.test(message)
-  // 明确指向目录或附件中的题目时，直接用用户给出的材料。
-  const refersToLocalMaterial =
-    /(?:(?:这个|当前|所选|选中的|本机|本地)(?:工作区|工作目录|目录|文件夹)|(?:这个|这份|上传的|我发的)?附件)[里中内下][^，。！？；,.!?;\n]*(?:作业|课表|考试)/.test(
-      message,
-    )
-  if (refersToLocalMaterial && !refersToSchool) return null
-  const assignments = /作业|eLearning/i.test(message)
-  const academic = /课表|上课|考试|论文考核|课程安排|教务|学校数据|学校日程/.test(message)
-  const lookup =
-    /^(查|看)|查询|查[一看下]|帮我[查看]|看[一下看]|列出|哪些|什么|还有|有没有|多少|几[点门项份个次]|哪[天节门日]|截止|到期|过期|没[写做交完]|最新|刚发布|同步|刷新/.test(
-      message,
-    )
-  // 「把这周的作业做了」同样依赖当前作业清单，即使用户没有说「查询」。
-  const startCurrentAssignment =
-    (refersToSchool || !attachments?.length) &&
-    /^(?:请|麻烦)?(?:你|帮我|给我)?(?:先)?(?:把[^，。！？；,.!?;\n]*作业[^，。！？；,.!?;\n]*(?:做|写|完成)|(?:做|写|完成)[^，。！？；,.!?;\n]*作业)/.test(
-      message,
-    )
-  if ((!lookup && !startCurrentAssignment) || (!assignments && !academic)) return null
-  return academic ? 'full' : 'elearning'
-}
 
 const schoolSyncResult = z.object({
   status: z.string(),
@@ -191,6 +156,7 @@ export class AgentTasksService {
               requestId: message.requestId,
               message: message.text,
               mode: message.mode ?? row.mode,
+              schoolAccess: message.schoolAccess,
               ...(message.executionTarget !== undefined
                 ? { executionTarget: message.executionTarget }
                 : {}),
@@ -716,6 +682,7 @@ export class AgentTasksService {
       if (
         input.message !== automaticInstruction(automatic.definition) ||
         input.mode !== 'preview' ||
+        input.schoolAccess !== undefined ||
         input.conversationId !== automatic.conversationId ||
         input.workItemId ||
         !isDeepStrictEqual(input.executionTarget, automatic.definition.executionTarget)
@@ -770,13 +737,6 @@ export class AgentTasksService {
       ? await this.attach(userId, created.id, token, input.workItemId)
       : created
     if (options.background) {
-      const schoolRequest = input.mode === 'execute' && (
-        schoolLookupScope(input) ||
-        /(?:同步|刷新)(?:一下|下)?(?:全部|所有)?(?:复旦|学校数据|教务)/.test(input.message)
-      )
-      if (options.conversation && !automatic && !schoolRequest && !asksForSyncStatus(input.message)) {
-        runInBackground(this.deps, new FudanSyncService(this.deps).refreshElearning(userId, 'manual'))
-      }
       runInBackground(
         this.deps,
         this.run(userId, ready, token, input, undefined, options.conversation),
@@ -792,6 +752,7 @@ export class AgentTasksService {
       role: 'user' as const,
       text: input.message,
       mode: input.mode,
+      ...(input.schoolAccess ? { schoolAccess: input.schoolAccess } : {}),
       ...(input.conversationId ? { conversationId: input.conversationId } : {}),
       ...(input.workItemId ? { workItemId: input.workItemId } : {}),
       ...(input.executionTarget !== undefined ? { executionTarget: input.executionTarget } : {}),
@@ -825,6 +786,7 @@ export class AgentTasksService {
       !original ||
       original.text !== input.message ||
       (original.mode ?? row.mode) !== input.mode ||
+      original.schoolAccess !== input.schoolAccess ||
       original.conversationId !== input.conversationId ||
       original.workItemId !== input.workItemId ||
       !isDeepStrictEqual(original.executionTarget, input.executionTarget) ||
@@ -947,8 +909,9 @@ export class AgentTasksService {
     try {
       if (resumed) await context.check()
       const automatic = await automaticPolicy(this.deps, userId, row.id)
-      const canSyncSchool = !automatic && input.mode === 'execute'
-      const schoolLookup = canSyncSchool ? schoolLookupScope(input) : null
+      const school = schoolTurn(row)
+      const schoolLookup = school.sync === 'full' || school.sync === 'elearning' ? school.sync : null
+      const canSyncSchool = school.sync === 'tool'
       if (schoolLookup && !resumed) {
         const id = randomUUID()
         const suspended = await new AgentToolDispatch(this.deps).suspend(row, token, {
@@ -1078,8 +1041,10 @@ export class AgentTasksService {
               ? `\n本轮的复旦同步已于 ${sync.finishedAt} 成功完成。尚未查询时调用真实查询工具。查未完成的学校作业用 list_tasks（source=elearning、status=open），用户排除过期项时加 excludeOverdue=true。工具接续时直接复用本轮已成功返回的列表和已定位作业的资料 id。只有需要翻页、改变筛选或发现来源变化时才重查。不使用历史清单，不再同步。`
               : canSyncSchool
                 ? '\n用户明确要求同步，或当前问题根据对话语境需要最新学校数据时，先单独调用 sync_fudan 并等待所需范围成功再查询。只需要 eLearning 作业时用 elearning；课表、考试、混合查询或明确同步全部时用 full。只处理本机或随消息提供的材料时，直接读取相关文件。所需范围失败须说明原因，不用旧记录回答最新状态。'
-                : '') +
-            (canSyncSchool
+                : school.storedOnly
+                  ? '\n本轮仅可使用应用里已有的学校记录。查询日历用 list_events，待办用 list_tasks，同步历史用 get_school_sync_status。说明结果来自已有记录，未向学校查新。缺少信息时说明范围，不能换用其他工具联网补查。'
+                  : '') +
+            (!automatic && input.mode === 'execute'
               ? '\n删除导入的作业只影响应用内待办。同一作业在后续同步中会保留删除状态。'
               : '') +
             (row.messages.some((message) => message.attachments?.length)
@@ -1118,6 +1083,14 @@ export class AgentTasksService {
               }
             : {}),
           tools: (assertActive, redact, signal) => {
+            const materials = createMaterialTools(
+              this.deps,
+              userId,
+              { taskId: row.id, token, signal, assertActive },
+              automatic
+                ? undefined
+                : (source, version) => context.schoolWork(source, version, target),
+            )
             const tools = {
               ...(canSyncSchool && !sync
                 ? {
@@ -1144,21 +1117,10 @@ export class AgentTasksService {
                 assertActive,
                 row.id,
               ),
-              ...createSchoolSubmissionTools(this.deps, userId, row.id, assertActive),
+              ...(!school.storedOnly &&
+                createSchoolSubmissionTools(this.deps, userId, row.id, assertActive)),
               ...context.tools(assertActive, workspaceExperienceTarget),
-              ...createMaterialTools(
-                this.deps,
-                userId,
-                {
-                  taskId: row.id,
-                  token,
-                  signal,
-                  assertActive,
-                },
-                automatic
-                  ? undefined
-                  : (source, version) => context.schoolWork(source, version, target),
-              ),
+              ...(school.storedOnly ? { read_assignment: materials.read_assignment } : materials),
               ...createWriteTools(
                 this.deps,
                 userId,
