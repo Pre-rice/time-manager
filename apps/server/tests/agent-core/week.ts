@@ -47,7 +47,7 @@ export function week(): Snapshot {
 }
 
 // 仅用于回放的固定策略。只针对样例中明确的提前量，不模拟自然语言理解。
-export const baseline: Decide = async ({ capacity, facts, contacts, now }) => {
+const calendarOnly = ({ capacity, facts, contacts, now }: Parameters<Decide>[0]) => {
   const plan = capacity.plan
   if (plan.kind === 'empty' && (capacity.unknown.length || capacity.unverified.length))
     return { kind: 'quiet', reason: '缺少剩余工作量或进展证据' }
@@ -67,6 +67,12 @@ export const baseline: Decide = async ({ capacity, facts, contacts, now }) => {
   }
 }
 
+export const baseline: Decide = async (context) => {
+  const result = calendarOnly(context)
+  if (context.offers.length && result.kind === 'quiet') return { kind: 'offer', index: 0 }
+  return result
+}
+
 export async function replay(
   facts: Snapshot,
   until: number,
@@ -82,7 +88,11 @@ export async function replay(
     const outcome = settle(cycle.state, facts, now, sources)
     state = outcome.state
     trace.push({ ...cycle, outcome: outcome.result })
-    if (state.next <= now && state.readings.length === cycle.state.readings.length)
+    if (
+      state.next <= now &&
+      state.readings.length === cycle.state.readings.length &&
+      state.contacts.length === cycle.state.contacts.length
+    )
       throw new Error('回放时钟未前进，且未取得新的读取记录')
   }
   return { state, trace }

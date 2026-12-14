@@ -1,6 +1,6 @@
 import { revise, type Ask } from '../../src/agent-core/agreements'
 import { initial, review, settle } from '../../src/agent-core/review'
-import { now, quiet, tomorrow, watched } from './agreements'
+import { now, onlyNotice, tomorrow, watched } from './agreements'
 import { at } from './week'
 
 // 固定外界事件和本人原话。模型只看到当前问题，不知道以下分支和预期结果。
@@ -36,7 +36,7 @@ export async function journey(ask: Ask, record: (row: object) => void) {
     interrupt?: string,
   ) {
     let change = text ? await say(text, minute) : undefined
-    const turn = await review(state, facts, minute, quiet, ask)
+    const turn = await review(state, facts, minute, onlyNotice, ask)
     if (interrupt) change = await say(interrupt, minute)
     const outcome = turn ? settle(turn.state, facts, minute, sources) : null
     const message =

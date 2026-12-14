@@ -62,10 +62,24 @@ export type State = {
   contacts: Contact[]
   readings: Reading[]
   findings?: { key: string; audience?: string; duty: z.infer<typeof noticeAction>['duty'] }[]
-  pending: { action: Action; expires: number } | null
+  pending: { action: Action; expires: number; resume?: boolean } | null
 }
 
+// 提议方只获得可选择的内容。名单、授权标识和实际动作保留在回顾内部。
+export type Offer = {
+  matterId: string
+  description: string
+  agreement: string
+  by?: number
+}
+const selection = z.strictObject({
+  kind: z.literal('offer'),
+  index: z.number().int().nonnegative(),
+})
+
 export type Context = {
+  offers: Offer[]
+  watched: string[]
   now: number
   reason: string
   facts: Snapshot
@@ -255,6 +269,16 @@ async function inspectNotices(state: State, context: Context, ask?: Ask) {
   const { facts, now, readings } = context
   const findings: NonNullable<State['findings']> = []
   const checks = []
+  const actions: Action[] = []
+  function offer(action: Action, watch: Watch, description: string, by?: number) {
+    actions.push(action)
+    context.offers.push({
+      matterId: watch.matterId,
+      agreement: watch.rule.original,
+      description,
+      ...(by !== undefined && { by }),
+    })
+  }
   for (const watch of facts.watches ?? []) {
     const { matterId, notice, lookup } = watch
     const limit = contactLimit(facts, [matterId], now)
@@ -307,7 +331,8 @@ async function inspectNotices(state: State, context: Context, ask?: Ask) {
       } as const
       if (!blocked(state, facts, read, now)) {
         checks.push({ matterId, duty, audience, result: '先核对身份' })
-        return { action: read, checks, findings }
+        offer(read, watch, '在本人授权内核对该事项分工')
+        continue
       }
     }
     const action = { kind: 'notice', matterId, revision: notice.revision, duty } as const
@@ -319,9 +344,26 @@ async function inspectNotices(state: State, context: Context, ask?: Ask) {
       evidence: assignment ? 'source' : 'model',
       result: reason ?? '拟联系',
     })
-    if (!reason) return { action, checks, findings }
+    if (!reason) {
+      const change =
+        previousNotice(state, watch)?.personal && (duty === 'others' || duty === 'none')
+      const status = change
+        ? '更正之前的提醒'
+        : personal(action)
+          ? '本人有任务'
+          : duty === 'unknown'
+            ? '是否涉及本人尚不清楚'
+            : '仅供知悉'
+      const due = facts.matters.find((m) => m.id === matterId)?.due
+      offer(
+        action,
+        watch,
+        `转达通知（${assignment ? '来源记录' : '文字推测'}，${status}）${quote(watch, now)}`,
+        personal(action) && due != null ? due : undefined,
+      )
+    }
   }
-  return { action: null, checks, findings }
+  return { actions, checks, findings }
 }
 
 export async function review(
@@ -336,6 +378,8 @@ export async function review(
   if (current.version === state.version && now < state.next) return null
   const facts = structuredClone(current)
   const context: Context = {
+    offers: [],
+    watched: facts.watches?.map((w) => w.matterId) ?? [],
     now,
     reason: state.version >= 0 && state.version !== facts.version ? '事实变化' : state.reason,
     facts,
@@ -366,12 +410,14 @@ export async function review(
     delete input.facts.watches
     return decide(input)
   }
-  const output = inspection?.action ?? (await ordinary())
+  const decision = await ordinary()
+  const selected = selection.safeParse(decision)
+  const output = selected.success ? inspection?.actions[selected.data.index] : decision
   const parsed = proposal.safeParse(output)
   const trace = { context, output, checks: inspection?.checks }
   if (
     !parsed.success ||
-    (!inspection?.action &&
+    (!selected.success &&
       (parsed.data.kind === 'notice' || (parsed.data.kind === 'read' && parsed.data.purpose)))
   )
     return { ...trace, state: updated, result: '拒绝未知或格式错误的提议' }
@@ -379,7 +425,11 @@ export async function review(
   if (action.kind === 'quiet') return { ...trace, state: updated, result: '主动静默' }
   const reason = blocked(state, facts, action, now)
   if (reason) return { ...trace, state: updated, result: reason }
-  updated.pending = { action, expires: updated.next }
+  updated.pending = {
+    action,
+    expires: updated.next,
+    ...(action.kind === 'contact' && context.offers.length > 0 && { resume: true }),
+  }
   return { ...trace, state: updated, result: '等待执行' }
 }
 
@@ -433,6 +483,10 @@ export function settle(
   if (action.kind === 'contact') {
     const contact = { at: now, text: action.text, subjects: subjects(facts, action.matters, now) }
     updated.contacts = [...state.contacts, contact]
+    if (state.pending.resume) {
+      updated.next = now
+      updated.reason = '继续回顾其余事项'
+    }
     return { state: updated, result: '模拟站内记录' }
   }
   // 尝试本身消耗授权预算。失败也留下证据，不能靠反复失败无限重试。

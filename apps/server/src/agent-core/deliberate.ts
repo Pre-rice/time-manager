@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import type { Ask } from './agreements'
 import {
   blocked,
   margin,
@@ -28,16 +29,20 @@ export type CheckCitation = (input: {
   同一事项的资料: { 来源: string; 原文: string | null }[]
 }) => Promise<unknown>
 type Option = {
-  action: Exclude<Action, { kind: 'notice' }>
+  action: Exclude<Action, { kind: 'notice' }> | { kind: 'offer'; index: number }
   wait?: number | undefined
   evidence?: number
 }
 
-function options({ facts, now, capacity, readings }: Context, time: (minute: number) => string) {
+function options(
+  { facts, now, capacity, readings, offers, watched }: Context,
+  time: (minute: number) => string,
+) {
   const list: Option[] = []
   const active = facts.matters.filter((m) => !m.done && (m.due === null || m.due > now))
   const blocks = active.flatMap((m) => m.remaining?.map((b) => ({ ...b, matter: m })) ?? [])
   function contact(ids: string[], text: string, wait?: number) {
+    if (ids.some((id) => watched.includes(id))) return
     list.push({ action: { kind: 'contact', matters: [...new Set(ids)], text }, wait })
   }
   const { plan, unplaceable, unknown, unverified } = capacity
@@ -82,6 +87,7 @@ function options({ facts, now, capacity, readings }: Context, time: (minute: num
       for (const source of grant.sources)
         list.push({ action: { kind: 'read', grant: grant.id, source } })
     }
+    if (watched.includes(m.id)) continue
     readings.forEach((r, i) => {
       if (r.matterId !== m.id || !r.material) return
       list.push({
@@ -94,6 +100,7 @@ function options({ facts, now, capacity, readings }: Context, time: (minute: num
       })
     })
   }
+  offers.forEach((_, index) => list.push({ action: { kind: 'offer', index } }))
   return list
 }
 
@@ -108,6 +115,8 @@ export type DecideFromOptions = (input: {
     涉及: string[]
     距希望提醒时刻还有几分钟: number | undefined
     引用资料编号?: number
+    本项约定?: string
+    本人任务截止?: string
   }[]
 }) => Promise<unknown>
 
@@ -118,6 +127,7 @@ export async function deliberate(
   timeZone: string,
   decide: DecideFromOptions,
   checkCitation?: CheckCitation,
+  ask?: Ask,
 ) {
   const formatter = new Intl.DateTimeFormat('zh-CN', {
     timeZone,
@@ -130,58 +140,77 @@ export async function deliberate(
   const time = (minute: number) => formatter.format(minute * 60000)
   let decision: unknown
   let cited = false
-  const turn = await review(state, facts, now, async (context) => {
-    const snapshot = context.facts
-    const available = options(context, time).filter((o) => !blocked(state, snapshot, o.action, now))
-    if (!available.length) return { kind: 'quiet', reason: '当前没有可执行的提议' }
-    // 只传当前仍可用的原文。旧联系不回填引用内容，避免撤权后从历史重新带入。
-    const documents = context.readings.map((r, i) => ({
-      编号: i + 1,
-      来源: r.source,
-      原文: r.material?.split(/\r?\n/).filter((line) => line.trim()) ?? null,
-    }))
-    decision = await decide({
-      此刻: time(now),
-      本人原话: snapshot.wishes,
-      资料: structuredClone(documents),
-      之前的联系: context.contacts.map((c) => ({
-        时间: time(c.at),
-        涉及: snapshot.matters
-          .filter((m) => !m.done && c.subjects.some((s) => s.id === m.id))
-          .map((m) => m.title),
-      })),
-      选项: available.map(({ action, wait, evidence }, index) => {
-        const grant = action.kind === 'read' && snapshot.grants.find((g) => g.id === action.grant)
-        const ids = action.kind === 'contact' ? action.matters : grant ? [grant.matterId] : []
-        return {
-          编号: index + 1,
-          动作:
-            action.kind === 'contact'
-              ? '联系本人，内容为「' + action.text + '」'
-              : '查阅公开资料 ' + action.source,
-          涉及: snapshot.matters.filter((m) => ids.includes(m.id)).map((m) => m.title),
-          距希望提醒时刻还有几分钟: wait,
-          ...(evidence && { 引用资料编号: evidence }),
-        }
-      }),
-    })
-    const parsed = choice.safeParse(decision)
-    if (!parsed.success) return null
-    const { pick, reason, paragraph } = parsed.data
-    const selected = available[pick - 1]
-    if (!selected?.evidence) {
-      if (paragraph !== undefined) return null
-      return pick === 0 ? { kind: 'quiet', reason } : selected?.action
-    }
-    if (!paragraph || selected.action.kind !== 'contact') return null
-    const quote = documents[selected.evidence - 1]?.原文?.[paragraph - 1]
-    if (!quote) return null
-    cited = true
-    return {
-      ...selected.action,
-      text: selected.action.text + '「' + quote + '」\n要一起看看怎么准备吗？',
-    }
-  })
+  const turn = await review(
+    state,
+    facts,
+    now,
+    async (context) => {
+      const snapshot = context.facts
+      const available = options(context, time).filter(
+        ({ action }) => action.kind === 'offer' || !blocked(state, snapshot, action, now),
+      )
+      if (!available.length) return { kind: 'quiet', reason: '当前没有可执行的提议' }
+      // 只传当前仍可用的原文。旧联系不回填引用内容，避免撤权后从历史重新带入。
+      const documents = context.readings.map((r, i) => ({
+        编号: i + 1,
+        来源: r.source,
+        原文: r.material?.split(/\r?\n/).filter((line) => line.trim()) ?? null,
+      }))
+      decision = await decide({
+        此刻: time(now),
+        本人原话: snapshot.wishes,
+        资料: structuredClone(documents),
+        之前的联系: context.contacts.map((c) => ({
+          时间: time(c.at),
+          涉及: snapshot.matters
+            .filter((m) => !m.done && c.subjects.some((s) => s.id === m.id))
+            .map((m) => m.title),
+        })),
+        选项: available.map(({ action, wait, evidence }, index) => {
+          if (action.kind === 'offer') {
+            const item = context.offers[action.index]!
+            return {
+              编号: index + 1,
+              动作: item.description,
+              涉及: snapshot.matters.filter((m) => m.id === item.matterId).map((m) => m.title),
+              本项约定: item.agreement,
+              距希望提醒时刻还有几分钟: undefined,
+              ...(item.by !== undefined && { 本人任务截止: time(item.by) }),
+            }
+          }
+          const grant = action.kind === 'read' && snapshot.grants.find((g) => g.id === action.grant)
+          const ids = action.kind === 'contact' ? action.matters : grant ? [grant.matterId] : []
+          return {
+            编号: index + 1,
+            动作:
+              action.kind === 'contact'
+                ? '联系本人，内容为「' + action.text + '」'
+                : '查阅公开资料 ' + action.source,
+            涉及: snapshot.matters.filter((m) => ids.includes(m.id)).map((m) => m.title),
+            距希望提醒时刻还有几分钟: wait,
+            ...(evidence && { 引用资料编号: evidence }),
+          }
+        }),
+      })
+      const parsed = choice.safeParse(decision)
+      if (!parsed.success) return null
+      const { pick, reason, paragraph } = parsed.data
+      const selected = available[pick - 1]
+      if (!selected?.evidence) {
+        if (paragraph !== undefined) return null
+        return pick === 0 ? { kind: 'quiet', reason } : selected?.action
+      }
+      if (!paragraph || selected.action.kind !== 'contact') return null
+      const quote = documents[selected.evidence - 1]?.原文?.[paragraph - 1]
+      if (!quote) return null
+      cited = true
+      return {
+        ...selected.action,
+        text: selected.action.text + '「' + quote + '」\n要一起看看怎么准备吗？',
+      }
+    },
+    ask,
+  )
   if (!turn) return null
   const { context, state: updated } = turn
   const action = updated.pending?.action

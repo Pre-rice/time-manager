@@ -1,7 +1,7 @@
 import { expect, it, vi } from 'vitest'
 import { revise, type Ask } from '../../src/agent-core/agreements'
 import { initial, review, settle, type Snapshot, type State } from '../../src/agent-core/review'
-import { now, quiet, tomorrow, watched } from './agreements'
+import { now, onlyNotice, tomorrow, watched } from './agreements'
 import { journey } from './journey'
 import { at, week } from './week'
 
@@ -19,7 +19,7 @@ async function step(
   minute = now,
   materials = new Map<string, string>(),
 ) {
-  const turn = await review(state, facts, minute, quiet, ask)
+  const turn = await review(state, facts, minute, onlyNotice, ask)
   if (!turn) throw new Error('未触发回顾')
   return settle(turn.state, facts, minute, materials).state
 }
@@ -75,7 +75,7 @@ it('取消只有在先前确实提醒过本人时才需要纠正，依据缺失�
 
 it('旧提议遇到本人叫停、临时静默、含糊修改或无效输出都失效，停止期间不能借普通联系绕过', async () => {
   const facts = await edit(watched('我是组长'), 'personal')
-  const pending = (await review(start(), facts, now, quiet, self))!.state
+  const pending = (await review(start(), facts, now, onlyNotice, self))!.state
   expect(pending.pending?.action.kind).toBe('notice')
   for (const change of ['off', 'pauseToday', 'unclear', 'bad']) {
     const updated = await edit(facts, change)
@@ -124,7 +124,7 @@ it('身份未知时只读本人授权的对应名单，失败不重读，撤权�
   facts.grants = [{ id: 'g', matterId: 'project', sources: ['分工'], reads: 1, until: tomorrow }]
   const prepared = await step(start(), facts, missing, now, new Map([['分工', '本人是组长']]))
   expect(prepared.readings).toHaveLength(1)
-  const pending = await review(prepared, facts, now, quiet, self)
+  const pending = await review(prepared, facts, now, onlyNotice, self)
   expect(pending?.state.pending?.action.kind).toBe('notice')
   const failed = await step(start(), facts, missing)
   expect((await step(failed, facts, missing)).readings).toHaveLength(1)
@@ -141,9 +141,9 @@ it('普通提议不能伪造通知责任，跨账号和重复约定在发起判�
   const fake = async () => ({ kind: 'notice', matterId: 'project', revision: 1, duty: 'everyone' })
   expect((await review(start(), facts, now, fake, other))?.state.pending).toBeNull()
   const judge = vi.fn<Ask>(self)
-  await expect(review(initial('another', now), facts, now, quiet, judge)).rejects.toThrow()
+  await expect(review(initial('another', now), facts, now, onlyNotice, judge)).rejects.toThrow()
   facts.watches!.push(facts.watches![0]!)
-  await expect(review(start(), facts, now, quiet, judge)).rejects.toThrow()
+  await expect(review(start(), facts, now, onlyNotice, judge)).rejects.toThrow()
   expect(judge).not.toHaveBeenCalled()
 })
 
@@ -201,11 +201,11 @@ it('当地的今天按日界线结束，夏令时开始日只有 23 小时，理
 it('无出处的全员判断不会放行，缺少可信发布时间时拒绝回顾', async () => {
   const facts = await edit(watched(), 'personal')
   const all = async () => ({ basis: 'membership', audience: '所有人' })
-  const turn = await review(start(), facts, now, quiet, all)
+  const turn = await review(start(), facts, now, onlyNotice, all)
   expect(turn?.checks?.[0]?.result).toContain('未取得有效')
   expect(turn?.state.pending).toBeNull()
   facts.watches![0]!.notice.publishedAt = now + 1
-  await expect(review(start(), facts, now, quiet, all)).rejects.toThrow('无效通知')
+  await expect(review(start(), facts, now, onlyNotice, all)).rejects.toThrow('无效通知')
 })
 
 it('名单授权和已查得的身份资料不向普通提议开放，停止后也不能借查阅动作绕过', async () => {
@@ -264,7 +264,7 @@ it('来源明确列出责任组时直接核对分工，分工缺失或不全不�
   expect(state.contacts).toHaveLength(0)
   watch.roster = { source: '活动系统', groups: ['reserve'], complete: false, until: tomorrow }
   facts.version++
-  const proposed = await review(state, facts, now, quiet)
+  const proposed = await review(state, facts, now, onlyNotice)
   state = settle(proposed!.state, facts, now, new Map()).state
   expect(state.contacts[0]?.notice?.evidence).toBe('source')
   expect(state.contacts[0]?.text).toContain('这次有你的任务')
@@ -284,7 +284,7 @@ it('名单失效后排队中的提醒作废，来源正式取消仍能更正已�
   const watch = facts.watches![0]!
   watch.notice.requiredGroups = ['leader']
   watch.roster = { source: watch.notice.source, groups: ['leader'], complete: true, until: now + 1 }
-  const turn = await review(start(), facts, now, quiet)
+  const turn = await review(start(), facts, now, onlyNotice)
   const expired = settle(turn!.state, facts, now + 1, new Map())
   expect(expired.result).toContain('重新判断')
   expect((await step(expired.state, facts, self, now + 1)).contacts).toHaveLength(0)
