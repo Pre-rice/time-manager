@@ -83,7 +83,7 @@ export function assignmentDescription(
 }
 
 /** 业务时区下的一条时刻，形如 `2026-09-22 23:59` */
-function formatBusinessStamp(tz: BusinessTimeZone, at: Date): string {
+export function formatBusinessStamp(tz: BusinessTimeZone, at: Date): string {
   const dt = tz.toBusinessDateTime(at)
   const pad = (value: number): string => String(value).padStart(2, '0')
   return `${String(dt.year)}-${pad(dt.month)}-${pad(dt.day)} ${pad(dt.hour)}:${pad(dt.minute)}`

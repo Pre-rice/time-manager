@@ -5,16 +5,11 @@ import { createRedactor, failureOf } from '../fudanSync/redact.js'
 import { StateConflictError, ValidationError } from '../../lib/errors.js'
 import type { AppDeps } from '../../types.js'
 
-/** 学校受控调用共用认证和脱敏，不把下载签名或账号凭据写入普通错误。 */
-export async function withSchoolSession<T>(
+export function schoolRedactor(
   deps: AppDeps,
-  userId: string,
-  signal: AbortSignal,
-  assertActive: () => void,
-  work: (session: FudanSession, scrub: (text: string) => string) => Promise<T>,
+  payload: { username: string; password: string },
+  session?: FudanSession,
 ) {
-  const payload = await new CredentialsService(deps).getFudanPayload(userId)
-  if (!payload) throw new StateConflictError('请先配置复旦凭据', { credential: 'fudan' })
   const secrets = [
     payload.username,
     payload.password,
@@ -22,9 +17,15 @@ export async function withSchoolSession<T>(
     deps.env.SESSION_SECRET,
     deps.env.DATABASE_URL,
   ]
-  const scrub = (text: string) =>
-    createRedactor(
-      secrets.flatMap((value) => [
+  return (text: string) => {
+    const cookies = session?.cookieHeader() ?? ''
+    const values = [
+      cookies,
+      ...cookies.split(';').map((cookie) => cookie.slice(cookie.indexOf('=') + 1).trim()),
+      ...secrets,
+    ]
+    return createRedactor(
+      values.flatMap((value) => [
         value,
         encodeURIComponent(value),
         JSON.stringify(value).slice(1, -1),
@@ -36,22 +37,30 @@ export async function withSchoolSession<T>(
         return '[已隐藏下载地址]'
       }
     })
+  }
+}
+
+/** 学校受控调用共用认证和脱敏，不把下载签名或账号凭据写入普通错误。 */
+export async function withSchoolSession<T>(
+  deps: AppDeps,
+  userId: string,
+  signal: AbortSignal,
+  assertActive: () => void,
+  work: (session: FudanSession, scrub: (text: string) => string) => Promise<T>,
+) {
+  const payload = await new CredentialsService(deps).getFudanPayload(userId)
+  if (!payload) throw new StateConflictError('请先配置复旦凭据', { credential: 'fudan' })
+  let session: FudanSession | undefined
   try {
-    const session = await (deps.elearningAuthenticate ?? authenticate)({
+    session = await (deps.elearningAuthenticate ?? authenticate)({
       ...payload,
       target: ELEARNING_TARGET,
       signal: signal,
     })
-    secrets.push(
-      session.cookieHeader(),
-      ...session
-        .cookieHeader()
-        .split(';')
-        .map((cookie) => cookie.slice(cookie.indexOf('=') + 1).trim()),
-    )
-    return await work(session, scrub)
+    return await work(session, schoolRedactor(deps, payload, session))
   } catch (cause) {
     assertActive()
+    const scrub = schoolRedactor(deps, payload, session)
     const detail = failureOf(cause, { source: 'fudan_elearning', itemRef: null })
     const details = cause instanceof ValidationError ? { ...detail, actual: cause.details } : detail
     const scrubValues = (value: unknown): unknown =>

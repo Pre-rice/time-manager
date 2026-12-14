@@ -48,6 +48,11 @@ export function formatBusinessDate(d: BusinessDate): string {
   return `${pad(d.year, 4)}-${pad(d.month)}-${pad(d.day)}`
 }
 
+/** 供文本结果使用的业务日期和墙钟时间，精确到分钟。 */
+export function formatBusinessDateTime(time: BusinessDateTime): string {
+  return `${formatBusinessDate(time)} ${pad(time.hour)}:${pad(time.minute)}`
+}
+
 /** 比较两个业务日期，返回 -1 / 0 / 1 */
 export function compareBusinessDate(a: BusinessDate, b: BusinessDate): -1 | 0 | 1 {
   if (a.year !== b.year) return a.year < b.year ? -1 : 1

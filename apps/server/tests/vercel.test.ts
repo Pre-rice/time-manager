@@ -1,6 +1,7 @@
 import { createServer, type Server } from 'node:http'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { waitUntil } from '@vercel/functions'
+import { request } from 'undici'
 import {
   collectBackground,
   createTestActor,
@@ -41,36 +42,39 @@ describe.skipIf(!hasDatabase)('Vercel 入口的 Node HTTP 适配（本机运行�
   })
 
   it('根入口能接收 Node 请求并返回健康检查与 API 404', async () => {
-    const health = await fetch(`${base}/api/v1/health`)
-    expect(health.status).toBe(200)
-    expect(await health.json()).toMatchObject({ status: 'ok' })
-    const unknown = await fetch(`${base}/api/missing`)
-    expect(unknown.status).toBe(404)
-    expect(unknown.headers.get('content-type')).toContain('application/json')
+    // 本机随机监听端口可能落在浏览器的禁用列表内；这里验证的是 Node HTTP 入口。
+    const health = await request(`${base}/api/v1/health`)
+    expect(await health.body.json()).toMatchObject({ status: 'ok' })
+    expect(health.statusCode).toBe(200)
+    const unknown = await request(`${base}/api/missing`)
+    await unknown.body.dump()
+    expect(unknown.statusCode).toBe(404)
+    expect(unknown.headers['content-type']).toContain('application/json')
   })
 
   it('JSON 请求体经真实 HTTP 流到服务层，写入可重读', async () => {
-    const response = await fetch(`${base}/api/v1/tasks`, {
+    const response = await request(`${base}/api/v1/tasks`, {
       method: 'POST',
       headers: actor.headers,
       body: JSON.stringify({ title: '平台入口 HTTP 写入测试' }),
     })
-    expect(response.status).toBe(200)
-    const read = await fetch(`${base}/api/v1/tasks`, { headers: actor.headers })
-    const body = (await read.json()) as { tasks: { title: string }[] }
+    await response.body.dump()
+    expect(response.statusCode).toBe(200)
+    const read = await request(`${base}/api/v1/tasks`, { headers: actor.headers })
+    const body = (await read.body.json()) as { tasks: { title: string }[] }
     expect(body.tasks.some((task) => task.title === '平台入口 HTTP 写入测试')).toBe(true)
   })
 
   it('响应后任务交给 waitUntil，最终失败状态与原因可以读取', async () => {
-    const accepted = await fetch(`${base}/api/v1/sync/fudan`, {
+    const accepted = await request(`${base}/api/v1/sync/fudan`, {
       method: 'POST',
       headers: actor.headers,
     })
-    expect(await accepted.json()).toMatchObject({ status: 'running', alreadyRunning: false })
+    expect(await accepted.body.json()).toMatchObject({ status: 'running', alreadyRunning: false })
     expect(waitUntil).toHaveBeenCalled()
     await flushBackground()
-    const response = await fetch(`${base}/api/v1/sync/status`, { headers: actor.headers })
-    expect(await response.json()).toMatchObject({
+    const response = await request(`${base}/api/v1/sync/status`, { headers: actor.headers })
+    expect(await response.body.json()).toMatchObject({
       running: false,
       lastRun: { status: 'failed' },
       failures: [

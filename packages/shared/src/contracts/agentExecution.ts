@@ -13,6 +13,7 @@ export const agentDeviceCapabilitiesSchema = z
     protocolVersion: z.literal(1),
     platform: z.enum(['win32', 'linux', 'darwin']),
     runnerVersion: shortText,
+    opensReviewFiles: z.literal(true).optional(),
     tools: agentToolCapabilitySchema.optional(),
     programs: z
       .array(
@@ -65,7 +66,15 @@ export const agentExecutionSpecSchema = z.discriminatedUnion('kind', [
     kind: z.literal('local_tool'),
     workspace: z.strictObject({ id: z.uuid(), path: z.string().min(1).max(2_000) }),
     policy: agentToolPolicySchema,
-    operation: agentLocalOperationSchema,
+    operation: z.union([
+      agentLocalOperationSchema,
+      z.strictObject({
+        type: z.literal('open_review_file'),
+        path: z.string().min(1).max(4_000),
+        size: z.number().int().nonnegative().safe(),
+        sha256: z.string().regex(/^[a-f0-9]{64}$/),
+      }),
+    ]),
     approval: z.strictObject({ id: z.uuid(), scope: z.string().min(1).max(2_000) }).optional(),
   }),
 ])
@@ -188,6 +197,13 @@ export const agentExecutionClaimSchema = z.object({
   leaseExpiresAt: z.iso.datetime({ offset: true }),
 })
 export type AgentExecutionClaim = z.infer<typeof agentExecutionClaimSchema>
+export const agentRunnerClaimInputSchema = z.strictObject({
+  temporaryExecutions: z.array(z.uuid()).optional(),
+})
+export const agentRunnerClaimResponseSchema = z.object({
+  claim: agentExecutionClaimSchema.nullable(),
+  retainTemporaryExecutions: z.array(z.uuid()).optional(),
+})
 export const agentRunnerControlSchema = z.object({
   control: z.enum(['continue', 'stop', 'unknown']),
   leaseExpiresAt: z.iso.datetime({ offset: true }).nullable(),

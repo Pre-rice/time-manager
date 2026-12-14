@@ -3,6 +3,40 @@ import { agentAssignmentSnapshotSchema, agentAssignmentSourceSchema } from './ag
 
 const id = z.string().regex(/^\d+$/)
 const instant = z.iso.datetime({ offset: true })
+export const schoolIntakeKindSchema = z.enum(['course', 'exam', 'paper'])
+export const schoolIntakeModeSchema = z.enum(['automatic', 'confirm'])
+export const schoolIntakeRuleSchema = z.object({
+  kind: schoolIntakeKindSchema,
+  mode: schoolIntakeModeSchema,
+  revision: z.number().int().nonnegative(),
+})
+export const schoolIntakeCardSchema = z.discriminatedUnion('type', [
+  z.object({
+    type: z.literal('policy'),
+    id: z.uuid(),
+    before: z.array(schoolIntakeRuleSchema),
+    mode: z.union([
+      schoolIntakeModeSchema,
+      z.record(schoolIntakeKindSchema, schoolIntakeModeSchema),
+    ]),
+    appliedAt: instant.nullable(),
+  }),
+  z.object({
+    type: z.literal('review'),
+    id: z.uuid(),
+    kind: schoolIntakeKindSchema,
+    semesterId: z.string(),
+    semesterName: z.string(),
+    entries: z.array(z.object({ title: z.string(), detail: z.string(), removed: z.boolean() })),
+    appliedAt: instant.nullable(),
+    expired: z.boolean().optional(),
+    skipped: z.number().int().nonnegative().optional(),
+  }),
+])
+export type SchoolIntakeCard = z.infer<typeof schoolIntakeCardSchema>
+export type SchoolIntakeKind = z.infer<typeof schoolIntakeKindSchema>
+export type SchoolIntakeRule = z.infer<typeof schoolIntakeRuleSchema>
+
 export const agentSchoolInventorySchema = z.object({
   id: z.uuid(),
   termId: z.string().min(1),
@@ -40,11 +74,22 @@ export const schoolSubmissionReceiptSchema = z.object({
     }),
   ),
 })
+export const localReviewGrantSchema = z.strictObject({
+  port: z.number().int().min(49152).max(65535),
+  ticket: z
+    .string()
+    .regex(/^[\w-]+\.[a-f0-9]{64}$/)
+    .max(24_000),
+})
+export type LocalReviewGrant = z.infer<typeof localReviewGrantSchema>
+
 export const schoolSubmissionFileSchema = z.object({
   artifactId: z.uuid(),
   name: z.string().min(1),
   contentType: z.string().min(1),
   size: z.number().int().nonnegative().safe(),
+  openOnDevice: z.literal(true).optional(),
+  localReview: localReviewGrantSchema.optional(),
   sha256: z.string().regex(/^[a-f0-9]{64}$/),
   stage: z.enum(['pending', 'preparing', 'uploading', 'uploaded', 'verified', 'unknown']),
   schoolFileId: id.nullable(),

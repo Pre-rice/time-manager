@@ -96,6 +96,8 @@ export interface FudanSessionOptions {
 /** 一次已认证的会话。**不可序列化复用** —— 复旦的登录态只有 2 小时 */
 export interface FudanSession {
   readonly target: FudanServiceTarget
+  /** 本次认证已读取的探活正文，可作为同一次抓取的起点。 */
+  readonly probeText?: string
   /** 仅当前业务原点的原始响应；30秒默认限时只等响应头，正文由调用方控制停止。 */
   fetchBinary(url: string, signal: AbortSignal): Promise<Response>
   /** 拿一个页面（自动带 cookie；被重定向回登录页会抛 `FudanAuthError`） */
@@ -163,19 +165,32 @@ export async function authenticate(options: FudanSessionOptions): Promise<FudanS
           timeoutMs,
         )
       : undefined
-    let response: Response
+    const requestSignal = AbortSignal.any([
+      headerTimeout?.signal ?? AbortSignal.timeout(timeoutMs),
+      ...(options.signal ? [options.signal] : []),
+      ...(init.signal ? [init.signal] : []),
+    ])
+    const requestInit: RequestInit = {
+      ...init,
+      headers,
+      // 手动跟随：每一步都要读 Set-Cookie 与 Location
+      redirect: 'manual',
+      signal: requestSignal,
+    }
+    const isGet = init.method === undefined || init.method === 'GET'
     try {
-      response = await fetchImpl(url, {
-        ...init,
-        headers,
-        // 手动跟随：每一步都要读 Set-Cookie 与 Location
-        redirect: 'manual',
-        signal: AbortSignal.any([
-          headerTimeout?.signal ?? AbortSignal.timeout(timeoutMs),
-          ...(options.signal ? [options.signal] : []),
-          ...(init.signal ? [init.signal] : []),
-        ]),
-      })
+      for (let attempt = 1; ; attempt += 1) {
+        try {
+          const response = await fetchImpl(url, requestInit)
+          jar.absorb(response)
+          return response
+        } catch (error) {
+          // 仅重试尚未建立连接的 GET。三次尝试共用原请求时限和停止信号。
+          if (!isGet || attempt === 3 || requestSignal.aborted || !isConnectTimeout(error)) {
+            throw error
+          }
+        }
+      }
     } catch (cause) {
       throw new FudanFetchError(
         `${context}：请求失败（${cause instanceof Error ? cause.message : String(cause)}）`,
@@ -184,14 +199,39 @@ export async function authenticate(options: FudanSessionOptions): Promise<FudanS
     } finally {
       clearTimeout(timer)
     }
+  }
 
-    jar.absorb(response)
-    return response
+  async function retryReadTimeout<T>(read: () => Promise<T>): Promise<T> {
+    try {
+      return await read()
+    } catch (error) {
+      // 只读接口可以重发一次。调用方主动停止或用尽自己的时限时，直接退出。
+      if (
+        options.signal?.aborted ||
+        !(error instanceof FudanFetchError) ||
+        !(error.cause instanceof Error) ||
+        error.cause.name !== 'TimeoutError'
+      )
+        throw error
+      return read()
+    }
   }
 
   /** 读响应体文本；5xx 显式报错（**不把错误页当数据**） */
-  async function bodyOf(response: Response, context: string): Promise<string> {
-    const text = await response.text()
+  async function bodyOf(
+    response: Response,
+    context: string,
+    url = response.url,
+  ): Promise<string> {
+    let text: string
+    try {
+      text = await response.text()
+    } catch (cause) {
+      throw new FudanFetchError(
+        `${context}：读取响应正文失败（${cause instanceof Error ? cause.message : String(cause)}）`,
+        { cause, itemRef: url },
+      )
+    }
     if (response.status >= 500) {
       throw new FudanFetchError(`${context}：服务端返回 ${response.status}`, {
         status: response.status,
@@ -247,10 +287,8 @@ export async function authenticate(options: FudanSessionOptions): Promise<FudanS
   // ── 第 1 步：把 service 交给 CAS 入口 ────────────────────────────────────
   const entry = new URL(idp.casLogin)
   entry.searchParams.set('service', target.serviceUrl)
-  const entryResponse = await request(
-    entry.toString(),
-    { method: 'GET' },
-    '认证第 1 步（CAS 入口）',
+  const entryResponse = await retryReadTimeout(() =>
+    request(entry.toString(), { method: 'GET' }, '认证第 1 步（CAS 入口）'),
   )
   const contextUrl = await locationOf(entryResponse, '认证第 1 步（CAS 入口）')
 
@@ -470,7 +508,7 @@ export async function authenticate(options: FudanSessionOptions): Promise<FudanS
    * 旧项目正是在这一步把 logon 跳转页当普通页面解析，于是「0 门课」被当成
    * 「这学期没课」。
    */
-  async function fetchPage(
+  async function readPage(
     url: string,
     context: string,
   ): Promise<{ text: string; nextUrl: string | null }> {
@@ -492,7 +530,7 @@ export async function authenticate(options: FudanSessionOptions): Promise<FudanS
       })
     }
 
-    const text = await bodyOf(response, context)
+    const text = await bodyOf(response, context, url)
     if (response.status !== 200) {
       throw new FudanFetchError(`${context}：接口返回 ${response.status}`, {
         status: response.status,
@@ -502,6 +540,10 @@ export async function authenticate(options: FudanSessionOptions): Promise<FudanS
       })
     }
     return { text, nextUrl: parseNextLink(response.headers.get('link'), url) }
+  }
+
+  function fetchPage(url: string, context: string) {
+    return retryReadTimeout(() => readPage(url, context))
   }
 
   async function fetchText(url: string, context: string): Promise<string> {
@@ -539,6 +581,7 @@ export async function authenticate(options: FudanSessionOptions): Promise<FudanS
       return request(url, { ...init, headers, signal }, '学校受控提交', true)
     },
     target,
+    probeText: probe.text,
     fetchBinary: (url, signal) => {
       if (new URL(url).origin !== new URL(target.baseUrl).origin)
         throw new FudanFetchError('文件请求不属于当前业务原点', { source: 'fudan_elearning' })
@@ -613,6 +656,14 @@ class CookieJar {
   size(): number {
     return this.cookies.size
   }
+}
+
+function isConnectTimeout(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    isRecord(error.cause) &&
+    error.cause['code'] === 'UND_ERR_CONNECT_TIMEOUT'
+  )
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

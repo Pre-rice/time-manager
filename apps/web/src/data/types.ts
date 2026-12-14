@@ -1,10 +1,16 @@
 import type {
   agentDevicesResponseSchema,
+  feishuGroupsSchema,
+  FeishuAddMode,
+  FeishuSettings,
+  FeishuSubscription,
   selectLocalWorkspaceResponseSchema,
   setLocalWorkspacePolicySchema,
   AgentArtifact,
+  LocalReviewGrant,
   AgentUploadInput,
   AgentTask,
+  AgentSchoolSubmission,
   AgentTaskRequest,
   AgentPlanRequest,
   AgentEditRequest,
@@ -104,6 +110,8 @@ export type EventMutationResult =
   { kind: 'ok'; event: EventRow | null } | { kind: 'conflict'; conflict: ConflictDetail }
 
 export interface AssistantDataSource {
+  confirmFeishuChange(id: string, draftId: string, options?: CallOptions): Promise<AgentTask>
+  confirmSchoolIntake(id: string, cardId: string, options?: CallOptions): Promise<AgentTask>
   schoolInventory(
     termId: string,
     inventoryId?: string,
@@ -111,12 +119,12 @@ export interface AssistantDataSource {
     options?: CallOptions,
   ): Promise<import('@tm/shared/contracts').AgentSchoolInventory>
   schoolSubmission(
-    taskId: string,
     id: string,
     action: 'approve' | 'stop' | 'reconcile',
     clientUpdatedAt: string,
     options?: CallOptions,
-  ): Promise<AgentTask>
+  ): Promise<AgentSchoolSubmission>
+  openSchoolFile(grant: LocalReviewGrant, options?: CallOptions): Promise<void>
   conversations(options?: CallOptions): Promise<import('@tm/shared/contracts').AgentConversation[]>
   createConversation(
     input: import('@tm/shared/contracts').AgentConversationCreate,
@@ -152,6 +160,7 @@ export interface AssistantDataSource {
   get(id: string, options?: CallOptions): Promise<AgentTask>
   revise(id: string, input: AgentPlanRequest, options?: CallOptions): Promise<AgentTask>
   apply(id: string, clientUpdatedAt: string, options?: CallOptions): Promise<AgentTask>
+  dismiss(id: string, clientUpdatedAt: string, options?: CallOptions): Promise<AgentTask>
   edit(id: string, input: AgentEditRequest, options?: CallOptions): Promise<AgentTask>
   stop(id: string, options?: CallOptions): Promise<AgentTask>
   undo(id: string, options?: CallOptions): Promise<AgentTask>
@@ -162,6 +171,18 @@ export interface AssistantDataSource {
 
 export interface DataSource {
   assistant: AssistantDataSource
+  feishu: {
+    settings(options?: CallOptions): Promise<FeishuSettings>
+    authorize(options?: CallOptions): Promise<{ url: string }>
+    groups(pageToken?: string, options?: CallOptions): Promise<z.infer<typeof feishuGroupsSchema>>
+    subscribe(
+      groupId: string,
+      mode: FeishuAddMode,
+      options?: CallOptions,
+    ): Promise<FeishuSubscription>
+    unsubscribe(groupId: string, options?: CallOptions): Promise<void>
+    disconnect(options?: CallOptions): Promise<void>
+  }
   // ── 读 ───────────────────────────────────────────────────────────────────
   /**
    * 区间查询日程。返回值**已经展开重复**（`EventOccurrence[]`），

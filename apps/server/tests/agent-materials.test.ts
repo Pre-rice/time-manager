@@ -34,14 +34,19 @@ const detail = (
   html_url: `${ELEARNING_TARGET.baseUrl}/courses/12/assignments/34`,
   due_at: '2026-11-09T15:59:00Z',
   lock_at: null,
+  unlock_at: null,
+  updated_at: '2026-11-01T00:00:00Z',
   submission_types: ['online_upload'],
   locked_for_user: false,
+  submission: { workflow_state: 'unsubmitted', submitted_at: null },
 })
 const metadata = {
   id: 56,
   display_name: '题目.pdf',
   'content-type': 'application/pdf',
   size: pdf.length,
+  uuid: 'fixture-material',
+  modified_at: '2026-11-01T00:00:00Z',
   url: `${ELEARNING_TARGET.baseUrl}/files/56/download?verifier=private-signature`,
   locked_for_user: false,
 }
@@ -146,13 +151,41 @@ describe.skipIf(!hasDatabase)('作业资料：真实数据库、鉴权与任务�
       (await instance.download(actor.userId, material['id'] as string, '56', execution)).id,
     ).toBe(saved.id)
     expect(external).toHaveBeenCalledTimes(1)
-    expect(fetchJson).toHaveBeenCalledTimes(2)
+    expect(fetchJson).toHaveBeenCalledTimes(4)
+    expect(material).not.toHaveProperty('inputSnapshot')
     expect((await testDb.select().from(tasks).where(eq(tasks.id, taskId)))[0]?.status).toBe('todo')
     const artifacts = await testDb
       .select()
       .from(agentArtifacts)
       .where(eq(agentArtifacts.materialId, material['id'] as string))
     expect(artifacts).toHaveLength(2)
+  })
+
+  it('附件下载期间版本发生变化，旧传输不会登记为已保存', async () => {
+    let changed = false
+    const instance = service(
+      school({
+        fetchJson: async (url) =>
+          url.includes('/assignments/')
+            ? detail()
+            : { ...metadata, modified_at: changed ? '2026-11-02T00:00:00Z' : metadata.modified_at },
+      }),
+      async () => {
+        changed = true
+        return new Response(pdf)
+      },
+    )
+    const { execution, material } = await acquire(instance)
+    await expect(instance.download(actor.userId, material.id, '56', execution)).rejects.toThrow(
+      '作业要求或附件版本已变化',
+    )
+    const rows = await testDb
+      .select()
+      .from(agentArtifacts)
+      .where(eq(agentArtifacts.materialId, material.id))
+    const file = rows.find((row) => row.fileId === '56')!
+    expect(file.state).toBe('failed')
+    await expect(instance.downloadSaved(actor.userId, file.id)).rejects.toThrow()
   })
 
   // 完整续读包含48次数据库请求，保留全部原始长度及分页断言。
@@ -269,22 +302,23 @@ describe.skipIf(!hasDatabase)('作业资料：真实数据库、鉴权与任务�
         runToken: execution.token,
       }),
     ).rejects.toThrow()
+    const normal = await acquire()
     await testDb.insert(agentArtifacts).values(
       Array.from({ length: 10 }, (_, index) => ({
         id: randomUUID(),
         userId: actor.userId,
-        materialId: material['id'] as string,
+        materialId: normal.material.id,
         fileId: `reserved-${index}`,
         name: 'quota fixture',
         contentType: 'application/pdf',
         size: 1,
         state: 'pending' as const,
-        runToken: execution.token,
+        runToken: normal.execution.token,
       })),
     )
-    expect((await service().download(actor.userId, material.id, '56', execution)).state).toBe(
-      'saved',
-    )
+    expect(
+      (await service().download(actor.userId, normal.material.id, '56', normal.execution)).state,
+    ).toBe('saved')
   })
 
   it('删除仅清指定本应用副本，旧下载失效且对话／学校待办保留', async () => {
@@ -453,7 +487,17 @@ describe.skipIf(!hasDatabase)('作业资料：真实数据库、鉴权与任务�
       },
     })
     const requestId = randomUUID()
-    const service = new AgentTasksService({ ...deps(), agentModel: model })
+    const service = new AgentTasksService({
+      ...deps(
+        school({
+          fetchJson: async (url) =>
+            url.includes('/assignments/')
+              ? { ...detail(), due_at: '2026-11-09T21:15:00Z' }
+              : metadata,
+        }),
+      ),
+      agentModel: model,
+    })
     await service.start(actor.userId, {
       requestId,
       message: '获取实验作业正文与附件',
@@ -463,6 +507,18 @@ describe.skipIf(!hasDatabase)('作业资料：真实数据库、鉴权与任务�
     const result = await service.get(actor.userId, requestId)
     expect(result.status).toBe('needs_input')
     expect(result.activity.some((entry) => entry.kind === 'tool_failed')).toBe(true)
+    expect(result.result?.tools.findLast((entry) => entry.name === 'get_assignment')).toMatchObject(
+      {
+        output: {
+          id: materialId!,
+          materialId: materialId!,
+          dueAt: '2026-11-09T21:15:00Z',
+          dueAtLocal: '2026-11-10 05:15',
+          lockAtLocal: null,
+          timezone: 'Asia/Shanghai',
+        },
+      },
+    )
     expect(result.result?.text).toContain('/api/v1/agent/artifacts/')
     expect(result.result?.text).toContain('尚未读取')
     expect(JSON.stringify(result)).not.toContain('private-signature')

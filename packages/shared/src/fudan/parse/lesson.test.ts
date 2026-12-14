@@ -26,7 +26,7 @@ describe('parseLessons —— 考试事实源', () => {
     expect(math?.seat).toBeNull()
   })
 
-  it('只有论文提交截止时间（没有开始时间）→ **不建日程**，但要显式报出来', () => {
+  it('开卷考试只给结束时间 → 留下缺开始时间的失败明细', () => {
     expect(parsed.unscheduled).toHaveLength(1)
     const item = parsed.unscheduled[0]
     expect(item?.courseName).toBe('大学英语')
@@ -34,10 +34,38 @@ describe('parseLessons —— 考试事实源', () => {
     expect(item?.actual).toContain('examEndDate')
   })
 
+  it('明确标记的论文以结束时间为提交截止，未给截止时间也保留', () => {
+    const exam = {
+      id: 1046001,
+      course: { nameZh: '强国之路：形势、政策与使命Ⅲ' },
+      examMode: { nameZh: '论文' },
+      examStartDate: null,
+      examEndDate: '2026-12-14 15:00:00',
+      remark: '二维材料层厚的图像识别',
+    }
+    const result = parseLessons(
+      JSON.stringify({
+        lessons: [exam, { ...exam, id: 1046002, examEndDate: null }],
+      }),
+    )
+    expect(result.exams).toEqual([])
+    expect(result.unscheduled).toEqual([])
+    expect(result.papers).toEqual([
+      {
+        lessonId: '1046001',
+        courseName: exam.course.nameZh,
+        deadline: new Date('2026-12-14T07:00:00Z'),
+        remark: exam.remark,
+      },
+      { lessonId: '1046002', courseName: exam.course.nameZh, deadline: null, remark: exam.remark },
+    ])
+  })
+
   it('★ 考试方式是「其他」→ **静默跳过**：不建日程，也不算失败（这是正常状态）', () => {
     // 体育课只给了提交截止时间 —— 用户明确要求这类不要报失败
     expect(parsed.unscheduled.some((item) => item.courseName === '段位剑术二段')).toBe(false)
     expect(parsed.exams.some((exam) => exam.title.startsWith('段位剑术二段'))).toBe(false)
+    expect(parsed.papers.some((paper) => paper.courseName === '段位剑术二段')).toBe(false)
   })
 
   it('两个时间都没有的课 → 安静跳过（它本来就没有考试，不是数据丢失）', () => {

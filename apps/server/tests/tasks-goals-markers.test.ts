@@ -253,9 +253,12 @@ describe.skipIf(!hasDatabase)('待办 / 目标 / 日历标识（真实数据库�
   })
 
   // ── 日历标识 ──────────────────────────────────────────────────────────────
-  it('日历标识：预设自动入库，含 2026 春节与调休上班日', async () => {
-    const res = await get('/api/v1/calendar-markers?year=2026')
-    expect(res.status).toBe(200)
+  it('日历标识：并发首次读取自动写入预设，含 2026 春节与调休上班日', async () => {
+    const responses = await Promise.all(
+      Array.from({ length: 4 }, () => get('/api/v1/calendar-markers?year=2026')),
+    )
+    expect(responses.map(({ status }) => status)).toEqual([200, 200, 200, 200])
+    const res = responses[0]!
     const body = (await res.json()) as {
       markers: { date: string; kind: string; label: string }[]
       year: number

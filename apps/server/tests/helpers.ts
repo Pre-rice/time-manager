@@ -8,7 +8,7 @@ import type { AppDeps, ElearningFetchFn } from '../src/types.js'
 import type { Env } from '../src/env.js'
 
 /**
- * 集成测试夹具 —— **连真实 Neon 数据库**，不用假 db。
+ * 集成测试夹具 —— **连接真实 PostgreSQL 数据库**。
  *
  * ## 为什么这次不用假 db（与 P0 的 D10 相反）
  *
@@ -50,6 +50,10 @@ function loadEnv(): void {
 }
 
 loadEnv()
+const driver = process.env['DATABASE_DRIVER']
+if (driver !== undefined && driver !== 'postgres' && driver !== 'neon') {
+  throw new Error('DATABASE_DRIVER 必须为 neon 或 postgres')
+}
 
 /**
  * 测试用的环境变量。**从真实 `.env` 取能取的，其余用明确标注的测试值** ——
@@ -57,6 +61,7 @@ loadEnv()
  */
 export const testEnv: Env = Object.freeze({
   NODE_ENV: 'test',
+  DATABASE_DRIVER: driver,
   DATABASE_URL: process.env['DATABASE_URL'] ?? '',
   SESSION_SECRET: process.env['SESSION_SECRET'] ?? 'test-session-secret-not-for-production-use',
   CREDENTIAL_MASTER_KEY:
@@ -76,9 +81,9 @@ export const hasDatabase = testEnv.DATABASE_URL.length > 0
 export const SKIP_REASON =
   '缺少 DATABASE_URL（仓库根 .env 不存在或未填）。集成测试未执行 —— 这不是通过。'
 
-/** 全测试共用一个客户端（HTTP 驱动，无长连接，开销很低） */
+/** 测试复用同一数据库客户端。 */
 export const testDb: Database = hasDatabase
-  ? createDb(testEnv.DATABASE_URL)
+  ? createDb(testEnv.DATABASE_URL, testEnv.DATABASE_DRIVER)
   : (undefined as unknown as Database)
 
 /** 业务时区换算器 —— 测试里算「业务日边界」要用，与生产同一份实现 */

@@ -17,6 +17,8 @@ import type {
   AgentAssignmentSnapshot,
   AgentSchoolSubmission,
   AgentAssignmentSource,
+  SchoolIntakeCard,
+  SchoolIntakeRule,
 } from '@tm/shared/contracts'
 import {
   boolean,
@@ -26,6 +28,7 @@ import {
   integer,
   jsonb,
   pgTable,
+  primaryKey,
   text,
   timestamp,
   uniqueIndex,
@@ -72,6 +75,7 @@ export const agentTasks = pgTable(
       .notNull()
       .default([]),
     superseded: boolean('superseded').notNull().default(false),
+    source: text('source').$type<'feishu'>(),
     status: text('status').$type<AgentTask['status']>().notNull(),
     mode: text('mode').$type<AgentTask['mode']>().notNull(),
     messages: jsonb('messages').$type<AgentTask['messages']>().notNull(),
@@ -81,6 +85,7 @@ export const agentTasks = pgTable(
     preview: jsonb('preview').$type<AgentTask['preview']>(),
     changes: jsonb('changes').$type<import('../services/items/plan.js').ItemChange[]>(),
     result: jsonb('result').$type<AgentTask['result']>(),
+    schoolIntake: jsonb('school_intake').$type<SchoolIntakeCard>(),
     error: text('error'),
     runToken: uuid('run_token'),
     runExpiresAt: timestamp('run_expires_at', { withTimezone: true, mode: 'date' }),
@@ -98,6 +103,7 @@ export const agentTasks = pgTable(
       sql`${t.status} in ('running','needs_input','preview','verified','verification_pending','failed','stopped','interrupted','undone')`,
     ),
     check('ck_agent_tasks_mode', sql`${t.mode} in ('preview','execute')`),
+    check('ck_agent_tasks_source', sql`${t.source} is null or ${t.source} = 'feishu'`),
     check('ck_agent_tasks_work_revision', sql`${t.workRevision} > 0`),
     check('ck_agent_tasks_memory_versions', sql`jsonb_typeof(${t.memoryVersions}) = 'array'`),
     check(
@@ -146,6 +152,20 @@ export const agentWorkItems = pgTable(
     index('idx_agent_work_user').on(t.userId, t.conversationId),
     check('ck_agent_work_revision', sql`${t.revision} > 0`),
     check('ck_agent_work_scopes', sql`jsonb_typeof(${t.scopes}) = 'array'`),
+  ],
+)
+
+export const agentSchoolWorkItems = pgTable(
+  'agent_school_work_items',
+  {
+    userId: uuid('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+    courseId: text('course_id').notNull(),
+    assignmentId: text('assignment_id').notNull(),
+    workItemId: uuid('work_item_id').notNull().references(() => agentWorkItems.id, { onDelete: 'cascade' }),
+  },
+  (t) => [
+    uniqueIndex('uq_agent_school_work_source').on(t.userId, t.courseId, t.assignmentId),
+    uniqueIndex('uq_agent_school_work_item').on(t.workItemId),
   ],
 )
 
@@ -485,7 +505,9 @@ export const agentMaterials = pgTable(
       .notNull()
       .references(() => agentTasks.id, { onDelete: 'cascade' }),
     sourceId: text('source_id').notNull(),
-    detail: jsonb('detail').$type<AssignmentMaterial>().notNull(),
+    detail: jsonb('detail')
+      .$type<AssignmentMaterial & { inputSnapshot?: AgentAssignmentSnapshot }>()
+      .notNull(),
     createdAt,
     deletedAt: timestamp('deleted_at', { withTimezone: true, mode: 'date' }),
   },
@@ -546,6 +568,7 @@ export const users = pgTable(
       .default(sql`gen_random_uuid()`),
     username: text('username').notNull(),
     passwordHash: text('password_hash').notNull(),
+    schoolIntake: jsonb('school_intake').$type<SchoolIntakeRule[]>().notNull().default([]),
     createdAt,
     updatedAt,
   },
@@ -940,12 +963,26 @@ export const goals = pgTable(
  * 存成 text 就是**原样保留**：不经过任何时区换算，也就没有「差一天」的可能。
  * `packages/shared/src/fudan/types.ts` 的 `FudanSemester` 也是这么处理的。
  *
- * ## 为什么 `user_id` 上有唯一索引
- *
- * 一个用户**只有一个当前学期**（每次同步覆盖）。不加唯一索引的话，
- * 并发同步可能插出两行，之后「读第一行」就成了看运气 ——
- * 与 `credentials` 的 `uq_credentials_user_kind` 同一个理由。
+ * 用账号和教务学期限定快照。同一学期只保留各来源的最后一份可用数据。
  */
+export interface SchoolSnapshotEntry {
+  id: string
+  kind: 'course' | 'exam' | 'paper' | 'unscheduled'
+  title: string
+  detail: string
+  references: string[]
+  absent?: true
+  fingerprint?: string
+  descriptionFingerprint?: string
+}
+
+export interface SchoolSnapshot {
+  courses?: SchoolSnapshotEntry[]
+  assessments?: SchoolSnapshotEntry[]
+  checkedOn?: { courses?: string; assessments?: string }
+  approvals?: import('../services/fudanSync/approvals.js').SchoolApproval[]
+}
+
 export const semesters = pgTable(
   'semesters',
   {
@@ -966,12 +1003,13 @@ export const semesters = pgTable(
     endDate: text('end_date').notNull(),
     /** 总周数；教务未给时为 null */
     weekCount: integer('week_count'),
+    schoolSnapshot: jsonb('school_snapshot').$type<SchoolSnapshot>(),
 
     createdAt,
     updatedAt,
   },
   (t) => [
-    uniqueIndex('uq_semesters_user').on(t.userId),
+    uniqueIndex('uq_semesters_user_external').on(t.userId, t.externalId),
     check('ck_semesters_week_count', sql`${t.weekCount} is null or ${t.weekCount} > 0`),
   ],
 )
@@ -1034,6 +1072,59 @@ export const calendarMarkers = pgTable(
  * 加密后的凭据。**只进不出**：接口只接受写入，任何接口都不返回内容。
  * 主密钥在环境变量里，绝不入库（数据库泄露时拿到的是解不开的密文）。
  */
+export const feishuAuthorizations = pgTable('feishu_authorizations', {
+  userId: uuid('user_id').primaryKey().references(() => users.id, { onDelete: 'cascade' }),
+  id: uuid('id').notNull().defaultRandom(),
+  openId: text('open_id').notNull(),
+  encryptedPayload: text('encrypted_payload').notNull(),
+  accessExpiresAt: timestamp('access_expires_at', { withTimezone: true }).notNull(),
+  refreshExpiresAt: timestamp('refresh_expires_at', { withTimezone: true }).notNull(),
+  refreshLeaseUntil: timestamp('refresh_lease_until', { withTimezone: true }),
+})
+
+export const feishuOAuthStates = pgTable('feishu_oauth_states', {
+  userId: uuid('user_id').primaryKey().references(() => users.id, { onDelete: 'cascade' }),
+  sessionId: uuid('session_id').notNull().references(() => sessions.id, { onDelete: 'cascade' }),
+  stateHash: text('state_hash').notNull(),
+  verifier: text('verifier').notNull(),
+  expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+})
+
+export const feishuSubscriptions = pgTable(
+  'feishu_subscriptions',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    userId: uuid('user_id').notNull().references(() => feishuAuthorizations.userId, { onDelete: 'cascade' }),
+    groupId: text('group_id').notNull(),
+    groupName: text('group_name').notNull(),
+    mode: text('mode').$type<'confirm' | 'automatic'>().notNull().default('confirm'),
+    cursor: timestamp('cursor', { withTimezone: true }).notNull(),
+    lastError: text('last_error'),
+  },
+  (t) => [
+    uniqueIndex('uq_feishu_subscription_group').on(t.userId, t.groupId),
+    check('ck_feishu_subscription_mode', sql`${t.mode} in ('confirm','automatic')`),
+  ],
+)
+
+export const feishuInbox = pgTable(
+  'feishu_inbox',
+  {
+    subscriptionId: uuid('subscription_id').notNull().references(() => feishuSubscriptions.id, { onDelete: 'cascade' }),
+    messageId: text('message_id').notNull(),
+    sentAt: timestamp('sent_at', { withTimezone: true }).notNull(),
+    text: text('text').notNull(),
+    file: jsonb('file').$type<{ key: string; name: string }>(),
+    lastError: text('last_error'),
+    processedAt: timestamp('processed_at', { withTimezone: true }),
+    retryAt: timestamp('retry_at', { withTimezone: true }),
+  },
+  (t) => [
+    primaryKey({ columns: [t.subscriptionId, t.messageId] }),
+    index('idx_feishu_inbox_pending').on(t.sentAt).where(sql`${t.processedAt} is null`),
+  ],
+)
+
 export const credentials = pgTable(
   'credentials',
   {
@@ -1075,7 +1166,7 @@ export const jobRuns = pgTable(
     /** null = 全局任务（如每日 cron）；非空 = 针对某用户的任务（如抓取） */
     userId: uuid('user_id').references(() => users.id, { onDelete: 'cascade' }),
 
-    /** daily_sync | morning_push | feishu_poll */
+    /** daily_sync | elearning_dispatch | morning_push | feishu_poll */
     kind: text('kind').notNull(),
     /** cron | manual */
     trigger: text('trigger').notNull(),
@@ -1101,7 +1192,10 @@ export const jobRuns = pgTable(
       sql`${t.status} in ('running','success','partial','failed','skipped')`,
     ),
     check('ck_job_runs_trigger', sql`${t.trigger} in ('cron','manual')`),
-    check('ck_job_runs_kind', sql`${t.kind} in ('daily_sync','morning_push','feishu_poll')`),
+    check(
+      'ck_job_runs_kind',
+      sql`${t.kind} in ('daily_sync','elearning_dispatch','morning_push','feishu_poll')`,
+    ),
     index('idx_job_runs_kind_started').on(t.kind, t.startedAt),
     // 幂等锁的实现基础：同一 kind 同时只允许一次 running，租约靠 started_at 判过期
     uniqueIndex('uq_job_runs_running')

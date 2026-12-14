@@ -6,31 +6,29 @@ import type { fetchElearningData } from '@tm/shared/elearning/fetch'
 import type { authenticate } from '@tm/shared/elearning/fetch'
 import type { LanguageModel, ModelMessage } from 'ai'
 import type { AgentDevicesService } from './services/agent/devices.js'
+import type { SchoolSyncScope } from './services/jobs.js'
 import type {
   AgentArtifact,
   AgentDevice,
   AgentExecutionSpec,
   AgentQueryResponse,
+  AgentAutomationTarget,
   AgentToolPolicy,
   ItemCommand,
 } from '@tm/shared/contracts'
 
-export type AgentToolTarget = {
-  deviceId: string
-  workspaceId: string
-  workspace: { id: string; path: string }
-  policy: AgentToolPolicy
-}
+export type AgentToolTarget = AgentAutomationTarget
 
 export type AgentPendingCall = {
   id: string
   toolCallId: string
+  modelToolName?: 'run_command'
   at: string
   permission?: import('@tm/shared/contracts').AgentPermission
   spec:
     | AgentExecutionSpec
     | { kind: 'material_download'; materialId: string; fileId: string }
-    | { kind: 'sync_fudan' }
+    | { kind: 'sync_fudan'; scope?: SchoolSyncScope }
   syncRunId?: string
   download?: {
     token: string
@@ -44,6 +42,7 @@ export type AgentPendingCall = {
 
 /** 模型在外部工具边界保存状态；恢复只消费持久结果，不重发未知命令。 */
 export type AgentModelState = {
+  receivedAt?: string
   messages: ModelMessage[]
   pending: AgentPendingCall[]
   target: AgentToolTarget | null
@@ -118,8 +117,12 @@ export interface AppDeps {
   fudanFetch?: FudanFetchFn
   /** eLearning 抓取函数（不传 = 真的走网络，见 `ElearningFetchFn`） */
   elearningFetch?: ElearningFetchFn
+  /** 测试用真实飞书响应形状，不访问外部账号。 */
+  feishuRequest?: typeof fetch
   /** 后台任务的执行方式（不传 = 常驻 Node 直接执行，见 `BackgroundRunner`） */
   background?: BackgroundRunner
+  /** 常驻入口直接派发学校同步，按请求唤起的入口仍用独立请求。 */
+  dailySyncInProcess?: true
   authClientAddress?: (request: Request) => string | undefined
   /** 模型协议级替身用于验证工具循环；不传时直连用户配置的 DeepSeek。 */
   agentModel?: LanguageModel

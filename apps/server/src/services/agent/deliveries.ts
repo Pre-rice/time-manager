@@ -11,6 +11,9 @@ import { ACCOUNT_LIMIT, MaterialFileStore, materialStorageRoot } from './materia
 import { AgentMaterialsService } from './materials.js'
 import { inspectImage } from '../../lib/images.js'
 
+const MAX_DECODED_IMAGE_TYPES = 128
+const decodedImageTypes = new Map<string, string>()
+
 /** 工作文件只复制到托管区；固定步骤结果获接受后才发布，历史版本不随源文件变化。 */
 export class AgentDeliveriesService {
   private readonly store: MaterialFileStore
@@ -128,21 +131,51 @@ export class AgentDeliveriesService {
   }
 
   /** 持久记录只保存引用；每次模型请求前按账号和已接受回执读取固定版本。 */
-  async modelImage(userId: string, id: string) {
-    const result = await this.deps.db.execute(sql`
-      select a.id from agent_artifacts a join agent_executions e
+  async modelImages(userId: string, ids: string[]) {
+    const images = new Map<string, { contentType: string; data: string; sha256: string }>()
+    if (!ids.length) return images
+    const result = await this.deps.db.execute<{
+      id: string
+      storage_id: string
+      size: number
+      sha256: string
+      content_type: string
+    }>(sql`
+      select a.id, coalesce(a.storage_id, a.id) as storage_id, a.size, a.sha256, a.content_type
+      from agent_artifacts a join agent_executions e
         on e.id = a.execution_id and e.user_id = a.user_id
-      where a.id = ${id}::uuid and a.user_id = ${userId}::uuid and a.state = 'saved'
+      where a.id in (${sql.join(
+        ids.map((id) => sql`${id}::uuid`),
+        sql`, `,
+      )})
+        and a.user_id = ${userId}::uuid and a.state = 'saved'
+        and a.material_id is null
         and e.status = 'succeeded' and e.spec->>'kind' = 'local_tool'
         and e.spec->'operation'->>'type' = 'read_image'
         and a.run_token = e.attempt_id
         and a.sha256 = e.result->'toolResult'->'value'->>'sha256'`)
-    if (!result.rows[0]) throw new ValidationError('图片没有该账号的有效固定读取回执', { id })
-    const saved = await new AgentMaterialsService(this.deps).downloadSaved(userId, id)
-    const bytes = Buffer.from(await new Response(saved.stream).arrayBuffer())
-    const image = await inspectImage(bytes)
-    if (image.contentType !== saved.artifact.contentType)
-      throw new ValidationError('图片真实格式与固定附件不符', { id })
-    return { ...image, data: bytes.toString('base64') }
+    const savedIds = new Set(result.rows.map(({ id }) => id))
+    const missing = ids.find((id) => !savedIds.has(id))
+    if (missing) throw new ValidationError('图片没有该账号的有效固定读取回执', { id: missing })
+
+    for (const saved of result.rows) {
+      const { id } = saved
+      const bytes = await this.store.readBytes(userId, saved.storage_id, saved)
+      const digest = saved.sha256
+      // 只复用逐字节一致的解码结果。送给模型的实际字节每次仍须核对。
+      const cached = decodedImageTypes.get(digest)
+      const contentType = cached ?? (await inspectImage(bytes)).contentType
+      if (contentType !== saved.content_type)
+        throw new ValidationError('图片真实格式与固定附件不符', { id })
+      if (!cached) {
+        if (decodedImageTypes.size >= MAX_DECODED_IMAGE_TYPES) {
+          const oldest = decodedImageTypes.keys().next().value
+          if (oldest !== undefined) decodedImageTypes.delete(oldest)
+        }
+        decodedImageTypes.set(digest, contentType)
+      }
+      images.set(id, { contentType, data: bytes.toString('base64'), sha256: digest })
+    }
+    return images
   }
 }

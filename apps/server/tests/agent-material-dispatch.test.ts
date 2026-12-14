@@ -55,7 +55,7 @@ async function setup(size = 128, firstFileId = '56', invalidSibling = false) {
       outputTokens: { total: 7, text: 7, reasoning: 0 },
     },
   })
-  const prompts: unknown[] = []
+  const prompts: Parameters<MockLanguageModelV4['doGenerate']>[0]['prompt'][] = []
   const model = new MockLanguageModelV4({
     doGenerate: async (options) => {
       prompts.push(options.prompt)
@@ -104,14 +104,19 @@ async function setup(size = 128, firstFileId = '56', invalidSibling = false) {
             html_url: `${ELEARNING_TARGET.baseUrl}/courses/12/assignments/34`,
             due_at: null,
             lock_at: null,
+            unlock_at: null,
+            updated_at: '2026-11-01T00:00:00Z',
             submission_types: ['online_upload'],
             locked_for_user: false,
+            submission: { workflow_state: 'unsubmitted', submitted_at: null },
           }
         : {
             id: 56,
             display_name: '材料.bin',
             'content-type': 'application/octet-stream',
             size,
+            uuid: 'fixture-material',
+            modified_at: '2026-11-01T00:00:00Z',
             url: `${ELEARNING_TARGET.baseUrl}/files/56/download`,
             locked_for_user: false,
           },
@@ -224,6 +229,20 @@ describe.skipIf(!hasDatabase)('附件持久等待：真实数据库和文件，�
     expect(JSON.stringify(f.prompts[1])).toContain('invalid-download')
     expect(result.activity.filter((entry) => entry.kind === 'tool_failed')).toHaveLength(1)
     expect(result.activity.filter((entry) => entry.kind === 'tool_completed')).toHaveLength(1)
+    const toolParts = f.prompts[1]!.flatMap((message) =>
+      message.role === 'tool' ? message.content : [],
+    )
+    const receipt = toolParts
+      .filter((part) => part.type === 'tool-result')
+      .find((part) => part.toolCallId === 'download-original')
+    expect(receipt?.output.type).toBe('json')
+    if (receipt?.output.type !== 'json') throw new Error('模型缺少附件下载回执')
+    const output = receipt.output.value as { artifactId: string }
+    expect(output).not.toHaveProperty('id')
+    expect(output).not.toHaveProperty('materialId')
+    expect(output.artifactId).not.toBe(f.materialId)
+    const saved = await f.materials.downloadSaved(f.actor.userId, output.artifactId)
+    expect(Buffer.from(await new Response(saved.stream).arrayBuffer())).toEqual(f.bytes)
   }, 60_000)
 
   it('错误附件标识反馈模型纠正，成功后重置连续失败并保留完整过程', async () => {

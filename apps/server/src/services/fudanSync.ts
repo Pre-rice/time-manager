@@ -1,6 +1,9 @@
-import { and, eq, inArray, isNull, sql, type SQL } from 'drizzle-orm'
+import { and, eq, inArray, isNull, sql } from 'drizzle-orm'
+import { setTimeout } from 'node:timers/promises'
+import { formatBusinessDate } from '@tm/shared'
 import {
   FUDAN_TZID,
+  FudanAuthError,
   buildRecurrence,
   scheduleActivity,
   type FudanCourse,
@@ -9,17 +12,31 @@ import {
   type FudanSemester,
   type FudanUnscheduledExam,
 } from '@tm/shared/fudan'
-import { fetchFudanData } from '@tm/shared/fudan/fetch'
-import type { ElearningAssignment } from '@tm/shared/elearning'
-import { fetchElearningData } from '@tm/shared/elearning/fetch'
-import type { FailureSource, JobRun } from '@tm/shared/contracts'
+import { fetchFudanData, type FudanFetchResult } from '@tm/shared/fudan/fetch'
+import {
+  authenticate,
+  ELEARNING_TARGET,
+  fetchWithElearningSession,
+  type ElearningFetchResult,
+  type FudanSession,
+} from '@tm/shared/elearning/fetch'
+import type { JobRun } from '@tm/shared/contracts'
 import type { Database } from '../db/client.js'
-import { events, tasks } from '../db/schema.js'
+import { events, jobRuns, tasks, type SchoolSnapshotEntry } from '../db/schema.js'
 import { CredentialsService } from './credentials.js'
-import { JobsService, type LeaseResult } from './jobs.js'
+import {
+  JobsService,
+  LEASE_MS,
+  RunningJobEnded,
+  writeForRunningJob,
+  type ElearningSyncResult,
+  type LeaseResult,
+  type SchoolSyncScope,
+} from './jobs.js'
 import { runInBackground } from '../lib/background.js'
 import { SemestersService } from './semesters.js'
-import type { AppDeps, ElearningFetchFn, FudanFetchFn } from '../types.js'
+import { schoolRedactor } from './agent/school.js'
+import type { AppDeps, FudanFetchFn } from '../types.js'
 
 /**
  * 复旦抓取**落库** —— 把 `POST /sync/fudan` 从「租约桩」接成真抓取。
@@ -43,9 +60,8 @@ import type { AppDeps, ElearningFetchFn, FudanFetchFn } from '../types.js'
  * 1. **绝不降级顶替数据。** 换算不出时刻的条目**整条不写库**（记一条
  *    `ingest_failures`），绝不建一条「无时间的日程」顶上；`scheduleActivity`
  *    说周次越界就是越界，这里不替它补一个估计值。
- * 2. **不许静默失败。** 整轮失败、单条失败、用户改过不覆盖、用户删过不复活 ——
- *    四种都写 `ingest_failures`，再由 `JobsService.finish` 把 `success`
- *    强制降级成 `partial`（规则 4）。**没有一种情况会报告成功而数据没落地。**
+ * 2. **不许静默失败。** 整轮失败、单条失败、用户改过导致的冲突写入 `ingest_failures`。
+ *    已删除记录按用户意愿保持删除，计入 `skippedDeleted`。
  * 3. **周次不连续时一次都不能少。** 周次 → RRULE 全部交给 `buildRecurrence`；
  *    这里**不做任何连续性判断**（旧项目就是在那一步把后续周次整段丢掉的）。
  *
@@ -74,8 +90,12 @@ import {
   assignmentDescription,
   courseDescription,
   examDescription,
+  formatBusinessStamp,
   formatTermRange,
 } from './fudanSync/describe.js'
+import { publishSchoolSnapshot } from './fudanSync/notices.js'
+import { planSchoolApprovals, schoolIntakeRules, snapshotCandidate, type SchoolCandidate } from './fudanSync/approvals.js'
+import { schoolEventWrite, schoolTaskWrite, type EventFields, type TaskFields } from './fudanSync/writes.js'
 
 /** 一次运行的统计键。落进 `job_runs.stats`，同步状态页据此显示「这次做了什么」 */
 const STAT_KEYS = [
@@ -103,34 +123,9 @@ function emptyStats(): Record<StatKey, number> {
 // 落库
 // ─────────────────────────────────────────────────────────────────────────────
 
-/** 一条待落库的日程（课程时间槽或考试）—— 抓取侧的字段，与库列一一对应 */
-interface EventFields {
-  type: 'class' | 'exam'
-  title: string
-  description: string | null
-  location: string | null
-  startAt: Date
-  durationMin: number
-  rrule: string | null
-  externalId: string
-  /** 失败条目里用（`ingest_failures.source`） */
-  source: FailureSource
-}
-
-/**
- * 一条待落库的待办（eLearning 作业）—— 抓取侧的字段，与 `tasks` 的列对应。
- *
- * 与 `EventFields` 分开写而不是挤成一个联合类型：日程有 `startAt/duration/rrule`，
- * 待办有 `deadline/completed`，两边的守卫与失败文案也不一样。
- * 硬凑成一个类型只会让每个字段都变成「有时有、有时没有」。
- */
-interface TaskFields {
-  title: string
-  description: string | null
-  deadline: Date | null
-  /** 是否已完成（写进 `tasks.status`：完成是 `done`，否则 `todo`） */
-  completed: boolean
-  externalId: string
+interface EventSyncState {
+  seen: Set<string>
+  previous: ReadonlyMap<string | null, typeof events.$inferSelect>
 }
 
 /**
@@ -142,15 +137,15 @@ interface TaskFields {
  */
 type UpsertResult =
   | { kind: 'written'; id: string }
+  | { kind: 'unchanged' }
   | { kind: 'conflict'; id: string }
-  | { kind: 'skippedDeleted'; id: string }
+  | { kind: 'skippedDeleted' }
   | { kind: 'unexplained'; id: string }
 
 export class FudanSyncService {
   private readonly jobs: JobsService
   private readonly credentials: CredentialsService
   private readonly fetchFn: FudanFetchFn
-  private readonly elearningFetch: ElearningFetchFn
 
   constructor(
     private readonly deps: AppDeps,
@@ -160,7 +155,6 @@ export class FudanSyncService {
     this.credentials = new CredentialsService(deps)
     // 注入优先级：显式传参 > 依赖容器 > 真抓取
     this.fetchFn = fetchFn ?? deps.fudanFetch ?? fetchFudanData
-    this.elearningFetch = deps.elearningFetch ?? fetchElearningData
   }
 
   private get db(): Database {
@@ -168,16 +162,35 @@ export class FudanSyncService {
   }
 
   /** 手动与定时入口共用同一把租约；只返回接受状态，结果由运行记录承载。 */
-  async start(userId: string, trigger: 'cron' | 'manual'): Promise<LeaseResult> {
-    const lease = await this.jobs.acquire(userId, 'daily_sync', trigger)
+  async start(
+    userId: string,
+    trigger: 'cron' | 'manual',
+    scope: SchoolSyncScope = 'full',
+  ): Promise<LeaseResult> {
+    let lease = await this.jobs.acquire(userId, 'daily_sync', trigger, scope)
+    while (scope === 'full' && lease.alreadyRunning && lease.scope !== 'full') {
+      const deadline = Date.parse(lease.run.startedAt) + LEASE_MS
+      while (Date.now() < deadline) {
+        const current = await this.jobs.readSyncRun(userId, lease.run.id)
+        if (current?.status !== 'running') break
+        if (current.scope === 'full') return { run: current, alreadyRunning: true, scope: 'full' }
+        await setTimeout(Math.min(500, Math.max(0, deadline - Date.now())))
+      }
+      lease = await this.jobs.acquire(userId, 'daily_sync', trigger, scope)
+    }
     if (!lease.alreadyRunning) {
-      runInBackground(this.deps, this.run(userId, lease.run.id))
+      runInBackground(this.deps, this.run(userId, lease.run.id, scope))
     }
     return lease
   }
 
+  async refreshElearning(userId: string, trigger: 'cron' | 'manual') {
+    const runId = await this.jobs.acquireElearningRefresh(userId, trigger)
+    return runId ? this.run(userId, runId, 'elearning', true) : null
+  }
+
   /**
-   * 跑一次完整同步。
+   * 按本次租约范围同步。
    *
    * ⚠️ **本方法不把异常抛给调用方**：它是后台任务，抛出去只会变成一条没人看的日志，
    * 而铁律要求失败**可见**。所有失败路径都落到 `ingest_failures` + `job_runs`，
@@ -185,18 +198,33 @@ export class FudanSyncService {
    *
    * @param runId 已经抢到租约的那次运行（`POST /sync/fudan` 建好的）
    */
-  async run(userId: string, runId: string): Promise<JobRun> {
+  async run(
+    userId: string,
+    runId: string,
+    scope: SchoolSyncScope = 'full',
+    automaticElearning = false,
+  ): Promise<JobRun> {
     const stats = emptyStats()
     /** 拿到明文之前，脱敏是恒等变换 —— 那时本来也没有秘密可脱 */
     let redact: Redactor = (text) => text
 
     try {
+      const semesters = new SemestersService(this.deps)
+      const today = formatBusinessDate(this.deps.tz.businessDate())
+      const cached = scope !== 'full' ? await semesters.get(userId) : null
+      const active = cached && cached.startDate <= today && today <= cached.endDate ? cached : null
+      const needsDiscovery = scope !== 'full' && !active && (scope === 'academic' || automaticElearning)
+      const scheduledAcademic = scope === 'academic' || needsDiscovery
+      if (scope === 'elearning' && !active && !automaticElearning) {
+        await this.jobs.expandSyncScope(runId)
+        scope = 'full'
+      }
       // ── ① 解密取凭据 ─────────────────────────────────────────────────────
       // 没配过 → null（明确的业务状态）；配了但解不开 → 抛错（不退化成一个假结果）
       const payload = await this.credentials.getFudanPayload(userId)
       if (payload === null) {
         return await this.failRun(runId, stats, redact, {
-          source: 'fudan_course',
+          source: scope === 'elearning' ? 'fudan_elearning' : 'fudan_course',
           stage: 'auth',
           message:
             '尚未配置复旦教务凭据，这次没有抓取任何数据。' +
@@ -207,17 +235,85 @@ export class FudanSyncService {
         })
       }
       redact = createRedactor([payload.username, payload.password])
+      if (scope === 'elearning' && active) {
+        return await this.finishWithElearning(
+          userId,
+          runId,
+          payload,
+          active,
+          stats,
+          redact,
+          false,
+        )
+      }
+      if (needsDiscovery && !(await this.jobs.claimSemesterDiscovery(userId, runId, today))) {
+        return await this.jobs.finish(runId, 'success', { stats: { semesterDiscoveryDeferred: 1 } })
+      }
 
       // ── ② 抓取（认证 + 三个解析器都在 shared 里）──────────────────────────
-      // 失败语义是「全成功或抛出」：本函数不做「课表拿到了、考试没拿到就返回半个」，
-      // 部分失败由这里显式建模（下面每一条各自记 ingest_failures）。
-      const fetched = await this.fetchFn({
-        username: payload.username,
-        password: payload.password,
-      })
-
-      // ── ③ 学期判定（「第几周」的唯一依据）───────────────────────────────
-      const semester = resolveSemester(fetched)
+      // 共用的登录或学期页失败会抛出。课表和考核接口各自记录来源失败。
+      let fetched: FudanFetchResult
+      let semester: FudanSemester
+      try {
+        fetched = await this.fetchFn(
+          { username: payload.username, password: payload.password },
+          scheduledAcademic ? (terms) => semesters.selectAcademicSources(userId, terms) : undefined,
+        )
+        if (fetched.selection === null)
+          return await this.jobs.finish(runId, 'success', { stats: { awaitingSemester: 1 } })
+        semester = resolveSemester(fetched)
+      } catch (cause) {
+        if (cause instanceof RunningJobEnded) throw cause
+        const failure = failureOf(cause, { source: 'fudan_course', itemRef: null })
+        if (scheduledAcademic) return await this.failRun(runId, stats, redact, failure)
+        // 同一份统一身份凭据已认证失败时，避免再为作业同步提交一次。
+        const saved = cause instanceof FudanAuthError ? null : await semesters.get(userId)
+        if (!saved || today < saved.startDate || today > saved.endDate)
+          return await this.failRun(runId, stats, redact, failure)
+        await this.recordFailure(runId, redact, failure)
+        return await this.finishWithElearning(userId, runId, payload, saved, stats, redact, false)
+      }
+      const current = await this.jobs.readSyncRun(userId, runId)
+      if (!current) throw new Error('本次教务同步记录不存在')
+      if (current.status !== 'running') return current
+      const courseError = fetched.sourceErrors?.courses
+      const assessmentError = fetched.sourceErrors?.assessments
+      const early = scheduledAcademic && today < semester.startDate
+      const coursesSelected = fetched.selection?.courses ?? true
+      const assessmentsSelected = fetched.selection?.assessments ?? true
+      const previousSchool = await semesters.schoolSnapshot(userId, semester.id)
+      // 只查作业时也可能因缺学期进入教务发现。标记与用户确认共用账号锁。
+      if (scope === 'elearning') {
+        await writeForRunningJob(
+          this.db,
+          runId,
+          this.db.execute(sql`select id from users where id = ${userId}::uuid for update`),
+          this.db.update(jobRuns).set({
+            detail: sql`coalesce(${jobRuns.detail}, '{}'::jsonb) || '{"academicInProgress":true}'::jsonb`,
+          }).where(eq(jobRuns.id, runId)),
+        )
+      }
+      const intakeRules = await schoolIntakeRules(this.db, userId)
+      const coursesReady = coursesSelected && !courseError &&
+        (!early || fetched.courses.length > 0 || previousSchool.courses !== undefined)
+      const assessmentsReady = assessmentsSelected && !assessmentError &&
+        (!early || coursesReady || previousSchool.courses !== undefined || previousSchool.assessments !== undefined ||
+          fetched.exams.length + fetched.papers.length + fetched.unscheduledExams.length > 0)
+      if (courseError)
+        await this.recordFailure(runId, redact, {
+          ...failureOf(courseError.cause, { source: 'fudan_course', itemRef: null }),
+          source: 'fudan_course',
+        })
+      if (assessmentError)
+        await this.recordFailure(runId, redact, {
+          ...failureOf(assessmentError.cause, { source: 'fudan_exam', itemRef: null }),
+          source: 'fudan_exam',
+        })
+      if (scheduledAcademic && !coursesReady && !assessmentsReady) {
+        const failed = Boolean(courseError || assessmentError)
+        if (failed || early || scope === 'academic')
+          return await this.finishAcademic(runId, { ...stats, ...(early && !failed && { awaitingSemester: 1 }) }, !failed)
+      }
 
       /*
        * 记下这个学期 —— 今天页的「第 N 教学周」就靠它（`GET /api/v1/semester/current`）。
@@ -226,67 +322,244 @@ export class FudanSyncService {
        * 界面继续显示「未设置学期起始日」——**宁可空着，不编一个日期**。
        * 而一旦判定出来了，它就是教务给的真实数据，跟后面课表落不落库无关，所以先存。
        */
-      await new SemestersService(this.deps).save(userId, {
-        externalId: semester.id,
-        name: semester.name,
-        startDate: semester.startDate,
-        endDate: semester.endDate,
-        weekCount: semester.weekCount,
-      })
+      await semesters.save(
+        userId,
+        {
+          externalId: semester.id,
+          name: semester.name,
+          startDate: semester.startDate,
+          endDate: semester.endDate,
+          weekCount: coursesReady ? semester.weekCount : undefined,
+        },
+        runId,
+      )
 
       stats['courses'] = fetched.courses.length
       stats['exams'] = fetched.exams.length
 
-      /** 本次抓取**在教务侧看到过**的 external_id —— 「教务侧已不可见」的判定基准 */
-      const seen = new Set<string>()
+      // 批量读本学期可更新的日程；未变化的记录无需刷新编辑版本。
+      const previous = await this.db
+        .select()
+        .from(events)
+        .where(
+          and(
+            eq(events.userId, userId),
+            eq(events.source, 'fudan'),
+            isNull(events.deletedAt),
+            eq(events.userModified, false),
+            eq(events.missingFromSource, false),
+            sql`starts_with(${events.externalId}, ${semesterScopePrefix(semester.id)})`,
+          ),
+        )
+      const eventSync: EventSyncState = {
+        seen: new Set(),
+        previous: new Map(previous.map((row) => [row.externalId, row])),
+      }
+      const candidates: SchoolCandidate[] = []
 
-      await this.ingestCourses(
-        userId,
-        runId,
-        fetched.courses,
-        semester,
-        fetched.periods,
-        seen,
-        stats,
-        redact,
+      const courseSnapshot = coursesReady
+        ? await this.ingestCourses(
+            runId,
+            fetched.courses,
+            semester,
+            fetched.periods,
+            eventSync,
+            redact,
+            !assessmentsReady,
+            previousSchool.courses ?? [],
+            candidates,
+          )
+        : undefined
+
+      const paperPrefix = `${semesterScopePrefix(semester.id)}paper|`
+      const seenPapers = new Set<string>()
+      const assessmentSnapshot = assessmentsReady
+        ? await this.ingestExams(
+            userId,
+            fetched.exams,
+            semester,
+            previousSchool.assessments ?? [],
+            candidates,
+          )
+        : undefined
+      if (assessmentSnapshot) {
+        await this.recordUnscheduledExams(runId, fetched.unscheduledExams, redact)
+        for (const paper of fetched.papers) {
+          const externalId = `${paperPrefix}${paper.lessonId}`
+          const candidate: SchoolCandidate = {
+            entry: {
+              id: paper.lessonId,
+              kind: 'paper',
+              title: `${paper.courseName}论文`,
+              detail: paper.deadline
+                ? `截止 ${formatBusinessStamp(this.deps.tz, paper.deadline)}`
+                : '教务暂未给出截止时间',
+              references: [externalId],
+            },
+            paper: {
+              source: 'fudan', externalId, title: `${paper.courseName} · 论文`,
+              description: paper.remark, deadline: paper.deadline, completed: false,
+            },
+          }
+          candidates.push(candidate)
+          assessmentSnapshot.push(snapshotCandidate(candidate))
+        }
+        const prior = new Map(previousSchool.assessments?.map((entry) => [entry.id, entry]))
+        for (const item of fetched.unscheduledExams) {
+          const before = prior.get(item.lessonId)
+          const known = [
+            item.startRaw && `开始 ${item.startRaw}`,
+            item.endRaw && `结束 ${item.endRaw}`,
+          ]
+            .filter(Boolean)
+            .join('，')
+          assessmentSnapshot.push({
+            id: item.lessonId,
+            kind: 'unscheduled',
+            title: `${item.courseName}考试`,
+            detail: known ? `教务仅给出${known}` : item.reason,
+            references: before?.kind !== 'paper' ? (before?.references ?? []) : [],
+          })
+        }
+        const present = new Set(assessmentSnapshot.map((entry) => entry.id))
+        for (const [id, before] of prior) {
+          if (present.has(id)) continue
+          if (fetched.unscheduledExams.length > 0 && before.kind !== 'paper')
+            assessmentSnapshot.push(before)
+          else if (before.kind === 'exam' || before.kind === 'unscheduled')
+            assessmentSnapshot.push({ ...before, absent: true })
+        }
+      }
+
+      const observed = {
+        ...(courseSnapshot && { courses: courseSnapshot }),
+        ...(assessmentSnapshot && { assessments: assessmentSnapshot }),
+      }
+      const review = planSchoolApprovals(previousSchool, observed, candidates, intakeRules)
+      const automatic = new Set(
+        intakeRules.filter(({ mode }) => mode === 'automatic').map(({ kind }) => kind),
       )
-      await this.ingestExams(userId, runId, fetched.exams, semester, seen, stats, redact)
-      await this.recordUnscheduledExams(runId, fetched.unscheduledExams, redact)
+      const papers: TaskFields[] = []
+      for (const ref of review.held) {
+        eventSync.seen.add(ref)
+        seenPapers.add(ref)
+      }
+      for (const { entry, events: fields, paper } of candidates) {
+        for (const field of fields ?? []) {
+          if (automatic.has(field.type === 'class' ? 'course' : 'exam') && !review.held.has(field.externalId))
+            await this.applyEvent(userId, runId, field, field.type === 'class' ? 'courseEvents' : 'examEvents', eventSync, stats, redact)
+          else eventSync.seen.add(field.externalId)
+        }
+        if (paper) {
+          if (entry.kind === 'paper' && automatic.has('paper') && !review.held.has(paper.externalId))
+            papers.push(paper)
+          else seenPapers.add(paper.externalId)
+        }
+      }
+      if (papers.length)
+        await this.ingestTasks(userId, runId, 'fudan', paperPrefix, papers, seenPapers, stats, redact)
 
       // ⚠️ **只有整轮抓取成功之后**才做「教务侧已不可见」的标记。
       // 半途失败时没见过的记录可能只是这次没抓到，不是教务侧消失了 ——
       // 那种情况下标 missing 就是在造一个假的结论。
-      stats['markedMissing'] = await this.markMissingFromSource(userId, semester.id, seen)
+      stats['markedMissing'] = await this.markMissingFromSource(
+        userId,
+        runId,
+        semester.id,
+        eventSync.seen,
+        coursesReady && automatic.has('course'),
+        assessmentSnapshot !== undefined && fetched.unscheduledExams.length === 0 && automatic.has('exam'),
+      )
+      const stalePapers = assessmentSnapshot && automatic.has('paper')
+        ? await this.findMissingTaskIds(userId, 'fudan', paperPrefix, seenPapers)
+        : []
+      if (stalePapers.length > 0) {
+        const write = this.db
+          .update(tasks)
+          .set({ missingFromSource: true })
+          .where(and(eq(tasks.userId, userId), inArray(tasks.id, stalePapers)))
+          .returning({ id: tasks.id })
+        const updated = await writeForRunningJob(this.db, runId, write)
+        stats['markedMissing'] += updated.length
+      }
+      await publishSchoolSnapshot(
+        this.db,
+        userId,
+        runId,
+        semester,
+        previousSchool,
+        observed,
+        today,
+        review,
+      )
+      if (scope === 'academic' || early) {
+        return await this.finishAcademic(
+          runId,
+          { ...stats, ...(scope === 'elearning' && { awaitingSemester: 1 }) },
+          coursesReady || assessmentsReady,
+        )
+      }
 
       // ── ⑤ eLearning：作业 → 待办 ─────────────────────────────────────────
       //
       // 单独一处 try/catch：**eLearning 挂了不该让刚抓到的课表与考试白抓**
       // （否则会变成「教务明明成功了、却一条都没落库」）。失败照旧记成失败条目、
       // 整轮按既有规则降级为 `partial` —— 这正是「部分失败必须显式建模」的用法。
-      const elearning = await this.syncElearning(userId, runId, payload, semester, stats, redact)
-      stats['markedMissing'] += elearning.missing
-
-      stats['failures'] = await this.jobs.countFailures(runId)
-      const options = {
+      const saved = today < semester.startDate ? await semesters.get(userId) : null
+      const activeSemester = saved && saved.startDate <= today && today <= saved.endDate ? saved : null
+      return await this.finishWithElearning(
+        userId,
+        runId,
+        payload,
+        activeSemester ?? semester,
         stats,
-        successEffects: { userId, statements: elearning.successStatements },
-        ...(stats['failures'] > 0
-          ? { errorSummary: `本轮有 ${stats['failures']} 条没有落地（详见失败条目）` }
-          : {}),
-      }
-      // 报 success，由 `finish` 按规则 4 决定要不要降级成 partial ——
-      // 「部分失败不等于成功」这条判断只放在那一处，不在这里重复一遍。
-      return await this.jobs.finish(runId, 'success', options)
+        redact,
+        coursesReady || assessmentsReady,
+      )
     } catch (cause) {
+      if (cause instanceof RunningJobEnded) return this.jobs.finish(runId, 'failed')
       // 走到这里的是**整轮失败**（认证 / 抓取 / 解析 / 学期判定 / 写库）。
       // 单条失败在 ingest 里各自消化掉了，不会冒到这里。
       return await this.failRun(
         runId,
         stats,
         redact,
-        failureOf(cause, { source: 'fudan_course', itemRef: null }),
+        failureOf(cause, {
+          source: scope === 'elearning' ? 'fudan_elearning' : 'fudan_course',
+          itemRef: null,
+        }),
       )
     }
+  }
+
+  private async finishAcademic(runId: string, stats: Record<string, number>, completed: boolean) {
+    const failures = await this.jobs.countFailures(runId)
+    return this.jobs.finish(runId, completed ? 'success' : 'failed', {
+      stats: { ...stats, failures },
+      ...(failures > 0 && { errorSummary: `本轮有 ${failures} 条失败（详见失败条目）` }),
+    })
+  }
+
+  private async finishWithElearning(
+    userId: string,
+    runId: string,
+    payload: { username: string; password: string },
+    semester: Pick<FudanSemester, 'name' | 'startDate' | 'endDate'>,
+    stats: Record<StatKey, number>,
+    redact: Redactor,
+    academicCompleted = true,
+  ): Promise<JobRun> {
+    const elearning = await this.syncElearning(userId, runId, payload, semester, stats, redact)
+    stats['failures'] = await this.jobs.countFailures(runId)
+    // JobsService 保留单来源失败；两个来源都未完成时整轮失败。
+    const status = !academicCompleted && elearning.status === 'failed' ? 'failed' : 'success'
+    return this.jobs.finish(runId, status, {
+      stats,
+      elearning,
+      ...(stats['failures'] > 0
+        ? { errorSummary: `本轮有 ${stats['failures']} 条失败（详见失败条目）` }
+        : {}),
+    })
   }
 
   /**
@@ -307,6 +580,7 @@ export class FudanSyncService {
       await this.recordFailure(runId, redact, failure)
       stats['failures'] = await this.jobs.countFailures(runId)
     } catch (cause) {
+      if (cause instanceof RunningJobEnded) return this.jobs.finish(runId, 'failed')
       // 日志里也只打脱敏后的文本：这条路径上手里可能已经有明文凭据了
       console.error(
         '[sync] 写失败条目时又失败了，这次运行只会留下状态：',
@@ -318,19 +592,19 @@ export class FudanSyncService {
   }
 
   /** 记一条失败条目 —— **这里是把凭据挡在库外的那道闸** */
-  private async recordFailure(
-    runId: string,
-    redact: Redactor,
-    failure: PendingFailure,
-  ): Promise<void> {
-    await this.jobs.recordFailure(runId, {
-      source: failure.source,
-      stage: failure.stage,
-      message: redact(failure.message) ?? '（无信息）',
-      itemRef: redact(failure.itemRef),
-      expected: redact(failure.expected),
-      actual: redact(failure.actual),
-    })
+  private async recordFailure(runId: string, redact: Redactor, failure: PendingFailure) {
+    return this.jobs.recordFailure(
+      runId,
+      {
+        source: failure.source,
+        stage: failure.stage,
+        message: redact(failure.message) ?? '（无信息）',
+        itemRef: redact(failure.itemRef),
+        expected: redact(failure.expected),
+        actual: redact(failure.actual),
+      },
+      true,
+    )
   }
 
   /**
@@ -340,18 +614,25 @@ export class FudanSyncService {
    * 但它必须留下 `ingest_failures`，并让这次运行降级为 `partial`。
    */
   private async ingestCourses(
-    userId: string,
     runId: string,
     courses: readonly FudanCourse[],
     semester: FudanSemester,
     periods: readonly FudanPeriod[],
-    seen: Set<string>,
-    stats: Record<StatKey, number>,
+    sync: EventSyncState,
     redact: Redactor,
-  ): Promise<void> {
+    preserveDescription: boolean,
+    previous: readonly SchoolSnapshotEntry[],
+    candidates: SchoolCandidate[],
+  ): Promise<SchoolSnapshotEntry[]> {
+    const snapshot: SchoolSnapshotEntry[] = []
+    const prior = new Map(previous.map((entry) => [entry.id, entry]))
     for (const course of courses) {
+      const entries: { id: string; detail: string }[] = []
+      const writes: EventFields[] = []
+      let incomplete = false
       for (const activity of course.activities) {
         const context = `${course.courseName}（周${activity.weekday} 第 ${activity.startUnit}-${activity.endUnit} 节）`
+        const externalId = courseActivityExternalId(semester.id, activity)
 
         let fields: EventFields
         try {
@@ -375,10 +656,14 @@ export class FudanSyncService {
             startAt: schedule.firstStartAt,
             durationMin: schedule.durationMin,
             rrule,
-            externalId: courseActivityExternalId(semester.id, activity),
+            externalId,
             source: 'fudan_course',
+            preserveDescription,
           }
         } catch (cause) {
+          // 课节仍在教务返回中，即使本次拿到的时间不足以更新日程。
+          sync.seen.add(externalId)
+          incomplete = true
           // 换算不出来 = **这一条整条不写库**（绝不建「无时间的日程」顶替），
           // 但必须留下失败条目：静默跳过是铁律禁止的。
           await this.recordFailure(
@@ -389,9 +674,34 @@ export class FudanSyncService {
           continue
         }
 
-        await this.applyEvent(userId, runId, fields, 'courseEvents', seen, stats, redact)
+        writes.push(fields)
+        const first = formatBusinessStamp(this.deps.tz, fields.startAt)
+        const weeks = [...new Set(activity.weeks)].sort((a, b) => a - b).join('、')
+        entries.push({
+          id: externalId,
+          detail: `${first} 起，周${activity.weekday}第 ${activity.startUnit}–${activity.endUnit} 节，共 ${fields.durationMin} 分钟，第 ${weeks} 周${fields.location ? `，${[...activity.rooms].sort().join(' / ')}` : ''}`,
+        })
       }
+      const before = prior.get(course.lessonId)
+      entries.sort((a, b) => a.id.localeCompare(b.id))
+      const candidate: SchoolCandidate = {
+        entry: {
+          id: course.lessonId,
+          kind: 'course',
+          title: course.courseName,
+          detail: entries.map((entry) => entry.detail).join('；'),
+          references: entries.map((entry) => entry.id),
+        },
+        events: writes,
+      }
+      if (entries.length) candidates.push(candidate)
+      if (incomplete && before) {
+        snapshot.push(before)
+        continue
+      }
+      if (entries.length) snapshot.push(snapshotCandidate(candidate, before))
     }
+    return snapshot
   }
 
   /**
@@ -402,14 +712,44 @@ export class FudanSyncService {
    */
   private async ingestExams(
     userId: string,
-    runId: string,
     exams: readonly FudanExam[],
     semester: FudanSemester,
-    seen: Set<string>,
-    stats: Record<StatKey, number>,
-    redact: Redactor,
-  ): Promise<void> {
-    for (const exam of exams) {
+    previous: readonly SchoolSnapshotEntry[],
+    candidates: SchoolCandidate[],
+  ): Promise<SchoolSnapshotEntry[]> {
+    const prior = new Map(
+      previous
+        .filter((item) => item.kind === 'exam' || item.kind === 'unscheduled')
+        .map((item) => [item.id, item.references[0]]),
+    )
+    const legacyKeys = exams.map(({ title, startAt }) =>
+      examExternalId(semester.id, { title, startAt }),
+    )
+    const counts = new Map<string, number>()
+    for (const key of legacyKeys) counts.set(key, (counts.get(key) ?? 0) + 1)
+    const claimed = new Set(prior.values())
+    const unclaimed = legacyKeys.filter(
+      (key, i) => counts.get(key) === 1 && !claimed.has(key) && !prior.get(exams[i]!.lessonId),
+    )
+    const legacy = new Set(
+      unclaimed.length
+        ? (
+            await this.db
+              .select({ id: events.externalId })
+              .from(events)
+              .where(
+                and(
+                  eq(events.userId, userId),
+                  eq(events.source, 'fudan'),
+                  inArray(events.externalId, unclaimed),
+                ),
+              )
+          ).map(({ id }) => id)
+        : [],
+    )
+    const snapshot: SchoolSnapshotEntry[] = []
+    for (const [index, exam] of exams.entries()) {
+      const legacyKey = legacyKeys[index]!
       const fields: EventFields = {
         type: 'exam',
         title: exam.title,
@@ -419,20 +759,36 @@ export class FudanSyncService {
         durationMin: exam.durationMin,
         // 考试不重复：它是一次性的绝对时刻，没有「第几周」这回事
         rrule: null,
-        externalId: examExternalId(semester.id, exam),
+        externalId:
+          prior.get(exam.lessonId) ??
+          (legacy.has(legacyKey) ? legacyKey : examExternalId(semester.id, exam)),
         source: 'fudan_exam',
       }
-      await this.applyEvent(userId, runId, fields, 'examEvents', seen, stats, redact)
+      const start = formatBusinessStamp(this.deps.tz, fields.startAt)
+      const end = formatBusinessStamp(
+        this.deps.tz,
+        new Date(fields.startAt.getTime() + fields.durationMin * 60_000),
+      )
+      const candidate: SchoolCandidate = {
+        entry: {
+          id: exam.lessonId,
+          kind: 'exam',
+          title: exam.title,
+          detail: `${start} 至 ${start.slice(0, 10) === end.slice(0, 10) ? end.slice(11) : end}${fields.location ? `，${fields.location}` : ''}`,
+          references: [fields.externalId],
+        },
+        events: [fields],
+      }
+      candidates.push(candidate)
+      snapshot.push(snapshotCandidate(candidate))
     }
+    return snapshot
   }
 
   /**
    * 把「有考试时间、但不足以建成日程」的条目写成失败条目。
    *
-   * 真实数据里确实存在：体育课/慕课只给了 `examEndDate`（论文或作业的提交截止时间），
-   * 没给 `examStartDate`。**不替教务编一个开始时刻**（铁律禁止），
-   * 但也不能静默丢掉 —— 用户要在「同步状态 → 失败条目」里看得见这件事，
-   * 否则「少了一条考试」永远没人发现。
+   * 明确的论文走待办。这里保留缺少起止时间的定时考试问题。
    */
   private async recordUnscheduledExams(
     runId: string,
@@ -462,13 +818,28 @@ export class FudanSyncService {
     runId: string,
     fields: EventFields,
     writtenKey: 'courseEvents' | 'examEvents',
-    seen: Set<string>,
+    { seen, previous }: EventSyncState,
     stats: Record<StatKey, number>,
     redact: Redactor,
   ): Promise<void> {
+    const current = seen.has(fields.externalId) ? undefined : previous.get(fields.externalId)
     seen.add(fields.externalId)
+    if (
+      current &&
+      current.type === fields.type &&
+      current.title === fields.title &&
+      (fields.preserveDescription || current.description === fields.description) &&
+      current.location === fields.location &&
+      current.startAt?.getTime() === fields.startAt.getTime() &&
+      current.durationMin === fields.durationMin &&
+      current.rrule === fields.rrule &&
+      current.tzid === FUDAN_TZID &&
+      !current.isAllDay &&
+      !current.isImportant
+    )
+      return
 
-    const result = await this.upsertEvent(userId, fields)
+    const result = await this.upsertEvent(userId, runId, fields)
 
     switch (result.kind) {
       case 'written':
@@ -492,18 +863,7 @@ export class FudanSyncService {
         return
 
       case 'skippedDeleted':
-        // 用户删过 → 不复活。旧项目会复活，于是删掉一次就再也删不干净
         stats['skippedDeleted'] += 1
-        await this.recordFailure(runId, redact, {
-          source: fields.source,
-          stage: 'validate',
-          message:
-            `「${fields.title}」在教务侧还在，但这条日程**已被你删除** —— ` +
-            `抓取不把它复活（否则「删掉」这个动作会被下一次同步抹掉）。`,
-          itemRef: fields.title,
-          expected: '不复活被用户删掉的记录',
-          actual: `events.id=${result.id}，deleted_at 非空`,
-        })
         return
 
       case 'unexplained':
@@ -540,52 +900,14 @@ export class FudanSyncService {
    * 守卫没过时 `RETURNING` 返回 0 行 —— 那时再读一次**只是为了让失败条目说清楚
    * 是哪一种情形**（改过 / 删过），不改变已经发生的事实。
    */
-  private async upsertEvent(userId: string, fields: EventFields): Promise<UpsertResult> {
-    const rows = await this.db
-      .insert(events)
-      .values({
-        userId,
-        type: fields.type,
-        title: fields.title,
-        description: fields.description,
-        location: fields.location,
-        isAllDay: false,
-        isImportant: false,
-        startAt: fields.startAt,
-        durationMin: fields.durationMin,
-        tzid: FUDAN_TZID,
-        rrule: fields.rrule,
-        source: 'fudan',
-        externalId: fields.externalId,
-        userModified: false,
-        missingFromSource: false,
-      })
-      .onConflictDoUpdate({
-        // 目标必须是**唯一索引的列**（`uq_events_external`）；它是部分索引，
-        // 所以谓词也要写上，否则 Postgres 推断不出用哪个索引。
-        target: [events.userId, events.source, events.externalId],
-        targetWhere: sql`${events.externalId} is not null`,
-        set: {
-          type: fields.type,
-          title: fields.title,
-          description: fields.description,
-          location: fields.location,
-          isAllDay: false,
-          isImportant: false,
-          startAt: fields.startAt,
-          durationMin: fields.durationMin,
-          tzid: FUDAN_TZID,
-          rrule: fields.rrule,
-          // 教务侧又看到它了 → 撤掉「已不可见」的标记
-          missingFromSource: false,
-          // 刻意**不写** userModified：守卫已经保证只在它为 false 时才走到这里
-          // 刻意**不写** deletedAt：用户删掉的不复活
-        },
-        setWhere: sql`${events.userModified} = false and ${events.deletedAt} is null`,
-      })
-      .returning({ id: events.id })
+  private async upsertEvent(
+    userId: string,
+    runId: string,
+    fields: EventFields,
+  ): Promise<Exclude<UpsertResult, { kind: 'unchanged' }>> {
+    const write = schoolEventWrite(this.db, userId, fields)
 
-    const row = rows[0]
+    const [row] = await writeForRunningJob(this.db, runId, write)
     if (row !== undefined) return { kind: 'written', id: row.id }
 
     // 0 行 = `DO UPDATE` 的守卫没过。读一次判断是哪种情形（**不猜**）。
@@ -607,7 +929,7 @@ export class FudanSyncService {
 
     const found = existing[0]
     if (found === undefined) return { kind: 'unexplained', id: '（查不到）' }
-    if (found.deletedAt !== null) return { kind: 'skippedDeleted', id: found.id }
+    if (found.deletedAt !== null) return { kind: 'skippedDeleted' }
     if (found.userModified) return { kind: 'conflict', id: found.id }
     return { kind: 'unexplained', id: found.id }
   }
@@ -636,9 +958,13 @@ export class FudanSyncService {
    */
   private async markMissingFromSource(
     userId: string,
+    runId: string,
     semesterId: string,
     seen: ReadonlySet<string>,
+    coursesComplete: boolean,
+    examsComplete: boolean,
   ): Promise<number> {
+    if (!coursesComplete && !examsComplete) return 0
     const rows = await this.db
       .select({ id: events.id, externalId: events.externalId })
       .from(events)
@@ -657,19 +983,22 @@ export class FudanSyncService {
         (row) =>
           // `external_id` 为空说明这条抓取来的记录连标识都没有 —— 认不出它属于
           // 哪个学期，就不动它（宁可漏标，不误标）
-          row.externalId !== null && row.externalId.startsWith(prefix) && !seen.has(row.externalId),
+          row.externalId !== null &&
+          ((coursesComplete && row.externalId.startsWith(`${prefix}course|`)) ||
+            (examsComplete && row.externalId.startsWith(`${prefix}exam|`))) &&
+          !seen.has(row.externalId),
       )
       .map((row) => row.id)
 
     if (stale.length === 0) return 0
 
-    const updated = await this.db
+    const write = this.db
       .update(events)
       .set({ missingFromSource: true })
       .where(and(eq(events.userId, userId), inArray(events.id, stale)))
       .returning({ id: events.id })
 
-    return updated.length
+    return (await writeForRunningJob(this.db, runId, write)).length
   }
 
   // ───────────────────────────────────────────────────────────────────────────
@@ -697,17 +1026,28 @@ export class FudanSyncService {
     userId: string,
     runId: string,
     payload: { username: string; password: string },
-    semester: FudanSemester,
+    semester: Pick<FudanSemester, 'name' | 'startDate' | 'endDate'>,
     stats: Record<StatKey, number>,
     redact: Redactor,
-  ): Promise<{ missing: number; successStatements: SQL[] }> {
-    let result
+  ): Promise<ElearningSyncResult> {
+    let result: ElearningFetchResult
+    let school: { session: FudanSession; scrub: (text: string) => string } | undefined
     try {
-      result = await this.elearningFetch({
-        username: payload.username,
-        password: payload.password,
-        semester: { startDate: semester.startDate, endDate: semester.endDate },
-      })
+      const range = { startDate: semester.startDate, endDate: semester.endDate }
+      if (this.deps.elearningFetch) {
+        result = await this.deps.elearningFetch({ ...payload, semester: range })
+      } else {
+        const scrubCredentials = schoolRedactor(this.deps, payload)
+        redact = (text) => (text === null ? null : scrubCredentials(text))
+        const session = await (this.deps.elearningAuthenticate ?? authenticate)({
+          ...payload,
+          target: ELEARNING_TARGET,
+        })
+        const scrub = schoolRedactor(this.deps, payload, session)
+        school = { session, scrub }
+        redact = (text) => (text === null ? null : scrub(text))
+        result = await fetchWithElearningSession(session, range)
+      }
     } catch (cause) {
       // eLearning 一侧挂掉**不拖累**刚抓到的课表与考试：记一条失败条目，
       // 整轮由 `JobsService.finish` 的规则 4 降级成 `partial`
@@ -716,9 +1056,13 @@ export class FudanSyncService {
         redact,
         failureOf(cause, { source: 'fudan_elearning', itemRef: null }),
       )
-      return { missing: 0, successStatements: [] }
+      return { status: 'failed' }
     }
 
+    // 网络请求可能在租约被回收后才返回，此时不能开始将结果写入待办。
+    if ((await this.jobs.readSyncRun(userId, runId))?.status !== 'running') {
+      return { status: 'failed' }
+    }
     stats['elearningCourses'] = result.courses.length
     stats['elearningAssignments'] = result.assignments.length
 
@@ -742,75 +1086,137 @@ export class FudanSyncService {
                 .map((term) => `${term.id} ${term.name} ${formatTermRange(term)}`)
                 .join('；'),
       })
-      return { missing: 0, successStatements: [] }
+      return { status: 'failed' }
     }
 
     const seen = new Set<string>()
-    await this.ingestAssignments(
-      userId,
-      runId,
-      result.assignments,
-      result.term.id,
-      seen,
-      stats,
-      redact,
-    )
-    const missing = await this.markMissingTasks(userId, result.term.id, seen)
-    let successStatements: SQL[] = []
     try {
+      const termId = result.term.id
+      const nonBlockingFailureIds = await this.ingestTasks(
+        userId,
+        runId,
+        'elearning',
+        elearningScopePrefix(termId),
+        result.assignments.map((assignment) => ({
+          source: 'elearning',
+          // 标题只显示课程名，带班号的完整课程名保留在说明里。
+          title: `${assignment.courseShortName} · ${assignment.title}`,
+          description: assignmentDescription(this.deps.tz, assignment),
+          deadline: assignment.deadline,
+          completed: assignment.completed,
+          externalId: elearningExternalId(termId, assignment.courseId, assignment.id),
+        })),
+        seen,
+        stats,
+        redact,
+      )
       const { AgentAutomationSources } = await import('./agent/automationSources.js')
-      await new AgentAutomationSources(this.deps).sync(userId)
-      // 不把部分落库或失败同步作为持续规则的新作业发现依据。
-      if ((await this.jobs.countFailures(runId)) === 0) {
-        const { AgentCourseAutomations } = await import('./agent/courseAutomations.js')
-        successStatements = (
-          await new AgentCourseAutomations(this.deps).prepareRecord(
-            userId,
-            result.term.id,
-            result.courses,
-            result.assignments,
-          )
-        ).statements
+      const failures = await new AgentAutomationSources(this.deps).sync(userId, school, runId)
+      if ((await this.jobs.readSyncRun(userId, runId))?.status !== 'running') {
+        return { status: 'failed' }
+      }
+      for (const failure of failures) {
+        const recorded = await this.recordFailure(runId, redact, failure)
+        nonBlockingFailureIds.push(recorded.id)
+      }
+      if ((await this.jobs.countFailures(runId, 'fudan_elearning', nonBlockingFailureIds)) > 0) {
+        return { status: 'failed' }
+      }
+
+      const { AgentCourseAutomations } = await import('./agent/courseAutomations.js')
+      const { statements } = await new AgentCourseAutomations(this.deps).prepareRecord(
+        userId,
+        result.term.id,
+        result.courses,
+        result.assignments,
+      )
+      const stale = await this.findMissingTaskIds(
+        userId,
+        'elearning',
+        elearningScopePrefix(result.term.id),
+        seen,
+      )
+      if (stale.length > 0) {
+        statements.push(sql`
+          update ${tasks} set missing_from_source = true
+          where ${and(eq(tasks.userId, userId), inArray(tasks.id, stale))}
+        `)
+      }
+      return {
+        status: 'success',
+        userId,
+        statements,
+        markedMissing: stale.length,
+        nonBlockingFailureIds,
       }
     } catch (cause) {
+      if (cause instanceof RunningJobEnded) throw cause
       await this.recordFailure(
         runId,
         redact,
-        failureOf(cause, { source: 'fudan_elearning', itemRef: '自动作业来源核验' }),
+        failureOf(cause, { source: 'fudan_elearning', itemRef: '作业落库与清单核验' }),
       )
+      return { status: 'failed' }
     }
-    return { missing, successStatements }
   }
 
   /** 逐条作业落库。一条坏数据不中断其余（与课程那边同一套取舍） */
-  private async ingestAssignments(
+  private async ingestTasks(
     userId: string,
     runId: string,
-    assignments: readonly ElearningAssignment[],
-    termId: string,
+    source: TaskFields['source'],
+    prefix: string,
+    entries: readonly TaskFields[],
     seen: Set<string>,
     stats: Record<StatKey, number>,
     redact: Redactor,
-  ): Promise<void> {
-    for (const assignment of assignments) {
-      const fields: TaskFields = {
-        // 标题带课程名（决策 D6）：否则多门课都有「Lab 1」时根本分不清是哪一门。
-        // 只取课程名、不带教学班号（`CS99901.04`）—— 那是标题里的噪音；
-        // 含班号的完整课程名写进描述（见 `assignmentDescription`），信息不丢。
-        title: `${assignment.courseShortName} · ${assignment.title}`,
-        description: assignmentDescription(this.deps.tz, assignment),
-        deadline: assignment.deadline,
-        completed: assignment.completed,
-        externalId: elearningExternalId(termId, assignment.courseId, assignment.id),
+  ): Promise<string[]> {
+    if (entries.length === 0) return []
+    // 先批量比对，只让变动项进入有并发保护的 upsert，避免刷新既有编辑版本。
+    const existing = await this.db
+      .select({
+        externalId: tasks.externalId,
+        title: tasks.title,
+        description: tasks.description,
+        deadline: tasks.deadline,
+        status: tasks.status,
+      })
+      .from(tasks)
+      .where(
+        and(
+          eq(tasks.userId, userId),
+          eq(tasks.source, source),
+          isNull(tasks.deletedAt),
+          eq(tasks.userModified, false),
+          eq(tasks.missingFromSource, false),
+          sql`starts_with(${tasks.externalId}, ${prefix})`,
+        ),
+      )
+    const byExternalId = new Map(existing.map((task) => [task.externalId, task]))
+    const conflictIds: string[] = []
+
+    for (const fields of entries) {
+      const current = seen.has(fields.externalId) ? undefined : byExternalId.get(fields.externalId)
+      if (
+        current &&
+        current.title === fields.title &&
+        current.description === fields.description &&
+        current.deadline?.getTime() === fields.deadline?.getTime() &&
+        (source === 'fudan' || current.status === (fields.completed ? 'done' : 'todo'))
+      ) {
+        seen.add(fields.externalId)
+        continue
       }
-      await this.applyTask(userId, runId, fields, seen, stats, redact)
+      const conflictId = await this.applyTask(userId, runId, fields, seen, stats, redact)
+      if (conflictId) conflictIds.push(conflictId)
     }
+    return conflictIds
   }
 
   /**
    * 落一条待办 + 处理三种「没落地」的情形（与 `applyEvent` 同一套语义）。
    *
-   * `seen` 在**写库之前**就加进去：`missingFromSource` 的语义是「eLearning 侧看不到了」，
+   * `seen` 在**写库之前**就加进去：`missingFromSource` 的语义是「来源侧看不到了」，
    * 而这一条我们**看到了**（只是因为你改过 / 删过而没有覆盖）—— 那不是「不可见」。
    */
   private async applyTask(
@@ -820,42 +1226,37 @@ export class FudanSyncService {
     seen: Set<string>,
     stats: Record<StatKey, number>,
     redact: Redactor,
-  ): Promise<void> {
+  ): Promise<string | undefined> {
     seen.add(fields.externalId)
 
-    const result = await this.upsertTask(userId, fields)
+    const result = await this.upsertTask(userId, runId, fields)
 
     switch (result.kind) {
+      case 'unchanged':
+        return
+
       case 'written':
         stats['taskRows'] += 1
         return
 
-      case 'conflict':
+      case 'conflict': {
         stats['conflicts'] += 1
-        await this.recordFailure(runId, redact, {
-          source: 'fudan_elearning',
+        const isPaper = fields.source === 'fudan'
+        const conflict = await this.recordFailure(runId, redact, {
+          source: isPaper ? 'fudan_exam' : 'fudan_elearning',
           stage: 'validate',
           message:
-            `「${fields.title}」在 eLearning 侧的状态与库里不一致（例如你手动改过状态或截止时间），` +
+            `「${fields.title}」在${isPaper ? '教务' : ' eLearning '}侧的状态与库里不一致（例如你手动改过状态或截止时间），` +
             `但这条待办**被你改过** —— 按规则不覆盖你的改动，这次同步没有把它更新进来。`,
           itemRef: fields.title,
           expected: '抓取更新这条待办',
           actual: `tasks.id=${result.id}，user_modified=true`,
         })
-        return
+        return conflict.id
+      }
 
       case 'skippedDeleted':
         stats['skippedDeleted'] += 1
-        await this.recordFailure(runId, redact, {
-          source: 'fudan_elearning',
-          stage: 'validate',
-          message:
-            `「${fields.title}」在 eLearning 侧还在，但这条待办**已被你删除** —— ` +
-            `抓取不把它复活（否则「删掉」这个动作会被下一次同步抹掉）。`,
-          itemRef: fields.title,
-          expected: '不复活被用户删掉的记录',
-          actual: `tasks.id=${result.id}，deleted_at 非空`,
-        })
         return
 
       case 'unexplained':
@@ -868,48 +1269,31 @@ export class FudanSyncService {
   }
 
   /** 按 `uq_tasks_external (user_id, source, external_id)` 做 upsert，守卫与事件那边一致 */
-  private async upsertTask(userId: string, fields: TaskFields): Promise<UpsertResult> {
-    const rows = await this.db
-      .insert(tasks)
-      .values({
-        userId,
-        title: fields.title,
-        description: fields.description,
-        location: null,
-        deadline: fields.deadline,
-        isImportant: false,
-        status: fields.completed ? 'done' : 'todo',
-        source: 'elearning',
-        externalId: fields.externalId,
-        userModified: false,
-        missingFromSource: false,
-      })
-      .onConflictDoUpdate({
-        target: [tasks.userId, tasks.source, tasks.externalId],
-        targetWhere: sql`${tasks.externalId} is not null`,
-        set: {
-          title: fields.title,
-          description: fields.description,
-          deadline: fields.deadline,
-          status: fields.completed ? 'done' : 'todo',
-          // eLearning 侧又看到它了 → 撤掉「已不可见」的标记
-          missingFromSource: false,
-          // 刻意**不写** userModified / deletedAt：守卫已经保证只在没改过、没删过时才走到这里
-        },
-        setWhere: sql`${tasks.userModified} = false and ${tasks.deletedAt} is null`,
-      })
-      .returning({ id: tasks.id })
+  private async upsertTask(
+    userId: string,
+    runId: string,
+    fields: TaskFields,
+  ): Promise<UpsertResult> {
+    const write = schoolTaskWrite(this.db, userId, fields)
 
-    const row = rows[0]
+    const [row] = await writeForRunningJob(this.db, runId, write)
     if (row !== undefined) return { kind: 'written', id: row.id }
 
     const existing = await this.db
-      .select({ id: tasks.id, userModified: tasks.userModified, deletedAt: tasks.deletedAt })
+      .select({
+        id: tasks.id,
+        userModified: tasks.userModified,
+        deletedAt: tasks.deletedAt,
+        title: tasks.title,
+        description: tasks.description,
+        deadline: tasks.deadline,
+        missingFromSource: tasks.missingFromSource,
+      })
       .from(tasks)
       .where(
         and(
           eq(tasks.userId, userId),
-          eq(tasks.source, 'elearning'),
+          eq(tasks.source, fields.source),
           eq(tasks.externalId, fields.externalId),
         ),
       )
@@ -917,51 +1301,55 @@ export class FudanSyncService {
 
     const found = existing[0]
     if (found === undefined) return { kind: 'unexplained', id: '（查不到）' }
-    if (found.deletedAt !== null) return { kind: 'skippedDeleted', id: found.id }
-    if (found.userModified) return { kind: 'conflict', id: found.id }
-    return { kind: 'unexplained', id: found.id }
+    if (found.deletedAt !== null) return { kind: 'skippedDeleted' }
+    if (!found.userModified) return { kind: 'unexplained', id: found.id }
+    if (fields.source === 'fudan') {
+      if (found.missingFromSource) {
+        const restore = this.db
+          .update(tasks)
+          .set({ missingFromSource: false })
+          .where(and(eq(tasks.userId, userId), eq(tasks.id, found.id), isNull(tasks.deletedAt)))
+        await writeForRunningJob(this.db, runId, restore)
+      }
+      const samePaper =
+        found.title === fields.title &&
+        found.description === fields.description &&
+        found.deadline?.getTime() === fields.deadline?.getTime()
+      if (samePaper)
+        return found.missingFromSource ? { kind: 'written', id: found.id } : { kind: 'unchanged' }
+    }
+    return { kind: 'conflict', id: found.id }
   }
 
   /**
-   * 把「eLearning 侧已经看不到」的待办标出来 —— 标记，不删除。
+   * 找出「来源侧已经看不到」的待办。调用方在对应来源完整抓取后写回标记。
    *
-   * 只动**本次学期**那一批（`external_id` 前缀里带 term id）：不加限定的话，
-   * 每次同步都会把以往所有学期的作业全标成「已不可见」，噪音会把真正的变化淹没。
+   * 只动**本次学期**且来源一致的记录。
    * 理由与 `markMissingFromSource` 逐条相同。
    */
-  private async markMissingTasks(
+  private async findMissingTaskIds(
     userId: string,
-    termId: string,
+    source: TaskFields['source'],
+    prefix: string,
     seen: ReadonlySet<string>,
-  ): Promise<number> {
+  ): Promise<string[]> {
     const rows = await this.db
       .select({ id: tasks.id, externalId: tasks.externalId })
       .from(tasks)
       .where(
         and(
           eq(tasks.userId, userId),
-          eq(tasks.source, 'elearning'),
+          eq(tasks.source, source),
           isNull(tasks.deletedAt),
           eq(tasks.missingFromSource, false),
         ),
       )
 
-    const prefix = elearningScopePrefix(termId)
-    const stale = rows
+    return rows
       .filter(
         (row) =>
           row.externalId !== null && row.externalId.startsWith(prefix) && !seen.has(row.externalId),
       )
       .map((row) => row.id)
-
-    if (stale.length === 0) return 0
-
-    const updated = await this.db
-      .update(tasks)
-      .set({ missingFromSource: true })
-      .where(and(eq(tasks.userId, userId), inArray(tasks.id, stale)))
-      .returning({ id: tasks.id })
-
-    return updated.length
   }
 }

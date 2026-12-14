@@ -1,5 +1,10 @@
 import type { ClientRequestOptions } from 'hono/client'
+import { z } from 'zod'
 import {
+  feishuAuthorizationSchema,
+  feishuGroupsSchema,
+  feishuSettingsSchema,
+  feishuSubscriptionSchema,
   agentDevicesResponseSchema,
   selectLocalWorkspaceResponseSchema,
   setLocalWorkspacePolicySchema,
@@ -112,8 +117,59 @@ function asResponse(response: unknown): MinimalResponse {
  */
 
 export function createHttpApiClient(): DataSource {
+  const feishu = api.api.v1.feishu
   return {
+    feishu: {
+      async settings(options) {
+        return decodeResponse(
+          asResponse(await feishu.settings.$get(initOf(options))),
+          feishuSettingsSchema,
+        )
+      },
+      async authorize(options) {
+        return decodeResponse(
+          asResponse(await feishu.authorize.$post(initOf(options))),
+          feishuAuthorizationSchema,
+        )
+      },
+      async groups(pageToken, options) {
+        const res = await feishu.groups.$get(
+          { query: pageToken ? { pageToken } : {} },
+          initOf(options),
+        )
+        return decodeResponse(asResponse(res), feishuGroupsSchema)
+      },
+      async subscribe(groupId, mode, options) {
+        const res = await feishu.subscriptions.$put({ json: { groupId, mode } }, initOf(options))
+        return decodeResponse(asResponse(res), feishuSubscriptionSchema)
+      },
+      async unsubscribe(groupId, options) {
+        const res = await feishu.subscriptions[':groupId'].$delete(
+          { param: { groupId } },
+          initOf(options),
+        )
+        await decodeResponse(asResponse(res), z.object({ removed: z.literal(true) }))
+      },
+      async disconnect(options) {
+        const res = await feishu.authorization.$delete(initOf(options))
+        await decodeResponse(asResponse(res), z.object({ disconnected: z.literal(true) }))
+      },
+    },
     assistant: {
+      async confirmSchoolIntake(id, cardId, options) {
+        const res = await api.api.v1.agent.tasks[':id']['school-intake'].confirm.$post(
+          { param: { id }, json: { cardId } },
+          initOf(options),
+        )
+        return (await decodeResponse(asResponse(res), agentTaskResponseSchema)).task
+      },
+      async confirmFeishuChange(id, draftId, options) {
+        const res = await api.api.v1.agent.tasks[':id'].feishu.confirm.$post(
+          { param: { id }, json: { draftId } },
+          initOf(options),
+        )
+        return (await decodeResponse(asResponse(res), agentTaskResponseSchema)).task
+      },
       async schoolInventory(termId, inventoryId, offset = 0, options) {
         const res = await api.api.v1.agent['school-inventory'].$get(
           { query: { termId, ...(inventoryId ? { inventoryId } : {}), offset: String(offset) } },
@@ -121,7 +177,7 @@ export function createHttpApiClient(): DataSource {
         )
         return decodeResponse(asResponse(res), agentSchoolInventorySchema)
       },
-      async schoolSubmission(taskId, id, action, clientUpdatedAt, options) {
+      async schoolSubmission(id, action, clientUpdatedAt, options) {
         const endpoint = api.api.v1.agent['school-submissions'][':id']
         const res =
           action === 'approve'
@@ -132,8 +188,26 @@ export function createHttpApiClient(): DataSource {
             : action === 'stop'
               ? await endpoint.stop.$post({ param: { id } }, initOf(options))
               : await endpoint.reconcile.$post({ param: { id } }, initOf(options))
-        await decodeResponse(asResponse(res), agentSchoolSubmissionSchema)
-        return this.get(taskId, options)
+        return decodeResponse(asResponse(res), agentSchoolSubmissionSchema)
+      },
+      async openSchoolFile({ port, ticket }, options) {
+        const response = await fetch(`http://127.0.0.1:${port}/review-pdf`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ ticket }),
+          credentials: 'omit',
+          redirect: 'error',
+          signal: options?.signal ?? null,
+        }).catch((cause) => {
+          if (options?.signal?.aborted) throw cause
+          throw new Error(
+            '无法连接本机执行器，请在生成文件的电脑上启动本地服务，并允许浏览器访问本机',
+          )
+        })
+        if (!response.ok) {
+          const detail = await response.json().catch(() => null)
+          throw new Error(typeof detail?.message === 'string' ? detail.message : '本机未能打开 PDF')
+        }
       },
       async conversations(options) {
         const res = await api.api.v1.agent.conversations.$get({}, initOf(options))
@@ -239,6 +313,13 @@ export function createHttpApiClient(): DataSource {
       },
       async apply(id, clientUpdatedAt, options) {
         const res = await api.api.v1.agent.tasks[':id'].apply.$post(
+          { param: { id }, json: { clientUpdatedAt } },
+          initOf(options),
+        )
+        return (await decodeResponse(asResponse(res), agentTaskResponseSchema)).task
+      },
+      async dismiss(id, clientUpdatedAt, options) {
+        const res = await api.api.v1.agent.tasks[':id'].dismiss.$post(
           { param: { id }, json: { clientUpdatedAt } },
           initOf(options),
         )

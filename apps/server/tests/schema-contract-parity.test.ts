@@ -60,8 +60,8 @@ const DELIBERATELY_HIDDEN: Record<string, readonly string[]> = {
   events: ['userId', 'deletedAt', 'occurrenceCancelled'],
   tasks: ['userId', 'deletedAt'],
   goals: ['userId', 'deletedAt'],
-  // `id` / `createdAt` 同样不暴露：学期只有一条，「哪一行」对客户端没有意义
-  semesters: ['id', 'userId', 'createdAt'],
+  // 客户端只读当前学期；教务快照只用来比较来源变化、生成汇报。
+  semesters: ['id', 'userId', 'createdAt', 'schoolSnapshot'],
 }
 
 describe('契约 ↔ 表定义一致性', () => {

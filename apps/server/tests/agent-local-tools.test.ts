@@ -1,9 +1,20 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { Dir, Dirent, ReadStream } from 'node:fs'
-import { mkdtemp, mkdir, open, readFile, rm, stat, writeFile, symlink } from 'node:fs/promises'
+import {
+  mkdtemp,
+  mkdir,
+  open,
+  readFile,
+  readdir,
+  rm,
+  stat,
+  writeFile,
+  symlink,
+} from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
+import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import sharp from 'sharp'
 import { agentExecutionSpecSchema } from '@tm/shared/contracts'
@@ -44,7 +55,8 @@ async function fixture() {
       requiredPrograms: [],
       policy: environment.policy,
       operation,
-      ...((operation as { type: string }).type === 'run_command'
+      ...(environment.policy.approval === 'ask' &&
+      (operation as { type: string }).type === 'run_command'
         ? {
             approval: { id: randomUUID(), scope: `command:${environment.policy.fileAccess}` },
           }
@@ -58,6 +70,7 @@ async function fixture() {
 const quote = (value: string) => `'${value.replaceAll("'", "''")}'`
 const nodeCommand = (program: string) =>
   `& ${quote(process.execPath)} -e ${quote(`eval(Buffer.from('${Buffer.from(program).toString('base64')}','base64').toString())`)}; exit $LASTEXITCODE`
+const bundledSkillRoot = fileURLToPath(new URL('../skills', import.meta.url))
 
 describe('真实工作区文件与通用工具', () => {
   it('read_image 解码固定快照；源图随后改变不改变已读版本', async () => {
@@ -78,6 +91,27 @@ describe('真实工作区文件与通用工具', () => {
     await writeFile(join(f.workspace, '无扩展名'), '后来修改')
     expect(await readFile(join(f.environment.stateDirectory, 'artifact'))).toEqual(png)
     expect(JSON.stringify(result)).not.toContain(png.toString('base64'))
+  })
+
+  it.runIf(process.platform === 'win32')('read_image 支持 Windows 长路径快照', async () => {
+    const f = await fixture()
+    const state = join(f.environment.stateDirectory, 'a'.repeat(120), 'b'.repeat(120))
+    f.environment.stateDirectory = state
+    expect(join(state, 'artifact.partial').length).toBeGreaterThanOrEqual(260)
+    const png = await sharp({ create: { width: 64, height: 32, channels: 3, background: '#fff' } })
+      .png()
+      .toBuffer()
+    await writeFile(join(f.workspace, 'page.png'), png)
+
+    const result = await f.execute({ type: 'read_image', path: 'page.png' })
+
+    expect(result.value).toMatchObject({
+      contentType: 'image/png',
+      width: 64,
+      height: 32,
+      sha256: createHash('sha256').update(png).digest('hex'),
+    })
+    expect(await readFile(join(state, 'artifact'))).toEqual(png)
   })
 
   it.each(['伪装扩展名', '只有文件头'])('read_image 拒绝%s，不留下成功快照', async (kind) => {
@@ -463,9 +497,73 @@ describe('真实工作区文件与通用工具', () => {
     await expect(f.execute({ type: 'read_skill', name: '../evil' })).rejects.toThrow('不存在')
     expect(f.environment.policy.fileAccess).toBe('workspace-write')
   })
+  it('内置导出技能默认可见，同名自定义技能保留原有内容', async () => {
+    const f = await fixture()
+    f.environment.bundledSkillRoot = bundledSkillRoot
+    const name = 'markdown-to-pdf'
+    expect((await f.execute({ type: 'read_skill', name })).value).toMatchObject({
+      path: join(bundledSkillRoot, name, 'SKILL.md'),
+    })
+    const custom = join(f.environment.skillRoots[0]!, name)
+    await mkdir(custom, { recursive: true })
+    await writeFile(join(custom, 'SKILL.md'), '自定义导出约定')
+    expect((await f.execute({ type: 'list_skills' })).value).toMatchObject({
+      skills: [{ name, source: f.environment.skillRoots[0] }],
+    })
+    expect((await f.execute({ type: 'read_skill', name })).value).toMatchObject({
+      text: '自定义导出约定',
+    })
+  })
 })
 
 describe.skipIf(process.platform !== 'win32')('项目内依赖的真实Windows Job与受限Shell', () => {
+  it('内置技能在工作区权限下带图和公式导出，重复调用保留既有输出', async () => {
+    const f = await fixture()
+    const png = await sharp({
+      create: { width: 8, height: 8, channels: 3, background: '#06f' },
+    })
+      .png()
+      .toBuffer()
+    const source = [
+      '<!-- 源稿注释 -->',
+      '# 数学文稿',
+      '负细空格与后续变量 $\\sin\\!x$。',
+      '二项式与括号幂后紧邻变量 $\\dbinom{n}{k} (pe^{it})^kq^{n-k}$，以及括号下标 $[x]_{i}j$。',
+      '由此可得\n$$\n\\frac{1}{2}\n$$\n于是\n$$\n\\frac{1}{2}+\\frac{1}{2}=1\n$$',
+      `![图](data:image/png;base64,${png.toString('base64')})`,
+      '```{=typst}\n#不能执行的排版指令\n```',
+    ].join('\n\n')
+    await writeFile(join(f.workspace, '源稿.md'), source)
+    const renderer = join(bundledSkillRoot, 'markdown-to-pdf', 'render.mjs')
+    const execute = (input: string, output: string) =>
+      f.execute({
+        type: 'run_command',
+        command: `& ${quote(process.execPath)} ${quote(renderer)} ${quote(input)} ${quote(output)}; exit $LASTEXITCODE`,
+      })
+    const result = await execute('源稿.md', '成果.pdf')
+    const stderr = () => readFile(join(f.environment.stateDirectory, 'stderr'), 'utf8')
+    expect(result.value, await stderr()).toMatchObject({ exitCode: 0, enforcement: 'partial' })
+    const report = JSON.parse(await readFile(join(f.environment.stateDirectory, 'stdout'), 'utf8'))
+    expect(report).toMatchObject({ pages: 1, formulas: 5, images: 1 })
+    const originalPdf = await readFile(join(f.workspace, '成果.pdf'))
+    expect(originalPdf.subarray(0, 5).toString()).toBe('%PDF-')
+    expect((await execute('源稿.md', '成果.pdf')).value).toMatchObject({ exitCode: 1 })
+    expect(await stderr()).toContain('输出已存在')
+    expect(await readFile(join(f.workspace, '成果.pdf'))).toEqual(originalPdf)
+    expect(await readFile(join(f.workspace, '源稿.md'), 'utf8')).toBe(source)
+    await writeFile(join(f.workspace, '公式有误.md'), '$\\不存在的命令$')
+    expect((await execute('公式有误.md', '不应生成.pdf')).value).toMatchObject({ exitCode: 1 })
+    expect(await stderr()).toContain('Could not convert TeX math')
+    await writeFile(join(f.workspace, '外部插图.md'), '![图片](https://example.invalid/image.png)')
+    expect((await execute('外部插图.md', '不应生成.pdf')).value).toMatchObject({ exitCode: 1 })
+    expect(await stderr()).toContain('Could not fetch resource')
+    expect((await readdir(f.workspace)).sort()).toEqual([
+      '公式有误.md',
+      '外部插图.md',
+      '成果.pdf',
+      '源稿.md',
+    ])
+  }, 45_000)
   it.each(['workspace-write', 'full-access'] as const)(
     'PowerShell %s 中文日志保持 UTF-8，进度不混入错误流',
     async (fileAccess) => {
@@ -500,6 +598,20 @@ describe.skipIf(process.platform !== 'win32')('项目内依赖的真实Windows J
       /EACCES|EPERM/,
     )
     await expect(stat(join(f.root, 'outside.txt'))).rejects.toMatchObject({ code: 'ENOENT' })
+  }, 30_000)
+  it('免审批模式的命令工作目录越界时提供可修正的参数错误，且不启动命令', async () => {
+    const f = await fixture()
+    f.environment.policy.approval = 'never'
+    const command =
+      "Set-Content -LiteralPath marker.txt -Value '已运行' -Encoding UTF8 -ErrorAction Stop"
+    await expect(f.execute({ type: 'run_command', command, cwd: f.root })).rejects.toThrow(
+      '命令未启动，请省略cwd',
+    )
+    await expect(stat(join(f.root, 'marker.txt'))).rejects.toMatchObject({ code: 'ENOENT' })
+    await expect(stat(join(f.workspace, 'marker.txt'))).rejects.toMatchObject({ code: 'ENOENT' })
+    const result = await f.execute({ type: 'run_command', command })
+    expect(result.value).toMatchObject({ exitCode: 0, enforcement: 'partial' })
+    expect((await readFile(join(f.workspace, 'marker.txt'), 'utf8')).trim()).toBe('已运行')
   }, 30_000)
   it('超过旧5MiB的输出直接落盘，命令正常完成而非超限被杀', async () => {
     const f = await fixture()

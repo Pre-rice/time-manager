@@ -3,12 +3,11 @@ import { readFileSync } from 'node:fs'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { MockLanguageModelV4 } from 'ai/test'
 import { eq } from 'drizzle-orm'
 import { ELEARNING_TARGET, type FudanSession } from '@tm/shared/elearning/fetch'
-import { parseCourseTablePage } from '@tm/shared/fudan'
-import { coursesOfTerm, matchCurrentTerm, parseCourses } from '@tm/shared/elearning'
+import { FudanFetchError, parseCourseTablePage } from '@tm/shared/fudan'
 import {
   agentArtifacts,
   agentDevices,
@@ -28,15 +27,19 @@ import { AgentExecutionsService } from '../src/services/agent/executions.js'
 import { AgentMaterialsService } from '../src/services/agent/materials.js'
 import { AgentMemoryService } from '../src/services/agent/memory.js'
 import { AgentTasksService } from '../src/services/agent/tasks.js'
+import { AgentUploadsService } from '../src/services/agent/uploads.js'
 import { AgentWorksService } from '../src/services/agent/works.js'
 import { CredentialsService } from '../src/services/credentials.js'
 import { FudanSyncService } from '../src/services/fudanSync.js'
+import { JobsService, LEASE_MS } from '../src/services/jobs.js'
+import { SemestersService } from '../src/services/semesters.js'
 import {
   createTestActor,
   deleteTestActor,
   flushBackground,
   hasDatabase,
   makeTestDeps,
+  stubElearningFetch,
   testDb,
   type TestActor,
 } from './helpers.js'
@@ -442,6 +445,7 @@ describe.skipIf(!hasDatabase)('自动作业来源：真实数据库，学校与�
     expect(continued.workRevision).toBe(original!.workRevision + 1)
     expect(continued.status).toBe('needs_input')
     expect(continued.error).toBeNull()
+    expect(continued.messages[0]?.role).toBe('user')
     expect(continued.messages.at(-1)?.text).toBe('本轮处理结果保留。')
     const work = await new AgentWorksService(f.deps).get(f.actor.userId, continued.workItemId!)
     expect(work.scopes).toContainEqual({ kind: 'course', key: source.courseId })
@@ -452,7 +456,9 @@ describe.skipIf(!hasDatabase)('自动作业来源：真实数据库，学校与�
       inputSnapshot: before.inputSnapshot,
     })
     const preserved = await tasks.get(f.actor.userId, f.id)
-    expect(preserved.messages).toEqual(original!.messages)
+    const [stored] = await testDb.select().from(agentTasks).where(eq(agentTasks.id, f.id))
+    expect(stored?.messages).toEqual(original!.messages)
+    expect(preserved.messages).toEqual(original!.messages.slice(1))
     expect(preserved.superseded).toBe(true)
   }, 90_000)
 
@@ -503,6 +509,81 @@ describe.skipIf(!hasDatabase)('自动作业来源：真实数据库，学校与�
     expect(f.counts().calls).toBe(0)
   }, 60_000)
 
+  it('已完成执行的作业保留原状态，同时记录学校提交和后续要求变化', async () => {
+    const f = await setup()
+    await f.tick()
+    await f.automations.tick({ userId: f.actor.userId })
+    const finished = await f.get()
+    expect(finished.status).toBe('finished')
+
+    f.data.detail.submission = { workflow_state: 'graded', submitted_at: '2026-11-06T00:00:00Z' }
+    f.data.detail.locked_for_user = true
+    await expect(f.sources.sync(f.actor.userId)).resolves.toEqual([])
+    expect(await f.get()).toMatchObject({
+      status: finished.status,
+      reason: finished.reason,
+      endedAt: finished.endedAt,
+      latestSnapshot: { completed: true, lockedForUser: true, submissionState: 'graded' },
+    })
+
+    f.data.detail.description = '<p>老师补充了新版要求</p>'
+    await expect(f.sources.sync(f.actor.userId)).resolves.toEqual([])
+    expect(await f.get()).toMatchObject({
+      status: 'source_changed',
+      inputSnapshot: finished.inputSnapshot,
+      endedAt: finished.endedAt,
+    })
+    expect(f.counts().calls).toBe(1)
+  }, 60_000)
+
+  it('学校回执早于调度回写时，仍保留已完成的执行', async () => {
+    const f = await setup()
+    await f.tick()
+    expect((await f.get()).status).toBe('running')
+    const [finished] = await testDb.select().from(agentTasks).where(eq(agentTasks.id, f.id))
+    expect(finished).toMatchObject({ status: 'needs_input', stopRequestedAt: null, error: null })
+
+    f.data.detail.submission = { workflow_state: 'graded', submitted_at: '2026-11-06T00:00:00Z' }
+    f.data.detail.locked_for_user = true
+    await expect(f.sources.sync(f.actor.userId)).resolves.toEqual([])
+    await f.automations.tick({ userId: f.actor.userId })
+
+    expect(await f.get()).toMatchObject({
+      status: 'finished',
+      reason: null,
+      endedAt: expect.any(String),
+      latestSnapshot: { completed: true, lockedForUser: true, submissionState: 'graded' },
+    })
+    expect(await testDb.select().from(agentTasks).where(eq(agentTasks.id, f.id))).toEqual([
+      finished,
+    ])
+    expect(f.counts().calls).toBe(1)
+  }, 60_000)
+
+  it('并发同步已记录学校锁定时，旧回读不能允许助手继续执行', async () => {
+    const f = await setup(true)
+    await f.tick()
+    expect((await f.get()).latestSnapshot?.lockedForUser).toBe(false)
+
+    const read = f.session.fetchJson
+    let synchronized = false
+    f.session.fetchJson = async (url, description) => {
+      const result = await read(url, description)
+      if (!synchronized && url.includes('/assignments/34?')) {
+        synchronized = true
+        f.data.detail.locked_for_user = true
+        await expect(f.sources.sync(f.actor.userId)).resolves.toEqual([])
+      }
+      return result
+    }
+
+    await expect(
+      f.sources.checkTask(f.actor.userId, f.id, new AbortController().signal),
+    ).rejects.toThrow('学校作业要求、提交状态或开工资格已变化')
+    expect(await f.get()).toMatchObject({ latestSnapshot: { lockedForUser: true } })
+    expect(f.counts().calls).toBe(1)
+  }, 60_000)
+
   it('来源字段缺失中断本次运行并保留原因，重复调度不重试；其他账号不能刷新', async () => {
     const f = await setup()
     const other = await createTestActor()
@@ -545,6 +626,55 @@ describe.skipIf(!hasDatabase)('自动作业来源：真实数据库，学校与�
     ).toEqual(notice)
   }, 60_000)
 
+  it.each([false, true])(
+    '登记任务前教师改版（暂时锁定：%s）直接使用最新要求，原对话没有改版通知',
+    async (locked) => {
+      const f = await setup()
+      let enter!: () => void
+      let release!: () => void
+      const entered = new Promise<void>((resolve) => {
+        enter = resolve
+      })
+      const blocked = new Promise<void>((resolve) => {
+        release = resolve
+      })
+      const attachments = vi
+        .spyOn(AgentUploadsService.prototype, 'attachments')
+        .mockImplementationOnce(async () => {
+          enter()
+          await blocked
+          return []
+        })
+      const pending = f.tick()
+      let originalVersion: string | undefined
+      try {
+        await entered
+        const before = await f.get()
+        expect(before.status).toBe('starting')
+        originalVersion = before.inputSnapshot?.version
+        f.data.detail.description += '<p>开工前更新了实验要求</p>'
+        f.data.detail.locked_for_user = locked
+        await expect(f.sources.sync(f.actor.userId)).resolves.toEqual([])
+      } finally {
+        release()
+        attachments.mockRestore()
+      }
+      await pending
+      expect(f.counts().calls).toBe(0)
+      if (locked) f.data.detail.locked_for_user = false
+      await f.tick()
+      const current = await f.get()
+      expect(current.inputSnapshot?.version).toBe(current.latestSnapshot?.version)
+      expect(current.inputSnapshot?.version).not.toBe(originalVersion)
+      expect(f.counts().calls).toBe(1)
+      const history = await new AgentTasksService(f.deps).conversation(f.actor.userId, {
+        conversationId: f.saved.rule.conversationId,
+      })
+      expect(history.tasks.map(({ id }) => id)).toEqual([f.id])
+    },
+    60_000,
+  )
+
   it('学校鉴权失败中断本次运行，后续定时扫描不反复尝试凭据', async () => {
     const f = await setup()
     let attempts = 0
@@ -574,6 +704,139 @@ describe.skipIf(!hasDatabase)('自动作业来源：真实数据库，学校与�
     expect(message.text).not.toContain('fixture-school-password')
   }, 60_000)
 
+  it.each(['撤销规则', '同时开工', '同步确认锁定'])(
+    '%s后，先前尚未完成的核验失败不再中断作业或报告失败',
+    async (change) => {
+      const f = await setup()
+      const read = f.session.fetchJson
+      let begin!: () => void
+      let release!: () => void
+      const entered = new Promise<void>((resolve) => {
+        begin = resolve
+      })
+      const blocked = new Promise<void>((resolve) => {
+        release = resolve
+      })
+      f.session.fetchJson = async () => {
+        f.session.fetchJson = read
+        begin()
+        await blocked
+        throw new Error('先前的学校核验未能返回')
+      }
+      const pending = f.tick().then(
+        () => null,
+        (error: unknown) => error,
+      )
+      try {
+        await entered
+        if (change === '撤销规则') {
+          await f.automations.revoke(f.actor.userId, f.saved.rule.id)
+        } else if (change === '同时开工') {
+          await f.tick()
+        } else {
+          f.data.detail.locked_for_user = true
+          await expect(f.sources.sync(f.actor.userId)).resolves.toEqual([])
+        }
+      } finally {
+        release()
+      }
+      expect(await pending).toBeNull()
+      const run = await f.get()
+      expect(run.status).toBe(
+        change === '撤销规则' ? 'revoked' : change === '同时开工' ? 'running' : 'waiting',
+      )
+      if (change === '同步确认锁定') expect(run.latestSnapshot?.lockedForUser).toBe(true)
+      expect(f.counts().calls).toBe(change === '同时开工' ? 1 : 0)
+      const history = await new AgentTasksService(f.deps).conversation(f.actor.userId, {
+        conversationId: f.saved.rule.conversationId,
+      })
+      expect(
+        history.tasks.flatMap((task) => task.messages.map((message) => message.text)).join('\n'),
+      ).not.toContain('先前的学校核验未能返回')
+    },
+    60_000,
+  )
+
+  it.each([1, 3])(
+    '学校临时不可用 %s 次时，有限重试后开工或保留失败原因',
+    async (failures) => {
+      const f = await setup()
+      const original = f.session.fetchJson
+      let attempts = 0
+      f.session.fetchJson = async (url, context) => {
+        if (url.includes('/assignments/34?') && ++attempts <= failures)
+          throw new FudanFetchError('学校作业接口返回 503', { status: 503 })
+        return original(url, context)
+      }
+      if (failures === 1) {
+        await f.tick()
+        // 开工核验重试成功后，首次模型调用前还会重新核验一次。
+        expect(attempts).toBe(3)
+        expect((await f.get()).status).toBe('running')
+        expect(f.counts().calls).toBe(1)
+      } else {
+        await expect(f.tick()).rejects.toThrow('学校作业接口返回 503')
+        expect(attempts).toBe(3)
+        expect(await f.get()).toMatchObject({ status: 'interrupted', startedAt: null })
+        await f.tick()
+        expect(attempts).toBe(3)
+        expect(f.counts().calls).toBe(0)
+        const history = await new AgentTasksService(f.deps).conversation(f.actor.userId, {
+          conversationId: f.saved.rule.conversationId,
+        })
+        expect(history.tasks).toHaveLength(1)
+        expect(history.tasks[0]?.messages[0]?.text).toContain('学校作业接口返回 503')
+      }
+    },
+    60_000,
+  )
+
+  it('开工条件通过后，首次模型前的学校连接故障恢复后才执行', async () => {
+    const f = await setup()
+    const original = f.session.fetchJson
+    let reads = 0
+    f.session.fetchJson = async (url, context) => {
+      if (url.includes('/assignments/34?') && ++reads === 2)
+        throw new FudanFetchError('学校作业接口返回 503', { status: 503 })
+      return original(url, context)
+    }
+    await f.tick()
+    expect(reads).toBe(3)
+    expect(f.counts().calls).toBe(1)
+    await f.automations.tick({ userId: f.actor.userId })
+    expect((await f.get()).status).toBe('finished')
+  }, 60_000)
+
+  it('一份作业的开工核验失败后，同一轮继续启动其他作业', async () => {
+    const f = await setup()
+    const otherRule = await f.automations.create(f.actor.userId, {
+      id: randomUUID(),
+      definition: {
+        ...f.saved.rule.definition,
+        source: { ...source, assignmentId: '35' },
+      },
+    })
+    const otherRunId = otherRule.runs[0]!.id
+    f.session.fetchJson = async (url) => {
+      if (url.includes('/assignments/34?')) throw new Error('第一份作业的附件不可访问')
+      if (url.includes('/assignments/35?')) {
+        return {
+          ...detail(),
+          id: 35,
+          html_url: `${ELEARNING_TARGET.baseUrl}/courses/12/assignments/35`,
+        }
+      }
+      return file()
+    }
+
+    await expect(f.tick()).rejects.toThrow('第一份作业的附件不可访问')
+    await flushBackground()
+    expect((await f.get()).status).toBe('interrupted')
+    const [started] = await testDb.select().from(agentTasks).where(eq(agentTasks.id, otherRunId))
+    expect(started?.userId).toBe(f.actor.userId)
+    expect(f.counts().calls).toBe(1)
+  }, 60_000)
+
   it('晚到的旧观察不能覆盖较新的输入版本', async () => {
     const f = await setup()
     const old = (await readAssignmentSnapshot(f.session, source)).snapshot
@@ -584,7 +847,85 @@ describe.skipIf(!hasDatabase)('自动作业来源：真实数据库，学校与�
     expect((await f.get()).latestSnapshot!.version).toBe(latest.version)
   }, 60_000)
 
-  it('正常教务同步入口检测已结束作业的新要求，原对话只新增一次通知', async () => {
+  it.each([false, true])(
+    '同一份作业有多个跟踪实例时只核对一次（上游失败=%s）',
+    async (fail) => {
+      const f = await setup()
+      const second = await f.automations.create(f.actor.userId, {
+        id: randomUUID(),
+        definition: f.saved.rule.definition,
+      })
+      const read = f.session.fetchJson
+      const visited: string[] = []
+      f.session.fetchJson = async (url, context) => {
+        visited.push(new URL(url).pathname)
+        if (fail) throw new Error('作业详情临时不可访问')
+        return read(url, context)
+      }
+      const failures = await f.sources.sync(f.actor.userId)
+      expect(visited).toEqual(
+        fail
+          ? ['/api/v1/courses/12/assignments/34']
+          : ['/api/v1/courses/12/assignments/34', '/api/v1/files/56'],
+      )
+      if (fail) {
+        expect(failures).toMatchObject([
+          { itemRef: '12/34', message: expect.stringContaining('作业详情临时不可访问') },
+        ])
+        return
+      }
+      expect(failures).toEqual([])
+      const original = await f.get()
+      const repeated = (await f.automations.get(f.actor.userId, second.rule.id)).runs[0]!
+      expect(original.latestSnapshot).not.toBeNull()
+      expect(repeated.latestSnapshot).toEqual(original.latestSnapshot)
+    },
+    60_000,
+  )
+
+  it('学校作业详情返回时同步已被接管，不改变旧成果或发送改版通知', async () => {
+    const f = await setup()
+    await f.tick()
+    await f.automations.tick({ userId: f.actor.userId })
+    const before = await f.get()
+    expect(before.status).toBe('finished')
+    const jobs = new JobsService(f.deps)
+    const { run } = await jobs.acquire(f.actor.userId, 'daily_sync', 'manual', 'elearning')
+    await new SemestersService(f.deps).save(f.actor.userId, {
+      externalId: '527',
+      name: '测试学期',
+      startDate: '2025-01-01',
+      endDate: '2030-01-01',
+      weekCount: 18,
+    })
+    f.deps.elearningFetch = stubElearningFetch
+    f.data.detail.description += '<p>旧同步返回的改版正文</p>'
+    const read = f.session.fetchJson
+    f.session.fetchJson = async (url, context) => {
+      if (url.includes('/assignments/34?')) {
+        await testDb
+          .update(jobRuns)
+          .set({ startedAt: new Date(Date.now() - LEASE_MS - 1000) })
+          .where(eq(jobRuns.id, run.id))
+        expect((await jobs.acquire(f.actor.userId, 'daily_sync', 'manual')).alreadyRunning).toBe(
+          false,
+        )
+      }
+      return read(url, context)
+    }
+
+    const sync = new FudanSyncService(f.deps)
+    expect(await sync.run(f.actor.userId, run.id, 'elearning')).toMatchObject({
+      status: 'failed',
+      errorSummary: expect.stringContaining('租约'),
+    })
+    expect(await f.get()).toEqual(before)
+    expect(
+      await testDb.select().from(agentTasks).where(eq(agentTasks.userId, f.actor.userId)),
+    ).toHaveLength(1)
+  }, 60_000)
+
+  it('每轮同步共用一次 eLearning 认证，已结束作业的变化只通知一次', async () => {
     const f = await setup()
     await f.tick()
     await f.automations.tick({ userId: f.actor.userId })
@@ -598,45 +939,61 @@ describe.skipIf(!hasDatabase)('自动作业来源：真实数据库，学校与�
         'utf8',
       ),
     )
-    const courses = parseCourses(
-      JSON.parse(
-        readFileSync(
-          new URL(
-            '../../../packages/shared/src/elearning/__fixtures__/courses.json',
-            import.meta.url,
-          ),
-          'utf8',
+    const courses = JSON.parse(
+      readFileSync(
+        new URL(
+          '../../../packages/shared/src/elearning/__fixtures__/courses.json',
+          import.meta.url,
         ),
+        'utf8',
       ),
     )
-    const term = matchCurrentTerm(courses, { startDate: '2026-09-06', endDate: '2027-01-09' })!
     f.deps.fudanFetch = async () => ({
       semesters: page.semesters.map((semester) => ({ ...semester, weekCount: 18 })),
       currentSemesterId: page.currentSemesterId,
       courses: [],
       exams: [],
       unscheduledExams: [],
+      papers: [],
       periods: [],
     })
-    f.deps.elearningFetch = async () => ({
-      term,
-      availableTerms: [term],
-      courses: coursesOfTerm(courses, term.id),
-      assignments: [],
-    })
+    let authentications = 0
+    let assignmentLists = 0
+    delete f.deps.elearningFetch
+    f.deps.elearningAuthenticate = async () => {
+      authentications++
+      return {
+        ...f.session,
+        fetchJsonPage: async (url) => {
+          if (url.includes('/assignments?')) {
+            assignmentLists++
+            return { body: [], nextUrl: null }
+          }
+          return { body: courses, nextUrl: null }
+        },
+      }
+    }
     f.data.detail.description += '<p>同步时发现的新要求</p>'
     const sync = new FudanSyncService(f.deps)
     for (let count = 0; count < 2; count++) {
-      const lease = await sync.start(f.actor.userId, 'manual')
+      const lease = await sync.start(f.actor.userId, 'manual', count === 0 ? 'full' : 'elearning')
+      expect(lease.alreadyRunning).toBe(false)
       await flushBackground()
       expect(
         (await testDb.select().from(jobRuns).where(eq(jobRuns.id, lease.run.id)))[0]!.status,
       ).toBe('success')
+      expect(authentications).toBe(count + 1)
     }
+    expect(assignmentLists).toBeGreaterThan(1)
     expect((await f.get()).status).toBe('source_changed')
+    const reports = await testDb
+      .select()
+      .from(agentTasks)
+      .where(eq(agentTasks.userId, f.actor.userId))
     expect(
-      await testDb.select().from(agentTasks).where(eq(agentTasks.userId, f.actor.userId)),
-    ).toHaveLength(2)
+      reports.filter((row) => row.messages[0]?.text.includes('学校作业的正文、附件或要求有变化')),
+    ).toHaveLength(1)
+    expect(reports.filter((row) => row.messages[0]?.text.includes('首份教务安排'))).toHaveLength(1)
     expect(f.counts().calls).toBe(1)
   }, 90_000)
 
@@ -645,17 +1002,42 @@ describe.skipIf(!hasDatabase)('自动作业来源：真实数据库，学校与�
     const fetchJson = f.session.fetchJson
     let reads = 0
     f.session.fetchJson = async (url, stage) => {
-      if (url.includes('/assignments/') && ++reads === 2)
+      if (url.includes('/assignments/')) {
+        reads++
         f.data.detail.description += '<p>读取时老师更新正文</p>'
+      }
       return fetchJson(url, stage)
     }
     await expect(f.materials.acquire(f.actor.userId, 'elearning|527|12|34', f.run)).rejects.toThrow(
       '实际取得的作业资料与开工输入不同',
     )
+    expect(reads).toBe(1)
     expect((await f.get()).status).toBe('source_changed')
     expect(
       await testDb.select().from(agentMaterials).where(eq(agentMaterials.userId, f.actor.userId)),
     ).toHaveLength(0)
+  }, 90_000)
+
+  it('首次获取只读一次学校正文，回读已经保存的资料仍核对学校新版', async () => {
+    const f = await materialSetup()
+    const fetchJson = f.session.fetchJson
+    const reads: string[] = []
+    f.session.fetchJson = async (url, stage) => {
+      reads.push(url)
+      return fetchJson(url, stage)
+    }
+    const target = 'elearning|527|12|34'
+    const material = await f.materials.acquire(f.actor.userId, target, f.run)
+    expect(reads.filter((url) => url.includes('/assignments/'))).toHaveLength(1)
+    expect(reads.filter((url) => url.includes('/files/'))).toHaveLength(1)
+    f.data.detail.description += '<p>保存后更新正文</p>'
+    await expect(f.materials.acquire(f.actor.userId, target, f.run)).rejects.toThrow(
+      '学校作业要求、提交状态或开工资格已变化',
+    )
+    expect((await f.get()).status).toBe('source_changed')
+    expect(await f.materials.read(f.actor.userId, material.id as string)).toMatchObject({
+      text: expect.stringContaining('按要求完成实验'),
+    })
   }, 90_000)
 
   it.each(['下载前', '下载中'])(

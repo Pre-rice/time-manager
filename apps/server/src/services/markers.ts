@@ -18,7 +18,7 @@
  * 且包含「调休上班日」（某个周六要上班）。预设过期会让**错的放假日**
  * 让人以为能休息 —— 那比没有预设更糟。
  */
-import { and, asc, eq, gte, isNull, lt, or } from 'drizzle-orm'
+import { and, asc, eq, gte, isNull, lt, ne, or } from 'drizzle-orm'
 import { calendarMarkers } from '../db/schema.js'
 import type { CalendarMarker, MarkerKind } from '@tm/shared/contracts'
 import { ValidationError } from '../lib/errors.js'
@@ -174,7 +174,7 @@ export class MarkersService {
    *
    * 判断依据是**库里现存预设的版本号**，与 `PRESET_VERSION` 不同才重写：
    *   - 版本相同 → 一条写 SQL 都不发（这是常态路径，不能每次请求都全表重写）
-   *   - 版本不同 → 删掉全部旧预设再写入新的
+   *   - 版本不同 → 同一事务替换旧版本预设
    *
    * 用「删 + 插」而不是 upsert：预设过期时**旧的必须消失**。
    * 只 upsert 的话，去年那份里今年不存在的日期会永远留着 ——
@@ -191,8 +191,6 @@ export class MarkersService {
 
     if (existing[0]?.version === PRESET_VERSION) return { written: 0 }
 
-    await this.db.delete(calendarMarkers).where(isNull(calendarMarkers.userId))
-
     const values = PRESET_MARKERS.map((m) => ({
       userId: null,
       // 预设立场：当日 UTC 00:00（既有约定，见 schema.ts 里 calendar_markers.date 的注释），
@@ -203,7 +201,22 @@ export class MarkersService {
       presetVersion: PRESET_VERSION,
     }))
 
-    await this.db.insert(calendarMarkers).values(values)
-    return { written: values.length }
+    // 并发首次加载时，只移除旧版本，已被同版本请求写入的行由唯一索引去重。
+    const [, inserted] = await this.db.batch([
+      this.db
+        .delete(calendarMarkers)
+        .where(
+          and(isNull(calendarMarkers.userId), ne(calendarMarkers.presetVersion, PRESET_VERSION)),
+        ),
+      this.db
+        .insert(calendarMarkers)
+        .values(values)
+        .onConflictDoNothing({
+          target: [calendarMarkers.date, calendarMarkers.kind],
+          where: isNull(calendarMarkers.userId),
+        })
+        .returning({ id: calendarMarkers.id }),
+    ])
+    return { written: inserted.length }
   }
 }

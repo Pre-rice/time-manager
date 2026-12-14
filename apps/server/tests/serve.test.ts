@@ -15,7 +15,7 @@ vi.mock('@hono/node-server', async (importOriginal) => {
   }
 })
 vi.mock('../src/app.js', () => ({
-  createDepsFromEnv: () => ({}),
+  createDepsFromEnv: () => ({ env: {} }),
   createApp: () => ({
     fetch: async (incoming: Request) =>
       Response.json({ size: (await incoming.arrayBuffer()).byteLength }),
@@ -23,12 +23,7 @@ vi.mock('../src/app.js', () => ({
 }))
 vi.mock('../src/services/agent/automations.js', () => ({
   AgentAutomationsService: class {
-    async tick() {}
-  },
-}))
-vi.mock('../src/services/agent/tasks.js', () => ({
-  AgentTasksService: class {
-    async wakeSchoolTools() {}
+    async maintain() {}
   },
 }))
 
@@ -57,7 +52,7 @@ describe('常驻入口的文件传输边界', () => {
       for (const result of interval.mock.results)
         if (result.type === 'return') clearInterval(result.value)
       interval.mockRestore()
-      if (server)
+      if (server?.listening)
         await new Promise<void>((resolve, reject) => {
           server!.close((error) => (error ? reject(error) : resolve()))
           server!.closeAllConnections()

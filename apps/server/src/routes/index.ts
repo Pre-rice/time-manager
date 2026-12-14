@@ -16,6 +16,7 @@ import { agentRoutes } from './agent.js'
 import { agentExecutionRoutes } from './agentExecution.js'
 import { agentAutomationRoutes } from './agentAutomation.js'
 import { agentSchoolRoutes } from './agentSchool.js'
+import { feishuRoutes } from './feishu.js'
 import type { AppVariables } from '../types.js'
 
 /**
@@ -76,6 +77,7 @@ export const routes = new Hono<{ Variables: AppVariables }>()
   .route('/api/v1', agentExecutionRoutes)
   .route('/api/v1', agentAutomationRoutes)
   .route('/api/v1', agentSchoolRoutes)
+  .route('/api/v1', feishuRoutes)
   .route('/api/cron', cronRoutes)
 
 /**

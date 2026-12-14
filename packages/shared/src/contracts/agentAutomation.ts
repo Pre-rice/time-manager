@@ -84,7 +84,9 @@ export const agentAutomationTargetSchema = z.strictObject({
   workspaceId: z.uuid(),
   workspace: z.strictObject({ id: z.uuid(), path: z.string().min(1) }),
   policy: agentToolPolicySchema,
+  temporaryImport: z.literal(true).optional(),
 })
+export type AgentAutomationTarget = z.infer<typeof agentAutomationTargetSchema>
 
 export const agentAutomationRuleSchema = z.object({
   id: z.uuid(),
@@ -133,9 +135,7 @@ export type AgentAutomationRun = z.infer<typeof agentAutomationRunSchema>
 export const agentAutomationDraftSchema = z.strictObject({
   id: z.uuid(),
   previousId: z.uuid().optional(),
-  definition: agentAutomationDefinitionSchema.safeExtend({
-    outputPath: agentAutomationDefinitionSchema.shape.outputPath.unwrap(),
-  }),
+  definition: agentAutomationDefinitionSchema,
   target: agentAutomationTargetSchema,
 })
 export type AgentAutomationDraft = z.infer<typeof agentAutomationDraftSchema>
@@ -154,6 +154,8 @@ export const agentAutomationStateSchema = z.object({
 export const reviseAgentAutomationDraftSchema = z.strictObject({
   id: z.uuid(),
   clientUpdatedAt: isoTime,
-  definition: agentAutomationDraftSchema.shape.definition,
+  definition: agentAutomationDefinitionSchema.safeExtend({
+    outputPath: agentAutomationDefinitionSchema.shape.outputPath.unwrap(),
+  }),
 })
 export type ReviseAgentAutomationDraft = z.infer<typeof reviseAgentAutomationDraftSchema>

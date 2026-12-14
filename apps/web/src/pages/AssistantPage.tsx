@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import Markdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import type { AiCredentialStatus } from '@tm/shared/contracts'
@@ -14,8 +14,10 @@ import {
 } from '../components/assistant/AssistantEnvironment.js'
 import { AssistantFiles } from '../components/assistant/AssistantFiles.js'
 import { AssistantAutomation } from '../components/assistant/AssistantAutomation.js'
-import { useAssistant, schoolActive } from '../components/useAssistant.js'
+import { useAssistant } from '../components/useAssistant.js'
 import { AssistantSchoolSubmission } from '../components/assistant/AssistantSchoolSubmission.js'
+import { AssistantSchoolIntake } from '../components/assistant/AssistantSchoolIntake.js'
+import { AssistantFeishuChange } from '../components/assistant/AssistantFeishuChange.js'
 import {
   AssistantConversations,
   useAssistantConversations,
@@ -111,8 +113,12 @@ function AssistantThread({
   const userScroll = useRef(false)
   const scrollTop = useRef(0)
   const prepend = useRef<{ top: number; height: number } | null>(null)
-  const activeTask = chat.tasks.findLast((task) => task.status === 'running' || schoolActive(task))
+  const activeTask = chat.tasks.findLast((task) => task.status === 'running')
+  const sending = chat.outbox.some((turn) => turn.error === null)
   const stopButton = !!activeTask && !text.trim() && !environment.files.length
+  const turns = [...chat.tasks, ...chat.outbox].sort(
+    (a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id),
+  )
 
   useLayoutEffect(() => {
     const element = thread.current
@@ -123,16 +129,16 @@ function AssistantThread({
     }
     element.scrollTop = follow.current && !selected ? element.scrollHeight : scrollTop.current
     scrollTop.current = element.scrollTop
-  }, [visible, chat.tasks, chat.error, chat.loadingOlder, selected])
+  }, [visible, chat.tasks, chat.outbox, chat.error, chat.loadingOlder, selected])
 
-  async function send() {
+  function send() {
     const message = text.trim()
     if (!message || chat.busy || !credential?.configured || !environment.ready) return
-    const attachments = environment.files.map((file) => file.id)
+    const files = environment.files.flatMap((file) => (file.artifact ? [file.artifact] : []))
     follow.current = true
-    if (await chat.send(message, 'execute', { executionTarget: environment.target, attachments })) {
-      setText((current) => (current.trim() === message ? '' : current))
-      environment.sent(attachments)
+    if (chat.send(message, 'execute', environment.target, files)) {
+      setText('')
+      environment.sent(files.map((file) => file.id))
       setSelected(null)
     }
   }
@@ -202,14 +208,42 @@ function AssistantThread({
               正在读取对话…
             </p>
           )}
-          {!chat.loading && !chat.error && chat.tasks.length === 0 && (
+          {!chat.loading && !chat.error && turns.length === 0 && (
             <div className={styles.welcome}>
               <h2>想怎么安排时间？</h2>
             </div>
           )}
-          {chat.tasks.map((task) => {
+          {turns.map((task) => {
+            if ('input' in task)
+              return (
+                <article key={task.id} className={styles.turn}>
+                  <div className={styles.userMessage}>
+                    <MessageAttachments files={task.files} />
+                    <div className={styles.text}>{task.input.message}</div>
+                  </div>
+                  <div className={styles.assistantMessage}>
+                    {task.error === null ? (
+                      <div className={styles.process} role="status">
+                        思考中…
+                      </div>
+                    ) : (
+                      <>
+                        <FormError message={task.error} />
+                        <button
+                          type="button"
+                          className="btn-plain"
+                          disabled={chat.busy}
+                          onClick={() => void chat.retrySend(task.input)}
+                        >
+                          重试发送
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </article>
+              )
             const lastUser = task.messages.findLastIndex((message) => message.role === 'user')
-            const history = task.messages.slice(0, lastUser)
+            const history = task.messages.slice(0, Math.max(0, lastUser))
             const user = task.messages[lastUser]
             const answer = task.messages
               .slice(lastUser + 1)
@@ -245,12 +279,26 @@ function AssistantThread({
                 <div className={styles.assistantMessage}>
                   <AssistantProcess task={task} />
                   {reply && <Reply text={reply} />}
+                  {Object.entries(task.result?.feishuChanges ?? {}).map(([draftId, change]) => (
+                    <AssistantFeishuChange
+                      key={draftId}
+                      change={change}
+                      expired={task.superseded === true || Date.now() - Date.parse(task.createdAt) >= 86_400_000}
+                      onConfirm={() => chat.confirmFeishuChange(task.id, draftId)}
+                    />
+                  ))}
                   <AssistantSchoolSubmission
                     task={task}
-                    busy={chat.busy}
+                    actions={chat.schoolActions}
                     onAction={chat.school}
-                    error={chat.errorTaskId === task.id ? chat.error : null}
                   />
+                  {task.schoolIntake && (
+                    <AssistantSchoolIntake
+                      card={task.schoolIntake}
+                      superseded={task.superseded === true}
+                      onConfirm={() => chat.confirmSchoolIntake(task.id, task.schoolIntake!.id)}
+                    />
+                  )}
                   <AssistantAutomation
                     task={task}
                     devices={environment.devices}
@@ -278,6 +326,7 @@ function AssistantThread({
                     }}
                     onRevise={chat.revise}
                     onApply={chat.apply}
+                    onDismiss={chat.dismiss}
                     onEdit={chat.edit}
                     onAction={chat.action}
                     requestError={chat.errorTaskId === task.id ? chat.error : null}
@@ -294,7 +343,7 @@ function AssistantThread({
         onSubmit={(event) => {
           event.preventDefault()
           if (stopButton) stop()
-          else void send()
+          else send()
         }}
       >
         <div className={styles.composerInner}>
@@ -335,7 +384,7 @@ function AssistantThread({
                 if (event.nativeEvent.isComposing) return
                 if (event.key === 'Enter' && !event.shiftKey) {
                   event.preventDefault()
-                  void send()
+                  send()
                 }
                 if (
                   event.key === 'Escape' &&
@@ -379,7 +428,9 @@ function AssistantThread({
               <button
                 type="submit"
                 className={styles.sendButton}
-                aria-label={chat.busy ? '正在提交' : stopButton ? '停止' : '发送'}
+                aria-label={
+                  sending ? '正在发送' : chat.busy ? '正在处理' : stopButton ? '停止' : '发送'
+                }
                 disabled={
                   chat.busy ||
                   (!stopButton && (!text.trim() || !credential?.configured || !environment.ready))
@@ -429,7 +480,7 @@ function MessageAttachments({
   ) : null
 }
 
-function Reply({ text }: { text: string }) {
+const Reply = memo(function Reply({ text }: { text: string }) {
   return (
     <div className={styles.richText} data-agent-reply>
       <Markdown
@@ -456,4 +507,4 @@ function Reply({ text }: { text: string }) {
       </Markdown>
     </div>
   )
-}
+})

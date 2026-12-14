@@ -7,7 +7,7 @@ import type { AppDeps, AgentModelState, AgentPendingCall } from '../../types.js'
 import { StateConflictError, ValidationError } from '../../lib/errors.js'
 import { runInBackground } from '../../lib/background.js'
 import { FudanSyncService } from '../fudanSync.js'
-import { JobsService, LEASE_MS as SYNC_LEASE_MS } from '../jobs.js'
+import { JobsService, LEASE_MS as SYNC_LEASE_MS, type SchoolSyncScope } from '../jobs.js'
 import { AgentExecutionsService } from './executions.js'
 import { memoryContextGuard } from './context.js'
 import { automationGuard } from './automationPolicy.js'
@@ -35,17 +35,20 @@ function commandDiagnostic(output: unknown) {
     return null
   for (const log of [value.logs?.stderr?.text, value.logs?.stdout?.text]) {
     if (!log) continue
+    // Python 和 Node 的异常末行使用 TypeError 等具体类型。保留类型，忽略堆栈位置。
+    const exception = log.match(/^(?:[\w.]+)?(?:Error|Exception):[ \t]+[^\r\n]+$/gm)?.at(-1)
+    if (exception) return exception.trim()
     const message = /(?:^|[ \t:])error:[ \t]*([^\r\n]+)/im.exec(log)?.[1]?.trim()
     if (message) return message
   }
   return null
 }
 
-export function taskRequirementsGuard(userId: string, id: string, allowFinishedAutomation=false) {
+export function taskRequirementsGuard(userId: string, id: string, allowFinishedAutomation = false) {
   return sql`exists(select 1 from agent_tasks t join agent_work_items w
     on w.id = t.work_item_id and w.user_id = t.user_id and w.revision = t.work_revision
     where t.id = ${id}::uuid and t.user_id = ${userId}::uuid and not t.superseded)
-    and ${memoryContextGuard(id, userId)} and ${automationGuard(userId, id,allowFinishedAutomation)}`
+    and ${memoryContextGuard(id, userId)} and ${automationGuard(userId, id, allowFinishedAutomation)}`
 }
 
 export function addUsage(a: AgentQueryResponse['usage'], b: AgentQueryResponse['usage']) {
@@ -128,6 +131,7 @@ export class AgentToolDispatch {
       )
     const results = []
     let failures = state.consecutiveFailures
+    let batchFailure: { value: unknown } | null = null
     let terminal: string | null = null
     const messages: ModelMessage[] = [...state.messages]
     const trace = [...state.trace]
@@ -183,6 +187,7 @@ export class AgentToolDispatch {
         and t.run_token = ${row.runToken}::uuid and t.status = 'running' and t.stop_requested_at is null and t.run_expires_at is null)
         and ${taskRequirementsGuard(row.userId, row.id)}`
       let value: unknown
+      let modelValue: unknown
       let failed: boolean
       if (call.permission?.status === 'pending') return this.waiting(row, '等待本次操作授权')
       if (call.permission?.status === 'denied') {
@@ -191,6 +196,7 @@ export class AgentToolDispatch {
           error: '用户拒绝本次操作。此操作没有执行，不得换工具绕过；可以继续处理其他已授权事项。',
         }
       } else if (call.spec.kind === 'sync_fudan') {
+        const scope = call.spec.scope ?? 'full'
         if (
           trace.some(
             ({ name, output }) =>
@@ -202,7 +208,7 @@ export class AgentToolDispatch {
             error: '本条用户消息已尝试同步，不能重复派发。请根据前一次结果继续或报告原因。',
           }
         } else if (!call.syncRunId) {
-          await this.linkSync(row, state, call, guard)
+          await this.linkSync(row, state, call, guard, scope)
           return this.current(row)
         } else {
           const jobs = new JobsService(this.deps)
@@ -215,15 +221,30 @@ export class AgentToolDispatch {
             run = await jobs.readSyncRun(row.userId, call.syncRunId)
           }
           if (run?.status === 'running') return this.current(row)
-          failed = run?.status !== 'success'
+          if (run?.scope === 'academic' || run?.semesterDiscoveryPending || (scope === 'full' && run?.scope === 'elearning')) {
+            await this.linkSync(row, state, call, guard, scope)
+            return this.current(row)
+          }
+          failed = scope === 'elearning' ? !run?.elearningSucceeded : run?.status !== 'success'
+          let reasons =
+            failed && run
+              ? await jobs.syncFailureReasons(
+                  run.id, scope === 'elearning' ? 'fudan_elearning' : undefined,
+                )
+              : []
+          if (failed && run?.scope === 'full' && scope === 'elearning' && reasons.length === 0)
+            reasons = await jobs.syncFailureReasons(run.id)
+          const status = run?.status ?? 'unknown'
           value = {
-            status: run?.status ?? 'unknown',
+            scope,
+            status: failed ? (status === 'success' ? 'failed' : status) : 'success',
+            ...(status === 'partial' && !failed ? { overallStatus: status } : {}),
             finishedAt: run?.finishedAt ?? null,
             stats: run?.stats ?? null,
             ...(failed
               ? {
                   error: run?.errorSummary ?? '未取得本次同步的成功结果。',
-                  reasons: run ? await jobs.syncFailureReasons(run.id) : [],
+                  reasons,
                 }
               : {}),
           }
@@ -246,6 +267,11 @@ export class AgentToolDispatch {
         }
         failed = downloaded.status === 'failed'
         value = downloaded.status === 'succeeded' ? downloaded.value : { error: downloaded.error }
+        if (downloaded.status === 'succeeded') {
+          const { id, name, contentType, size, sha256, state, downloadUrl } = downloaded.value
+          // 模型只接收可直接用于导入的文件标识，执行记录保留原始回执。
+          modelValue = { artifactId: id, name, contentType, size, sha256, state, downloadUrl }
+        }
         if (downloaded.status === 'failed' && downloaded.terminal)
           terminal = JSON.stringify(downloaded.error)
       } else {
@@ -346,23 +372,14 @@ export class AgentToolDispatch {
           return this.permission(row, call.id, scope, result.message, true)
         if (errorKind === 'permission' || errorKind === 'uncertain') terminal = result.message
       }
-      const diagnostic = failed ? commandDiagnostic(value) : null
       if (failed) {
         plan = null
         intent = 'preview'
-        if (diagnostic) {
-          failures = 1
-          for (let index = trace.length - 1; index >= 0; index--) {
-            const previous = commandDiagnostic(trace[index]?.output)
-            if (!previous) break
-            if (previous === diagnostic) failures++
-          }
-        } else failures++
-      } else failures = 0
-      if (!terminal && failures >= 3)
-        terminal = diagnostic
-          ? `同一命令诊断已出现3次，已停止本轮：${diagnostic.slice(0, 400)}`
-          : `工具连续失败3次，已停止；最后错误：${JSON.stringify(value)}`
+        batchFailure = { value }
+      } else {
+        failures = 0
+        batchFailure = null
+      }
       // 查询前由服务端发起的同步只写过程和结果，不生成虚假的模型工具消息。
       if (state.messages.length > 0 || call.spec.kind !== 'sync_fudan') {
         messages.push({
@@ -371,10 +388,10 @@ export class AgentToolDispatch {
             {
               type: 'tool-result',
               toolCallId: call.toolCallId,
-              toolName,
+              toolName: call.modelToolName ?? toolName,
               output: {
                 type: failed ? 'error-json' : 'json',
-                value: JSON.parse(JSON.stringify(value)),
+                value: JSON.parse(JSON.stringify(modelValue ?? value)),
               },
             },
           ],
@@ -394,6 +411,27 @@ export class AgentToolDispatch {
         step: state.stepOffset - 1,
         details: failed ? value : { output: value },
       })
+    }
+    // 同一响应的多个工具回执收齐后，模型才第一次有机会修正。
+    if (!terminal && batchFailure) {
+      const diagnostic = commandDiagnostic(batchFailure.value)
+      if (diagnostic) {
+        const previousSteps = new Set<number>()
+        for (let index = row.activity.length - 1; index >= 0; index--) {
+          const entry = row.activity[index]!
+          if (!entry.toolCallId || entry.step === undefined) continue
+          if (entry.kind === 'tool_completed') break
+          if (entry.kind !== 'tool_failed') continue
+          const previous = commandDiagnostic(entry.details)
+          if (previous === diagnostic) previousSteps.add(entry.step)
+        }
+        // 有明确诊断的命令单独计数，后续工具参数错误不应继承这个计数。
+        failures = 0
+        if (previousSteps.size >= 2)
+          terminal = `同一命令诊断已出现3次，已停止本轮：${diagnostic.slice(0, 400)}`
+      } else failures++
+      if (failures >= 3)
+        terminal = `工具连续失败3次，已停止；最后错误：${JSON.stringify(batchFailure.value)}`
     }
     if (!eligible || terminal) {
       await this.deps.db
@@ -463,6 +501,7 @@ export class AgentToolDispatch {
     state: AgentModelState,
     call: AgentPendingCall,
     guard: SQL,
+    scope: SchoolSyncScope,
   ) {
     await new JobsService(this.deps).reapExpiredLeases(row.userId, 'daily_sync')
     const index = state.pending.indexOf(call)
@@ -476,8 +515,9 @@ export class AgentToolDispatch {
           select r.id from job_runs r, eligible
           where r.user_id = ${row.userId}::uuid and r.kind = 'daily_sync' and r.status = 'running'
         ), started as (
-          insert into job_runs (id, user_id, kind, trigger, status)
-          select ${call.id}::uuid, ${row.userId}::uuid, 'daily_sync', 'manual', 'running'
+          insert into job_runs (user_id, kind, trigger, status, detail)
+          select ${row.userId}::uuid, 'daily_sync', 'manual', 'running',
+            jsonb_build_object('scope', ${scope}::text)
           from eligible where not exists (select 1 from active)
           on conflict do nothing returning id
         ), chosen as (
@@ -492,7 +532,7 @@ export class AgentToolDispatch {
     ])
     const linked = claim.rows[0]
     if (linked?.created)
-      runInBackground(this.deps, new FudanSyncService(this.deps).run(row.userId, linked.run_id))
+      runInBackground(this.deps, new FudanSyncService(this.deps).run(row.userId, linked.run_id, scope))
   }
 
   private async permission(
@@ -504,7 +544,11 @@ export class AgentToolDispatch {
   ) {
     const state = row.modelState!
     const call = state.pending.find((item) => item.id === callId)!
-    if (call.spec.kind !== 'local_tool' || !state.target)
+    if (
+      call.spec.kind !== 'local_tool' ||
+      call.spec.operation.type === 'open_review_file' ||
+      !state.target
+    )
       throw new StateConflictError('授权步骤不匹配', {})
     const permission: AgentPermission = {
       id: randomUUID(),

@@ -1,6 +1,7 @@
 import type { AgentTask } from '@tm/shared/contracts'
 import { randomUUID } from 'node:crypto'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import { APICallError } from 'ai'
 import { MockLanguageModelV4 } from 'ai/test'
 import { and, eq, sql } from 'drizzle-orm'
 import {
@@ -10,10 +11,13 @@ import {
   type EventCommand,
 } from '@tm/shared/contracts'
 import { createApp } from '../src/app.js'
-import { agentTasks, events } from '../src/db/schema.js'
+import { agentSchoolWorkItems, agentTasks, events, users } from '../src/db/schema.js'
 import { AgentTasksService } from '../src/services/agent/tasks.js'
+import { AgentWorksService } from '../src/services/agent/works.js'
 import { AgentService } from '../src/services/agent.js'
 import { CredentialsService } from '../src/services/credentials.js'
+import { JobsService } from '../src/services/jobs.js'
+import { schoolIntakeRules } from '../src/services/fudanSync/approvals.js'
 import {
   createTestActor,
   deleteTestActor,
@@ -470,6 +474,77 @@ describe.skipIf(!hasDatabase)('助手连续对话：真实数据库与可控模�
     expect(model.doStreamCalls).toHaveLength(3)
   })
 
+  it('流式模型建连失败保留脱敏诊断，且不输出原始请求或自动重试', async () => {
+    const error = Object.assign(new Error('建连超时：conversation-test-key-not-real'), {
+      requestBodyValues: { messages: ['模型请求正文不应出现在错误中'] },
+    })
+    const model = new MockLanguageModelV4({
+      doStream: async () => {
+        throw error
+      },
+    })
+    const { service, flush } = setup(model)
+    const loggedErrors = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const task = await service.message(actor.userId, request('查看安排'))
+      await flush()
+      const failed = await service.get(actor.userId, task.id)
+      const visible = JSON.stringify(failed)
+      expect(failed.status).toBe('failed')
+      expect(failed.error).toContain('建连超时：[已隐藏凭据]')
+      expect(visible).not.toContain('conversation-test-key-not-real')
+      expect(visible).not.toContain('模型请求正文不应出现在错误中')
+      expect(loggedErrors).not.toHaveBeenCalledWith(error)
+      expect(model.doStreamCalls).toHaveLength(1)
+      expect(failed.committedAt).toBeNull()
+    } finally {
+      loggedErrors.mockRestore()
+    }
+  })
+
+  it('设备回执续接时重连尚未打开的模型流，并沿用相同回执', async () => {
+    let calls = 0
+    const model = conversationModel({
+      doGenerate: async () => {
+        if (calls++ === 0)
+          throw new APICallError({
+            message: 'Cannot connect to API: fetch failed',
+            url: 'https://fixture.invalid',
+            requestBodyValues: {},
+            cause: new TypeError('fetch failed', {
+              cause: Object.assign(new Error('连接重置'), { code: 'ECONNRESET' }),
+            }),
+          })
+        return final()
+      },
+    })
+    const { deps } = setup(model)
+    const onActivity = vi.fn(async () => {})
+    const result = await new AgentService(deps).query(
+      actor.userId,
+      '继续处理文件',
+      undefined,
+      undefined,
+      {
+        history: [],
+        resumeMessages: [{ role: 'user', content: '继续处理文件' }],
+        priorTools: [{ name: 'local_tool', input: {}, output: { outcome: 'succeeded' } }],
+        tools: () => ({}),
+        onOutput: async () => {},
+        onActivity,
+      },
+    )
+    expect(result.status).toBe('completed')
+    expect(model.doStreamCalls).toHaveLength(2)
+    expect(model.doStreamCalls[0]?.prompt).toEqual(model.doStreamCalls[1]?.prompt)
+    expect(result.tools).toEqual([])
+    expect(onActivity).toHaveBeenCalledWith(
+      expect.objectContaining({
+        details: { modelReconnect: true, attempt: 1, code: 'ECONNRESET' },
+      }),
+    )
+  })
+
   it('历史工具可查当前账号的旧消息，不能读入另一个账号的记录', async () => {
     const model = conversationModel({
       doGenerate: [call('read_conversation_history', { search: '另外安排一项' }), final()],
@@ -500,6 +575,100 @@ describe.skipIf(!hasDatabase)('助手连续对话：真实数据库与可控模�
     ).toContain('不存在或无权')
   })
 
+  it('模型只读历史带学校作业标识，读取时不改动其他回合', async () => {
+    const id = randomUUID()
+    const title = '查找隔离历史里的实验写作记录'
+    const { service, flush, deps } = setup(
+      conversationModel({
+        doGenerate: [
+          call('read_conversation_history', { search: title }),
+          call('read_conversation_record', { id }),
+          final(),
+        ],
+      }),
+    )
+    const works = new AgentWorksService(deps)
+    const work = await works.open(actor.userId, { requestId: id, message: title, mode: 'preview' })
+    const source = { kind: 'elearning_assignment', courseId: '901', assignmentId: '902' }
+    await testDb.insert(agentSchoolWorkItems).values({
+      userId: actor.userId,
+      workItemId: work.id,
+      courseId: source.courseId,
+      assignmentId: source.assignmentId,
+    })
+    await testDb.insert(agentTasks).values({
+      id,
+      userId: actor.userId,
+      workItemId: work.id,
+      conversationId: work.conversationId,
+      mode: 'preview',
+      status: 'running',
+      runToken: randomUUID(),
+      runExpiresAt: new Date(0),
+      messages: [{ role: 'user', text: title, requestId: id }],
+    })
+    try {
+      const started = await service.message(actor.userId, request('回看实验写作'))
+      await flush()
+      const task = await service.get(actor.userId, started.id)
+      const page = task.result?.tools.find(({ name }) => name === 'read_conversation_history')
+      expect(page?.output).toMatchObject({ tasks: [{ id, schoolAssignment: source }] })
+      const record = task.result?.tools.find(({ name }) => name === 'read_conversation_record')
+      expect(JSON.parse((record?.output as { content: string }).content)).toMatchObject({
+        id,
+        schoolAssignment: source,
+      })
+      const [persisted] = await testDb.select().from(agentTasks).where(eq(agentTasks.id, id))
+      expect(persisted?.status).toBe('running')
+    } finally {
+      await testDb.delete(agentTasks).where(eq(agentTasks.id, id))
+      await testDb.delete(agentSchoolWorkItems).where(eq(agentSchoolWorkItems.workItemId, work.id))
+    }
+  })
+
+  it('直接回答飞书追问时，模型可以按来源读取通知并给出未保存的草稿', async () => {
+    const id = randomUUID()
+    const original = '班会安排在下周一，时刻待定。'
+    const question = '这条通知里的安排缺少明确时刻。请告诉我具体时间。'
+    const model = conversationModel({
+      doGenerate: [
+        call('read_conversation_record', { id }),
+        propose('班会', 'preview'),
+        final(),
+      ],
+    })
+    const { service, flush, deps } = setup(model)
+    const conversation = await new AgentWorksService(deps).main(actor.userId)
+    await testDb.insert(agentTasks).values({
+      id,
+      userId: actor.userId,
+      conversationId: conversation.id,
+      mode: 'preview',
+      source: 'feishu',
+      status: 'needs_input',
+      summary: `飞书群「通知群」的通知 ${question}`,
+      messages: [{ role: 'assistant', text: `${question}\n\n    ${original}`, requestId: id }],
+    })
+
+    const started = await service.message(actor.userId, request('下午三点，开一个小时'))
+    await flush()
+    const task = await service.get(actor.userId, started.id)
+    const initial = model.doStreamCalls[0]?.prompt.flatMap(({ content }) =>
+      Array.isArray(content) ? content.filter((part) => part.type === 'text').map(({ text }) => text) : [],
+    )
+    const index = initial?.find((entry) => entry.startsWith(`{"id":"${id}"`))
+    expect(index && JSON.parse(index)).toMatchObject({ id, source: 'feishu', workItemId: null })
+    const record = task.result?.tools.find(({ name }) => name === 'read_conversation_record')
+    expect(JSON.parse((record?.output as { content: string }).content)).toMatchObject({
+      id,
+      source: 'feishu',
+      messages: [{ text: expect.stringContaining(original) }],
+    })
+    expect(task.status).toBe('preview')
+    expect(task.committedAt).toBeNull()
+    expect(await live('班会')).toHaveLength(0)
+  })
+
   it('新历史接口必须登录，契约错误明确返回，外人游标被拒绝', async () => {
     const app = createApp(makeTestDeps())
     expect((await app.request('/api/v1/agent/conversation')).status).toBe(401)
@@ -526,6 +695,176 @@ describe.skipIf(!hasDatabase)('助手连续对话：真实数据库与可控模�
         })
       ).status,
     ).toBe(400)
+  })
+
+  it('对话查询上次教务同步状态，直接返回既有失败，没有要求先查新', async () => {
+    const model = conversationModel({
+      doGenerate: [call('get_school_sync_status', {}), final()],
+    })
+    const { service, flush, deps } = setup(model)
+    const jobs = new JobsService(deps)
+    const run = await jobs.acquire(actor.userId, 'daily_sync', 'manual')
+    await jobs.finish(run.run.id, 'failed', { errorSummary: '教务暂不可用' })
+    const task = await service.message(actor.userId, request('查一下上次复旦教务同步的结果'))
+    await flush()
+    const result = await service.get(actor.userId, task.id)
+    expect(result.result?.tools).toMatchObject([
+      { name: 'get_school_sync_status', output: { lastRun: { id: run.run.id, status: 'failed' } } },
+    ])
+    expect(model.doStreamCalls).toHaveLength(2)
+  })
+
+  it('对话分别报告单独的学校批次，已有学校凭据也不启动查新', async () => {
+    const user = await createTestActor()
+    actors.push(user)
+    const model = conversationModel({
+      doGenerate: [
+        call('get_school_sync_status', { scope: 'elearning' }),
+        call('get_school_sync_status', { scope: 'academic' }),
+        call('get_school_sync_status', {}),
+        final(),
+      ],
+    })
+    const { service, flush, deps } = setup(model)
+    const fetchSchool = vi.fn(async () => {
+      throw new Error('状态查询不应访问学校')
+    })
+    deps.fudanFetch = fetchSchool
+    deps.elearningFetch = fetchSchool
+    const jobs = new JobsService(deps)
+    const assignments = await jobs.acquire(user.userId, 'daily_sync', 'cron', 'elearning')
+    await jobs.recordFailure(assignments.run.id, {
+      source: 'fudan_elearning',
+      stage: 'fetch',
+      message: '作业平台暂不可用',
+    })
+    await jobs.finish(assignments.run.id, 'failed')
+    const academic = await jobs.acquire(user.userId, 'daily_sync', 'cron', 'academic')
+    await jobs.finish(academic.run.id, 'success', { stats: { awaitingSemester: 1 } })
+    const credentials = new CredentialsService(deps)
+    await credentials.putAi(user.userId, { apiKey: 'conversation-test-key-not-real' })
+    await credentials.putFudan(user.userId, { username: 'status-fixture', password: 'fixture-only' })
+
+    const task = await service.message(
+      user.userId,
+      request('上次 eLearning 和教务同步怎么样？全量的也说一下。'),
+    )
+    await flush()
+    const result = await service.get(user.userId, task.id)
+    expect(result.result?.tools.map(({ output }) => output)).toMatchObject([
+      {
+        scope: 'elearning',
+        lastRun: { id: assignments.run.id, status: 'failed' },
+        failures: [{ message: '作业平台暂不可用' }],
+      },
+      {
+        scope: 'academic',
+        lastRun: { id: academic.run.id, stats: { awaitingSemester: 1 } },
+        failures: [],
+      },
+      { scope: 'full', lastRun: null, running: false, failures: [] },
+    ])
+    expect(fetchSchool).not.toHaveBeenCalled()
+  })
+
+  it('对话设置教务录入方式，先展示草稿，账号本人确认后独立生效', async () => {
+    const model = conversationModel({ doGenerate: [
+      call('get_school_intake', {}),
+      call('prepare_school_intake', {
+        changes: [
+          { kind: 'exam', mode: 'confirm' },
+          { kind: 'paper', mode: 'confirm' },
+        ],
+      }),
+      final(),
+    ] })
+    const { service, flush, deps } = setup(model)
+    const input = request('帮我把教务考试和论文都改成先确认')
+    const task = await service.message(actor.userId, input)
+    await flush()
+    const ready = await service.get(actor.userId, task.id)
+    expect(ready.result?.tools.map(({ name }) => name)).toEqual(['get_school_intake', 'prepare_school_intake'])
+    const card = ready.schoolIntake
+    expect(card).toMatchObject({ type: 'policy', mode: 'confirm', appliedAt: null })
+    expect((await schoolIntakeRules(testDb, actor.userId)).map(({ mode }) => mode))
+      .toEqual(['automatic', 'automatic', 'automatic'])
+    const app = createApp(deps)
+    const confirm = (headers: TestActor['headers']) => app.request(`/api/v1/agent/tasks/${task.id}/school-intake/confirm`, {
+      method: 'POST', headers, body: JSON.stringify({ cardId: card!.id }),
+    })
+    expect((await confirm(other.headers)).status).toBe(404)
+    const response = await confirm(actor.headers)
+    expect(response.status).toBe(200)
+    expect(agentTaskResponseSchema.parse(await response.json()).task.schoolIntake?.appliedAt).toBeTruthy()
+    expect((await confirm(actor.headers)).status).toBe(200)
+    expect(await schoolIntakeRules(testDb, actor.userId)).toMatchObject([
+      { kind: 'course', mode: 'automatic', revision: 0 },
+      { kind: 'exam', mode: 'confirm', revision: 1 },
+      { kind: 'paper', mode: 'confirm', revision: 1 },
+    ])
+  })
+
+  it('一句话调整不同类别的教务录入方式，同一确认原子保存并可重复读取', async () => {
+    const user = await createTestActor()
+    actors.push(user)
+    const model = conversationModel({
+      doGenerate: [
+        call('prepare_school_intake', {
+          changes: [
+            { kind: 'course', mode: 'confirm' },
+            { kind: 'exam', mode: 'automatic' },
+            { kind: 'paper', mode: 'confirm' },
+          ],
+        }),
+        final(),
+      ],
+    })
+    const { service, flush, deps } = setup(model)
+    await new CredentialsService(deps).putAi(user.userId, {
+      apiKey: 'conversation-test-key-not-real',
+    })
+    const original = [
+      { kind: 'course', mode: 'automatic', revision: 0 },
+      { kind: 'exam', mode: 'confirm', revision: 1 },
+      { kind: 'paper', mode: 'automatic', revision: 0 },
+    ] as const
+    await testDb
+      .update(users)
+      .set({ schoolIntake: [...original] })
+      .where(eq(users.id, user.userId))
+    const task = await service.message(
+      user.userId,
+      request('课表和论文等我确认，考试直接放进日历。'),
+    )
+    await flush()
+    const card = (await service.get(user.userId, task.id)).schoolIntake
+    expect(card).toMatchObject({
+      type: 'policy',
+      before: original,
+      mode: { course: 'confirm', exam: 'automatic', paper: 'confirm' },
+      appliedAt: null,
+    })
+    expect(await schoolIntakeRules(testDb, user.userId)).toEqual(original)
+
+    const app = createApp(deps)
+    const confirm = () =>
+      app.request(`/api/v1/agent/tasks/${task.id}/school-intake/confirm`, {
+        method: 'POST',
+        headers: user.headers,
+        body: JSON.stringify({ cardId: card!.id }),
+      })
+    const receipts = await Promise.all([confirm(), confirm()])
+    for (const receipt of receipts) {
+      expect(receipt.status).toBe(200)
+      expect(
+        agentTaskResponseSchema.parse(await receipt.json()).task.schoolIntake?.appliedAt,
+      ).toBeTruthy()
+    }
+    expect(await schoolIntakeRules(testDb, user.userId)).toEqual([
+      { kind: 'course', mode: 'confirm', revision: 1 },
+      { kind: 'exam', mode: 'automatic', revision: 2 },
+      { kind: 'paper', mode: 'confirm', revision: 1 },
+    ])
   })
 
   it('原位改稿不写日程；审批精确保存改稿，模型不再调用，重试不重复添加', async () => {

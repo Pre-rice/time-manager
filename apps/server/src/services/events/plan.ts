@@ -123,7 +123,7 @@ export class EventPlan {
     }
   }
 
-  apply(command: EventCommand): StoredEvent {
+  apply(command: EventCommand, creationSource: 'manual' | 'feishu' = 'manual'): StoredEvent {
     if (command.kind === 'create') {
       if (this.rows.has(command.id))
         throw new ValidationError('新建日程 id 重复', { id: command.id })
@@ -142,7 +142,7 @@ export class EventPlan {
         durationMin: input.durationMin ?? null,
         tzid: input.tzid ?? this.deps.tz.tzid,
         rrule: input.rrule ?? null,
-        source: 'manual',
+        source: creationSource,
         externalId: null,
         userModified: false,
         missingFromSource: false,

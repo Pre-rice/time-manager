@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { and, eq, sql, type SQL } from 'drizzle-orm'
 import {
+  AGENT_RUNNER_TEMPORARY_IMPORT_VERSION,
   agentExecutionClaimSchema,
   agentExecutionSchema,
   agentRunnerControlSchema,
@@ -41,16 +42,23 @@ export const currentExecutionRequirements = sql`(exists(select 1 from agent_work
     join agent_automation_rules rule on rule.id = ar.rule_id and rule.user_id = ar.user_id
     where t.work_item_id = e.work_item_id and t.work_revision = e.work_revision and t.user_id = e.user_id
       and (rule.revoked_at is not null or ar.status not in ('starting','running')
-        or (rule.definition->'source' is not null and (ar.input_snapshot is null
+        or ((ar.source is not null or rule.definition->'source' is not null) and (ar.input_snapshot is null
           or ar.input_snapshot->>'version' is distinct from ar.latest_snapshot->>'version'
           or ar.latest_snapshot->>'completed' is distinct from 'false'
           or ar.latest_snapshot->>'lockedForUser' is distinct from 'false')))))`
-const currentRequirements = currentExecutionRequirements
+const reviewFile = sql`e.spec->'operation'->>'type' = 'open_review_file'`
+const currentRequirements = sql`(case when ${reviewFile} then
+  e.status <> 'queued' or e.created_at > now() - interval '30 seconds'
+  else ${currentExecutionRequirements} end)`
 
 const matchesToolPolicy = (capabilities: SQL) => sql`(e.spec->>'kind' <> 'local_tool' or (
   ${capabilities}->'tools'->>'executor' = 'windows-job'
   and ${capabilities}->'tools'->>'fileAccess' = e.spec->'policy'->>'fileAccess'
-  and ${capabilities}->'tools'->>'approval' = e.spec->'policy'->>'approval'))`
+  and ${capabilities}->'tools'->>'approval' = e.spec->'policy'->>'approval'
+  and (e.spec->'operation'->>'type' <> 'open_review_file'
+    or ${capabilities}->>'opensReviewFiles' = 'true')
+  and (e.spec->'operation'->>'temporary' is distinct from 'true'
+    or ${capabilities}->>'runnerVersion' = ${AGENT_RUNNER_TEMPORARY_IMPORT_VERSION})))`
 
 const matchesCapabilities = (capabilities: SQL) => sql`(
   (e.spec->'workspace'->>'id' is null or exists(select 1 from jsonb_array_elements(${capabilities}->'workspaces') workspace
@@ -85,7 +93,9 @@ export class AgentExecutionsService {
           then case when e.status = 'queued' then 'invalidated' else 'stop_requested' end
         else 'unknown' end,
       stop_requested_at = case when not ${currentRequirements} then coalesce(e.stop_requested_at,now()) else e.stop_requested_at end,
-      reason = case when not ${currentRequirements} then '工作要求或适用约定已变化'
+      ended_at = case when ${reviewFile} and e.status = 'queued' then now() else e.ended_at end,
+      reason = case when ${reviewFile} and e.status = 'queued' then '设备未及时打开文件，请确认设备空闲后重试'
+        when not ${currentRequirements} then '工作要求或适用约定已变化'
         when exists(select 1 from agent_devices d where d.id = e.device_id and d.revoked_at is not null) then '设备绑定已撤销'
         else '设备租约过期，结果未知；不会自动重跑' end
       where e.user_id = ${userId}::uuid and e.ended_at is null and (
@@ -195,7 +205,7 @@ export class AgentExecutionsService {
     return { received: true as const }
   }
 
-  async claim(identity: AgentDeviceIdentity) {
+  async claim(identity: AgentDeviceIdentity, temporaryExecutions?: string[]) {
     const results = await executionTransaction(this.deps, identity.userId, [
       this.settle(identity.userId),
       sql`
@@ -211,10 +221,33 @@ export class AgentExecutionsService {
       where e.id in (select id from eligible) returning e.id
     `,
       sql`select id from agent_devices d where ${deviceCredentialGuard(identity)}`,
+      ...(temporaryExecutions?.length
+        ? [
+            sql`
+          select e.id from agent_executions e join agent_devices d on d.id = e.device_id
+          where e.id in (select value::uuid from jsonb_array_elements_text(${JSON.stringify(temporaryExecutions)}::jsonb))
+            and ${deviceCredentialGuard(identity)} and e.user_id = d.user_id
+            and e.status in ('succeeded','failed') and e.ended_at is not null
+            and (e.spec->'operation'->>'type' = 'run_command'
+              or (e.spec->'operation'->>'type' = 'import_artifact'
+                and e.spec->'operation'->>'temporary' = 'true'))
+            and ${currentRequirements} and ${capabilitiesMatch}
+            and exists(select 1 from agent_tasks t where t.user_id = e.user_id
+              and t.work_item_id = e.work_item_id and t.work_revision = e.work_revision
+              and t.status = 'running' and not t.superseded and t.stop_requested_at is null
+              and (t.run_expires_at is null or t.run_expires_at > now()))
+        `,
+          ]
+        : []),
     ])
     if (!results[3]!.rows[0]) throw new UnauthorizedError('设备凭据已撤销')
     const id = results[2]!.rows[0]?.['id'] as string | undefined
-    return { claim: id ? await this.claimView(identity, id) : null }
+    return {
+      claim: id ? await this.claimView(identity, id) : null,
+      ...(temporaryExecutions === undefined
+        ? {}
+        : { retainTemporaryExecutions: results[4]?.rows.map((row) => row['id'] as string) ?? [] }),
+    }
   }
 
   private async claimView(identity: AgentDeviceIdentity, id: string) {
@@ -256,11 +289,15 @@ export class AgentExecutionsService {
     const results = await executionTransaction(this.deps, identity.userId, [
       this.settle(identity.userId),
       sql`
-      update agent_executions e set lease_expires_at = now() + ${RUNNER_LEASE_SECONDS} * interval '1 second'
-      from agent_devices d where e.id = ${id}::uuid and e.attempt_id = ${attemptId}::uuid
-        and e.device_id = d.id and e.user_id = d.user_id and ${deviceCredentialGuard(identity)}
-        and e.status = 'running' and e.stop_requested_at is null and e.lease_expires_at > now()
-        and ${currentRequirements} returning e.lease_expires_at
+      with renewed as (
+        update agent_executions e set lease_expires_at = now() + ${RUNNER_LEASE_SECONDS} * interval '1 second'
+        from agent_devices d where e.id = ${id}::uuid and e.attempt_id = ${attemptId}::uuid
+          and e.device_id = d.id and e.user_id = d.user_id and ${deviceCredentialGuard(identity)}
+          and e.status = 'running' and e.stop_requested_at is null and e.lease_expires_at > now()
+          and ${currentRequirements} returning e.device_id, e.lease_expires_at
+      )
+      update agent_devices d set last_seen_at = now()
+      from renewed where d.id = renewed.device_id returning renewed.lease_expires_at
     `,
       sql`select e.status,e.lease_expires_at from agent_executions e join agent_devices d on d.id = e.device_id
       where e.id = ${id}::uuid and e.attempt_id = ${attemptId}::uuid and e.user_id = d.user_id

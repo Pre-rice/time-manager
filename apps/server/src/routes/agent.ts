@@ -27,6 +27,9 @@ import { AgentMaterialsService } from '../services/agent/materials.js'
 import { AgentWorksService } from '../services/agent/works.js'
 import { AgentMemoryService } from '../services/agent/memory.js'
 import { AgentUploadsService } from '../services/agent/uploads.js'
+import { AgentFeishuDrafts } from '../services/agent/feishuDrafts.js'
+import { SchoolIntakeApprovals } from '../services/fudanSync/approvals.js'
+import { JobsService } from '../services/jobs.js'
 import {
   agentUploadInputSchema,
   agentArtifactResponseSchema,
@@ -37,6 +40,41 @@ import type { AppVariables } from '../types.js'
 
 /** 日程助手的连续对话、状态与执行控制，不复用旧提取占位端点。 */
 export const agentRoutes = new Hono<{ Variables: AppVariables }>()
+  .post(
+    '/agent/tasks/:id/school-intake/confirm',
+    requireAuth,
+    zValidator('param', z.object({ id: z.uuid() }), checkValidation),
+    zValidator('json', z.strictObject({ cardId: z.uuid() }), checkValidation),
+    async (c) => {
+      try {
+        const deps = c.get('deps')
+        const userId = currentUserId(c)
+        const { id } = c.req.valid('param')
+        await new JobsService(deps).reapExpiredLeases(userId, 'daily_sync')
+        await new SchoolIntakeApprovals(deps.db).confirm(userId, id, c.req.valid('json').cardId)
+        return ok(c, agentTaskResponseSchema.parse({ task: await new AgentTasksService(deps).get(userId, id) }))
+      } catch (cause) {
+        return handleServiceError(c, cause)
+      }
+    },
+  )
+  .post(
+    '/agent/tasks/:id/feishu/confirm',
+    requireAuth,
+    zValidator('param', z.object({ id: z.uuid() }), checkValidation),
+    zValidator('json', z.strictObject({ draftId: z.uuid() }), checkValidation),
+    async (c) => {
+      try {
+        const deps = c.get('deps')
+        const userId = currentUserId(c)
+        const { id } = c.req.valid('param')
+        await new AgentFeishuDrafts(deps).confirm(userId, id, c.req.valid('json').draftId)
+        return ok(c, agentTaskResponseSchema.parse({ task: await new AgentTasksService(deps).get(userId, id) }))
+      } catch (cause) {
+        return handleServiceError(c, cause)
+      }
+    },
+  )
   .post(
     '/agent/uploads',
     requireAuth,
@@ -362,6 +400,24 @@ export const agentRoutes = new Hono<{ Variables: AppVariables }>()
     async (c) => {
       try {
         const task = await new AgentTasksService(c.get('deps')).apply(
+          currentUserId(c),
+          c.req.valid('param').id,
+          c.req.valid('json').clientUpdatedAt,
+        )
+        return ok(c, agentTaskResponseSchema.parse({ task }))
+      } catch (cause) {
+        return handleServiceError(c, cause)
+      }
+    },
+  )
+  .post(
+    '/agent/tasks/:id/dismiss',
+    requireAuth,
+    zValidator('param', z.object({ id: z.uuid() }), checkValidation),
+    zValidator('json', agentApplyRequestSchema, checkValidation),
+    async (c) => {
+      try {
+        const task = await new AgentTasksService(c.get('deps')).dismissFeishuDraft(
           currentUserId(c),
           c.req.valid('param').id,
           c.req.valid('json').clientUpdatedAt,

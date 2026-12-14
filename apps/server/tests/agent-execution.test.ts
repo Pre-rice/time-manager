@@ -559,6 +559,26 @@ describe.skipIf(!hasDatabase)(`设备与执行资格${hasDatabase ? '' : `：${S
     expect((await f.executions.get(f.actor.userId, f.input.id)).reason).toContain('工作区')
   })
 
+  it('运行中的有效续租刷新在线时间，伪造尝试不刷新', async () => {
+    const f = await setup()
+    await f.create()
+    const { claim } = await f.executions.claim(f.identity)
+    const stale = new Date(Date.now() - 60_000)
+    await testDb
+      .update(agentDevices)
+      .set({ lastSeenAt: stale })
+      .where(eq(agentDevices.id, f.identity.id))
+
+    await expect(f.executions.renew(f.identity, f.input.id, randomUUID())).rejects.toThrow()
+    const devices = new AgentDevicesService(f.deps)
+    expect((await devices.list(f.actor.userId))[0]?.lastSeenAt).toBe(stale.toISOString())
+
+    const renewed = await f.executions.renew(f.identity, f.input.id, claim!.attemptId)
+    expect(renewed.control).toBe('continue')
+    const lastSeen = (await devices.list(f.actor.userId))[0]?.lastSeenAt
+    expect(Date.parse(lastSeen!)).toBeGreaterThan(stale.getTime() + 30_000)
+  })
+
   it('伪造尝试不能续租、保存检查点或混入回执', async () => {
     const f = await setup()
     await f.create()

@@ -27,7 +27,7 @@ describe('助手请求的账号边界与真实失败', () => {
       const request = () =>
         method === 'schoolInventory'
           ? client.assistant.schoolInventory('527', id, 20)
-          : client.assistant.schoolSubmission(id, id, 'approve', '2026-11-17T00:00:00Z')
+          : client.assistant.schoolSubmission(id, 'approve', '2026-11-17T00:00:00Z')
       await expect(request()).rejects.toBe(error)
       let release!: () => void
       const held = new Promise<void>((resolve) => {

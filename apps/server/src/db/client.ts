@@ -1,42 +1,76 @@
-import { neon } from '@neondatabase/serverless'
+import { neon, NeonQueryPromise, types, type NeonQueryFunction } from '@neondatabase/serverless'
 import { drizzle } from 'drizzle-orm/neon-http'
+import pg from 'pg'
 import * as schema from './schema.js'
 
-/**
- * 数据库客户端 —— 全项目**唯一**创建连接的地方。
- *
- * 用 `neon-http` 驱动：HTTP 查询而非 TCP 长连接，为 Serverless 而生，
- * 绕开连接池问题（见 ARCHITECTURE.md 数据节）。
- *
- * 可移植性约定：换数据库只改这个文件。要把 Neon 换成别的 Postgres，
- * 只需把这里的驱动换成 `drizzle-orm/node-postgres` 之类，业务代码不动。
- *
- * ⚠️ 已知代价：`neon-http` **不支持交互式事务**。需要事务时有两个选择：
- *   1. 用 `db.batch([...])`（HTTP 驱动支持的非交互式批量）
- *   2. 换成 `neon-serverless`（WebSocket）驱动，改这个文件一行
- * 本项目把「唯一约束 + UPSERT」作为并发正确性的主要保障（见 ARCHITECTURE.md），
- * 对交互式事务的依赖很低，故先用 neon-http。
- *
- * ⛔ **上面那句「改这个文件一行」是错的 —— 2026-09-18 实测推翻了它。**
- * 换成 WebSocket 驱动之后，`apps/server/src/services/events.ts` 里两处
- * `db.batch([...])`（软删级联、例外行 upsert）**立刻全崩**：`this.db.batch is not a function`，
- * 13 个集成用例当场失败。实测：只有 `drizzle-orm/neon-http` 的 session 有 `batch`；
- * `neon-serverless` 与 `node-postgres` 都没有。
- * 所以**「换驱动」不是一行的事**：要么动核心写入路径，要么碰 drizzle 的私有 API
- * （`query._prepare()` / `mapResult`）—— 后者的形状差别正是 `mapResult` 要处理的。
- * 结论：本文件**保持 neon-http 不动**；要让集成测试跑到本机 Postgres 上，
- * 得先把这件事定下来（见 `docs/PROGRESS.md` 的待办）。
- *
- * （顺带记一条**已验证**的路，免得下次重新试：Neon 官方的 `wsproxy` 确实能让
- * WebSocket 驱动连上本机 Postgres —— 卡点只在 `batch` 这一个方法上。）
- */
 export type Database = ReturnType<typeof createDb>
 
-export function createDb(connectionString: string) {
+/** 连接选择只发生在这里，两种传输共用 Drizzle 的查询构建和结果映射。 */
+export function createDb(connectionString: string, driver: 'neon' | 'postgres' = 'neon') {
   if (!connectionString) {
-    // 不静默退化、不用默认值顶替 —— 没有连接串就是配置错误
     throw new Error('createDb 需要非空的连接串（通常来自 env.DATABASE_URL）')
   }
-  const client = neon(connectionString)
-  return drizzle(client, { schema })
+  return drizzle(
+    driver === 'postgres' ? createPostgresQueryClient(connectionString) : neon(connectionString),
+    { schema },
+  )
+}
+
+/** 实现 Drizzle neon-http 会话所用的两个客户端方法，保留 batch 的原子语义。 */
+function createPostgresQueryClient(connectionString: string) {
+  const pool = new pg.Pool({
+    connectionString,
+    max: 4,
+    connectionTimeoutMillis: 10_000,
+    allowExitOnIdle: true,
+    types,
+  })
+  pool.on('error', (error) => console.error('[postgres] 空闲连接失效', error.name))
+
+  function execute(
+    connection: pg.Pool | pg.PoolClient,
+    statement: string,
+    params: unknown[],
+    arrayMode?: boolean,
+  ) {
+    const config = {
+      text: statement,
+      values: params,
+      rowMode: arrayMode ? ('array' as const) : undefined,
+    }
+    return connection.query(config)
+  }
+
+  function query(statement: string, params: unknown[], opts: { arrayMode?: boolean }) {
+    return new NeonQueryPromise(
+      () => execute(pool, statement, params, opts.arrayMode),
+      { query: statement, params },
+      opts,
+    )
+  }
+
+  async function transaction(queries: ReturnType<typeof query>[]) {
+    const connection = await pool.connect()
+    let discard = false
+    try {
+      await connection.query('BEGIN')
+      const results = []
+      for (const { queryData, opts } of queries) {
+        if (!('query' in queryData)) throw new Error('批量查询需要参数化 SQL')
+        results.push(await execute(connection, queryData.query, queryData.params, opts?.arrayMode))
+      }
+      await connection.query('COMMIT')
+      return results
+    } catch (error) {
+      await connection.query('ROLLBACK').catch(() => {
+        discard = true
+      })
+      throw error
+    } finally {
+      connection.release(discard)
+    }
+  }
+
+  // Drizzle 的声明要求可调用的 Neon SQL 模板，实际会话只使用 query 和 transaction。
+  return { query, transaction } as unknown as NeonQueryFunction<false, false>
 }

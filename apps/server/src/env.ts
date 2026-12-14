@@ -14,10 +14,8 @@ const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']),
 
   // ── 数据库 ──────────────────────────────────────────────────────────────
-  /**
-   * 运行时查询用（Neon **pooler** 连接串，主机名带 `-pooler`）。
-   * 为 Serverless 设计，配合 `neon-http` 驱动绕开连接池问题。
-   */
+  DATABASE_DRIVER: z.enum(['neon', 'postgres']).optional(),
+  /** 运行时查询连接串，由 DATABASE_DRIVER 选择传输方式。 */
   DATABASE_URL: z
     .string()
     .min(1, 'DATABASE_URL 不能为空')
@@ -32,6 +30,8 @@ const envSchema = z.object({
   CREDENTIAL_MASTER_KEY: z.string().min(32, 'CREDENTIAL_MASTER_KEY 至少 32 个字符'),
   /** Vercel Cron 独立密钥；开发期可不配置，但每日入口会明确拒绝执行。 */
   CRON_SECRET: z.string().min(32, 'CRON_SECRET 至少 32 个字符').optional(),
+  FEISHU_APP_ID: z.string().min(1).optional(),
+  FEISHU_APP_SECRET: z.string().min(1).optional(),
 
   // ── 业务 ────────────────────────────────────────────────────────────────
   /**
@@ -68,6 +68,9 @@ export function parseEnv(source: Record<string, string | undefined>): Env {
   }
   if (result.data.NODE_ENV === 'production' && result.data.CRON_SECRET === undefined) {
     throw new Error('环境变量校验失败：\n  - CRON_SECRET: 生产环境必须配置独立的每日调度密钥')
+  }
+  if (Boolean(result.data.FEISHU_APP_ID) !== Boolean(result.data.FEISHU_APP_SECRET)) {
+    throw new Error('环境变量校验失败：FEISHU_APP_ID 与 FEISHU_APP_SECRET 必须同时配置')
   }
   return Object.freeze(result.data)
 }

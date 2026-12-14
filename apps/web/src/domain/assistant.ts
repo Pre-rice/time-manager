@@ -66,7 +66,17 @@ export function processOf(task: AgentTask) {
   for (const entry of task.activity) {
     const schoolActivity =
       entry.details !== null && typeof entry.details === 'object' && 'submissionId' in entry.details
-    if (['started', 'completed', 'verified'].includes(entry.kind) && !schoolActivity) continue
+    const modelReconnect =
+      entry.details !== null &&
+      typeof entry.details === 'object' &&
+      'modelReconnect' in entry.details &&
+      entry.details.modelReconnect === true
+    if (
+      ['started', 'completed', 'verified'].includes(entry.kind) &&
+      !schoolActivity &&
+      !modelReconnect
+    )
+      continue
     if (entry.kind === 'reply') {
       const followedByTool = task.activity.some(
         (other) =>

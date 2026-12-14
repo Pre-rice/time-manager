@@ -1,12 +1,15 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { MockLanguageModelV4 } from 'ai/test'
+import { simulateReadableStream, tool, type ModelMessage } from 'ai'
 import { and, eq } from 'drizzle-orm'
 import { agentQueryResponseSchema } from '@tm/shared/contracts'
+import { z } from 'zod'
 import { createApp } from '../src/app.js'
-import { credentials } from '../src/db/schema.js'
+import { calendarMarkers, credentials } from '../src/db/schema.js'
 import { AgentService } from '../src/services/agent.js'
 import { CredentialsService } from '../src/services/credentials.js'
 import { EventsService } from '../src/services/events.js'
+import { JobsService } from '../src/services/jobs.js'
 import { SemestersService } from '../src/services/semesters.js'
 import { TasksService } from '../src/services/tasks.js'
 import { agentDateContext, createReadTools } from '../src/services/agent/readTools.js'
@@ -151,6 +154,72 @@ describe.skipIf(!hasDatabase)('Agent：真实数据库、模型协议替身', ()
     expect(model.doGenerateCalls).toHaveLength(0)
   })
 
+  it('读取月历的调休和个人标识，排除其他账号并明确未覆盖年份', async () => {
+    await testDb.insert(calendarMarkers).values([
+      { userId: actor.userId, date: new Date('2026-10-09'), kind: 'custom', label: '我的纪念日' },
+      { userId: other.userId, date: new Date('2026-10-09'), kind: 'custom', label: '别人的纪念日' },
+    ])
+    const model = new MockLanguageModelV4({
+      doGenerate: [call('list_calendar_markers', { year: 2026 }), final()],
+    })
+    const depsWithModel = makeTestDeps(testDb, { agentModel: model })
+    const result = await new AgentService(depsWithModel).query(actor.userId, '国庆怎么放假和调休？')
+    expect(result.tools[0]?.output).toMatchObject({
+      year: 2026,
+      nextOffset: null,
+      markers: expect.arrayContaining([
+        { date: '2026-10-01', kind: 'holiday', label: '国庆节放假' },
+        { date: '2026-10-10', kind: 'adjusted_workday', label: '国庆节调休上班' },
+        { date: '2026-10-09', kind: 'custom', label: '我的纪念日' },
+      ]),
+    })
+    expect(JSON.stringify(result.tools)).not.toContain('别人的纪念日')
+    const tools = createReadTools(deps, actor.userId, now, () => {})
+    await expect(
+      tools.list_calendar_markers.execute!(
+        { year: 2999 },
+        { toolCallId: 'uncovered', messages: [], context: {} },
+      ),
+    ).rejects.toThrow('预设只覆盖')
+  })
+
+  it('查询既有全量同步失败和分页，不读取其他账号或诊断原文', async () => {
+    const jobs = new JobsService(deps)
+    const own = await jobs.acquire(actor.userId, 'daily_sync', 'manual')
+    const foreign = await jobs.acquire(other.userId, 'daily_sync', 'manual')
+    await jobs.recordFailure(own.run.id, {
+      source: 'fudan_course',
+      stage: 'fetch',
+      message: '学校暂未返回课表',
+      actual: '教务响应原文',
+    })
+    await jobs.recordFailure(own.run.id, {
+      source: 'fudan_exam',
+      stage: 'parse',
+      message: '缺少考试时间',
+    })
+    await jobs.finish(own.run.id, 'failed')
+    await jobs.finish(foreign.run.id, 'failed', { errorSummary: '别人的学校错误' })
+    const tool = createReadTools(deps, actor.userId, now, () => {}).get_school_sync_status
+    const options = { toolCallId: 'status', messages: [], context: {} }
+    const first = await tool.execute!({ limit: 1 }, options)
+    const second = await tool.execute!({ limit: 1, offset: 1 }, options)
+    expect(first).toMatchObject({
+      lastRun: { id: own.run.id, status: 'failed' },
+      running: false,
+      nextOffset: 1,
+    })
+    expect(second).toMatchObject({ nextOffset: null })
+    expect([first, second]).toEqual(
+      expect.arrayContaining(
+        ['学校暂未返回课表', '缺少考试时间'].map((message) =>
+          expect.objectContaining({ failures: [expect.objectContaining({ message })] }),
+        ),
+      ),
+    )
+    expect(JSON.stringify([first, second])).not.toMatch(/教务响应原文|别人的学校错误/)
+  })
+
   it('真实工具保留取消标记，但计算空档排除它且不读取其他账号', async () => {
     const model = new MockLanguageModelV4({ doGenerate: [call('list_events', dates), final()] })
     const result = await new AgentService(makeTestDeps(testDb, { agentModel: model })).query(
@@ -266,11 +335,150 @@ describe.skipIf(!hasDatabase)('Agent：真实数据库、模型协议替身', ()
       )
       expect(result.status).toBe('completed')
       expect(result.tools[0]?.output).toHaveProperty('error')
+      if (first.content[0]?.type === 'tool-call' && first.content[0].toolName === 'list_events') {
+        const error = (result.tools[0]?.output as { error: unknown }).error
+        expect(error).toMatchObject({
+          name: 'AI_InvalidToolInputError',
+          details: [expect.objectContaining({ path: ['startDate'], message: expect.any(String) })],
+        })
+        expect(JSON.stringify(error)).not.toContain('不存在的日期')
+      }
       expect(JSON.stringify(model.doGenerateCalls[1]?.prompt)).toContain('error-text')
       expect(result.tools[1]?.output).toHaveProperty('instances')
       expect(model.doGenerateCalls).toHaveLength(3)
     }
   })
+
+  it.each(['截断的 JSON', '不符合工具契约的 JSON'])(
+    '%s 不进入过程、模型提示或持久恢复消息，修正后继续执行',
+    async (kind) => {
+      const invalidCommand = '无效命令片段'.repeat(1000)
+      const truncated = kind === '截断的 JSON'
+      const invalid = truncated
+        ? '{"command":"' + invalidCommand
+        : JSON.stringify({ command: [invalidCommand] })
+      const input = { command: 'Write-Output 42' }
+      const replies = [
+        reply(
+          [{ type: 'tool-call', toolCallId: 'invalid', toolName: 'run_command', input: invalid }],
+          truncated ? 'length' : 'tool-calls',
+        ),
+        reply(
+          [
+            {
+              type: 'tool-call',
+              toolCallId: 'corrected',
+              toolName: 'run_command',
+              input: JSON.stringify(input),
+            },
+          ],
+          'tool-calls',
+        ),
+        final(),
+      ]
+      const model = new MockLanguageModelV4({
+        doStream: async () => {
+          const { content, finishReason, usage } = replies.shift()!
+          const part = content[0]!
+          if (part.type !== 'text' && part.type !== 'tool-call') throw new Error('无效流式测试夹具')
+          return {
+            stream: simulateReadableStream({
+              chunks: [
+                ...(part.type === 'text'
+                  ? [
+                      { type: 'text-start' as const, id: 'reply' },
+                      { type: 'text-delta' as const, id: 'reply', delta: part.text },
+                      { type: 'text-end' as const, id: 'reply' },
+                    ]
+                  : [part]),
+                { type: 'finish' as const, finishReason, usage },
+              ],
+            }),
+          }
+        },
+      })
+      const service = new AgentService(makeTestDeps(testDb, { agentModel: model }))
+      const activities: unknown[] = []
+      const draft = {
+        history: [],
+        tools: () => ({
+          run_command: tool({
+            inputSchema: z.object({ command: z.string() }),
+            outputSchema: z.unknown(),
+          }),
+        }),
+        onActivity: async (activity: unknown) => {
+          activities.push(activity)
+        },
+        onOutput: async () => {},
+      }
+      const result = await service.query(actor.userId, '运行测试命令', now, undefined, draft)
+      expect(result.tools).toEqual([
+        {
+          name: 'run_command',
+          input: null,
+          output: {
+            error: {
+              name: 'AI_InvalidToolInputError',
+              message: expect.stringContaining(truncated ? '完整 JSON' : '参数校验失败'),
+              details: truncated
+                ? { name: 'AI_JSONParseError', position: invalid.length }
+                : [expect.objectContaining({ path: ['command'] })],
+            },
+          },
+        },
+      ])
+      const suspension = result.suspension!
+      expect(suspension.calls).toEqual([
+        { toolName: 'run_command', toolCallId: 'corrected', input },
+      ])
+      const resumeMessages: ModelMessage[] = [
+        ...suspension.messages,
+        {
+          role: 'tool',
+          content: [
+            {
+              type: 'tool-result',
+              toolCallId: 'corrected',
+              toolName: 'run_command',
+              output: { type: 'text', value: '42' },
+            },
+          ],
+        },
+      ]
+      const resumed = await service.query(actor.userId, '运行测试命令', now, undefined, {
+        ...draft,
+        resumeMessages,
+        consecutiveFailures: suspension.consecutiveFailures,
+      })
+      expect(resumed.status).toBe('completed')
+      for (const messages of [
+        model.doStreamCalls[1]?.prompt,
+        suspension.messages,
+        model.doStreamCalls[2]?.prompt,
+      ]) {
+        const serialized = JSON.stringify(messages)
+        expect(serialized).toContain(truncated ? 'AI_JSONParseError' : '参数校验失败')
+        expect(serialized).not.toContain('无效命令片段')
+        expect(messages).toContainEqual(
+          expect.objectContaining({
+            role: 'assistant',
+            content: expect.arrayContaining([
+              expect.objectContaining({ toolCallId: 'invalid', input: {} }),
+            ]),
+          }),
+        )
+        expect(messages).toContainEqual(
+          expect.objectContaining({
+            role: 'tool',
+            content: expect.arrayContaining([expect.objectContaining({ toolCallId: 'invalid' })]),
+          }),
+        )
+      }
+      expect(JSON.stringify(activities)).not.toContain('无效命令片段')
+      expect(model.doStreamCalls).toHaveLength(3)
+    },
+  )
 
   it('同一步中单个工具失败不会阻止其他有效工具，真实错误与成功结果都保留', async () => {
     const readSemester = vi.spyOn(SemestersService.prototype, 'get')
@@ -454,7 +662,9 @@ describe.skipIf(!hasDatabase)('Agent：真实数据库、模型协议替身', ()
     actors.push(local)
     const service = new TasksService(deps)
     const ids: string[] = []
-    for (let i = 0; i < 3; i++)
+    const deadline = '2026-11-09T21:15:00.000Z'
+    ids.push((await service.create(local.userId, { title: '分页待办0', deadline })).id)
+    for (let i = 1; i < 3; i++)
       ids.push((await service.create(local.userId, { title: `分页待办${i}` })).id)
     const tools = createReadTools(deps, local.userId, now, () => {})
     const options = { toolCallId: 'task-page', messages: [], context: {} }
@@ -468,7 +678,13 @@ describe.skipIf(!hasDatabase)('Agent：真实数据库、模型协议替身', ()
       options,
     )
     if (!('tasks' in second)) throw new Error('查询应返回单份分页结果')
-    expect(first).toMatchObject({ total: 3, nextOffset: 2 })
+    expect(first).toMatchObject({ total: 3, nextOffset: 2, timezone: 'Asia/Shanghai' })
+    expect(first.tasks[0]).toMatchObject({
+      id: ids[0],
+      deadline,
+      deadlineLocal: '2026-11-10 05:15',
+    })
+    expect(first.tasks[1]?.deadlineLocal).toBeNull()
     expect(second).toMatchObject({ total: 3, nextOffset: null })
     expect([...first.tasks, ...second.tasks].map((i) => i.id).sort()).toEqual(ids.sort())
   })

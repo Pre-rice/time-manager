@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type {
+  AgentArtifact,
+  AgentSchoolSubmission,
   AgentTask,
   AgentTaskRequest,
   ItemCommand,
@@ -8,13 +10,22 @@ import type {
 import { useRuntime } from '../app/runtime.js'
 import { supersedeWorkRevisions } from '../domain/assistant.js'
 
+export const submittingToSchool = (submission: AgentSchoolSubmission) =>
+  ['approved', 'preparing', 'uploading', 'uploaded', 'submitting'].includes(submission.status)
 export const schoolActive = (task: AgentTask) =>
-  task.schoolSubmissions?.some((submission) =>
-    ['approved', 'preparing', 'uploading', 'uploaded', 'submitting'].includes(submission.status),
-  ) === true
+  task.schoolSubmissions?.some(submittingToSchool) === true
 const active = (task: AgentTask) =>
   ['running', 'verification_pending'].includes(task.status) || schoolActive(task)
 const messageOf = (cause: unknown) => (cause instanceof Error ? cause.message : String(cause))
+
+type DraftTurn = {
+  id: string
+  createdAt: string
+  input: AgentTaskRequest
+  files: AgentArtifact[]
+  error: string | null
+}
+type SchoolAction = 'approve' | 'stop' | 'reconcile'
 
 /** 组件只控制展示与请求寿命；执行寿命和历史由服务端负责。 */
 export function useAssistant(conversationId: string, visible: boolean) {
@@ -28,23 +39,36 @@ export function useAssistant(conversationId: string, visible: boolean) {
   } | null>(null)
   const [before, setBefore] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const [outbox, setOutbox] = useState<DraftTurn[]>([])
+  const [schoolActions, setSchoolActions] = useState<
+    Record<string, { pending: SchoolAction | null; error: string | null } | undefined>
+  >({})
   const [loadingOlder, setLoadingOlder] = useState(false)
   const records = useRef(tasks)
   const historyLoaded = useRef(false)
+  const latestMessage = useRef<{ id: string | null } | null>(null)
   const mounted = useRef(false)
-  const pending = useRef<AgentTaskRequest | null>(null)
   const sending = useRef(false)
+  const schoolRequests = useRef(new Set<string>())
 
   const merge = useCallback(
     (incoming: AgentTask[]) => {
       if (!mounted.current) return
       const map = new Map(records.current.map((task) => [task.id, task]))
+      const revokedRules = new Map(
+        [...records.current, ...incoming].flatMap((task) => {
+          const saved = task.automation?.saved
+          return saved?.rule.revokedAt ? [[saved.rule.id, saved] as const] : []
+        }),
+      )
       let changed = false
       for (const task of incoming) {
         const previous = map.get(task.id)
         // 旧轮询响应不能盖过较新的停止、提交或撤销响应。
         if (!previous || task.updatedAt >= previous.updatedAt) {
           if ((!previous || previous.status !== task.status) && task.committedAt) changed = true
+          if (task.schoolIntake?.type === 'review' && task.schoolIntake.appliedAt && !previous?.schoolIntake?.appliedAt)
+            changed = true
           if (
             task.activity.some(
               (entry) =>
@@ -54,32 +78,80 @@ export function useAssistant(conversationId: string, visible: boolean) {
             )
           )
             changed = true
-          map.set(task.id, task)
+          const submissions = previous?.schoolSubmissions
+          map.set(
+            task.id,
+            submissions?.length && task.schoolSubmissions
+              ? {
+                  ...task,
+                  schoolSubmissions: task.schoolSubmissions.map((submission) => {
+                    const saved = submissions.find(({ id }) => id === submission.id)
+                    return saved && saved.updatedAt > submission.updatedAt ? saved : submission
+                  }),
+                }
+              : task,
+          )
+        }
+      }
+      // 同一规则可以出现在多条回复中，撤销回执同步到所有已加载的入口。
+      if (revokedRules.size) {
+        for (const [id, task] of map) {
+          const automation = task.automation
+          const saved = automation?.saved
+          if (!automation || !saved || saved.rule.revokedAt) continue
+          const revoked = revokedRules.get(saved.rule.id)
+          if (revoked) map.set(id, { ...task, automation: { ...automation, saved: revoked } })
         }
       }
       records.current = supersedeWorkRevisions([...map.values()]).sort(
         (a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id),
       )
       setTasks(records.current)
+      setOutbox((current) =>
+        current.some(({ id }) => map.has(id)) ? current.filter(({ id }) => !map.has(id)) : current,
+      )
       if (changed) void client.refreshAll()
     },
     [client],
   )
 
+  const readConversation = useCallback(
+    async (signal?: AbortSignal) => {
+      const previous = latestMessage.current
+      const options = signal ? { signal } : {}
+      const first = await client.assistant.conversation({ conversationId }, options)
+      signal?.throwIfAborted()
+      const pages = [first.tasks]
+      const visited = new Set<string>()
+      let page = first
+      // 后台可能一次新增超过一页。补齐到上次读到的位置，保留用户正在浏览的历史游标。
+      while (previous && page.nextBefore && !page.tasks.some(({ id }) => id === previous.id)) {
+        const cursor = page.nextBefore
+        if (visited.has(cursor)) throw new Error('助手对话的历史分页位置重复')
+        visited.add(cursor)
+        page = await client.assistant.conversation({ conversationId, before: cursor }, options)
+        signal?.throwIfAborted()
+        pages.push(page.tasks)
+      }
+      if (latestMessage.current === previous) {
+        latestMessage.current = { id: first.tasks.at(-1)?.id ?? null }
+      }
+      return { tasks: pages.reverse().flat(), nextBefore: first.nextBefore }
+    },
+    [client, conversationId],
+  )
+
   const reload = useCallback(
     async (signal?: AbortSignal) => {
       try {
-        const page = await client.assistant.conversation(
-          { conversationId },
-          signal ? { signal } : {},
-        )
+        const page = await readConversation(signal)
         if (!mounted.current) return
         merge(page.tasks)
         if (!historyLoaded.current) {
           setBefore(page.nextBefore)
           historyLoaded.current = true
         }
-        setFailure(null)
+        setFailure((current) => (current?.polling ? null : current))
       } catch (cause) {
         if (mounted.current && !signal?.aborted) {
           setFailure((current) =>
@@ -92,7 +164,7 @@ export function useAssistant(conversationId: string, visible: boolean) {
         if (mounted.current) setLoading(false)
       }
     },
-    [client, merge, conversationId],
+    [readConversation, merge],
   )
 
   useEffect(() => {
@@ -118,87 +190,157 @@ export function useAssistant(conversationId: string, visible: boolean) {
     const controller = new AbortController()
     let timer: ReturnType<typeof setTimeout>
     let lastConversationRead = Date.now()
-    const poll = async () => {
+    const inFlight = new Map<string | null, { covered: boolean }>()
+    const failures = new Map<string | null, unknown>()
+    const updateFailure = () => {
+      setFailure((current) => {
+        if (current && !current.polling) return current
+        if (failures.size === 0) return null
+        return {
+          message: `读取助手消息失败：${messageOf(failures.values().next().value)}`,
+          taskId: null,
+          polling: true,
+        }
+      })
+    }
+    const read = async (id: string | null) => {
+      if (inFlight.has(id)) return
+      const request = { covered: false }
+      const options = { signal: controller.signal }
+      inFlight.set(id, request)
       try {
-        const readConversation = !running || Date.now() - lastConversationRead >= 5_000
-        const [next, page] = await Promise.all([
-          Promise.all(
-            records.current
-              .filter(
-                (task) =>
-                  active(task) ||
-                  task.automation?.saved?.runs.some((run) =>
-                    ['waiting', 'starting', 'running', 'stop_requested'].includes(run.status),
-                  ),
-              )
-              .map((task) => client.assistant.get(task.id, { signal: controller.signal })),
-          ),
-          readConversation
-            ? client.assistant.conversation({ conversationId }, { signal: controller.signal })
-            : null,
-        ])
-        if (controller.signal.aborted) return
-        // 合并后台新消息，保留已载入的历史及其分页位置。
-        merge([...next, ...(page?.tasks ?? [])])
-        if (page) {
+        if (id === null) {
+          const page = await readConversation(controller.signal)
+          if (controller.signal.aborted) return
           lastConversationRead = Date.now()
+          for (const task of page.tasks) {
+            failures.delete(task.id)
+            const pending = inFlight.get(task.id)
+            if (pending) pending.covered = true
+          }
+          merge(page.tasks)
           if (!historyLoaded.current) {
             setBefore(page.nextBefore)
             historyLoaded.current = true
           }
+        } else {
+          const task = await client.assistant.get(id, options)
+          if (controller.signal.aborted) return
+          merge([task])
         }
-        // 轮询恢复只清自己的读取错误，不能抹掉用户的发送或修改失败。
-        setFailure((current) => (current?.polling ? null : current))
+        failures.delete(id)
       } catch (cause) {
-        if (controller.signal.aborted) return
-        setFailure((current) =>
-          current && !current.polling
-            ? current
-            : { message: `读取助手消息失败：${messageOf(cause)}`, taskId: null, polling: true },
-        )
+        if (!controller.signal.aborted && !request.covered) failures.set(id, cause)
+      } finally {
+        inFlight.delete(id)
+        if (!controller.signal.aborted) updateFailure()
       }
-      if (!controller.signal.aborted) timer = setTimeout(() => void poll(), running ? 600 : 5_000)
     }
-    timer = setTimeout(() => void poll(), running ? 500 : 5_000)
+    const poll = () => {
+      if (!running || Date.now() - lastConversationRead >= 5_000) void read(null)
+      for (const task of records.current) {
+        if (
+          active(task) ||
+          task.automation?.saved?.runs.some((run) =>
+            ['waiting', 'starting', 'running', 'stop_requested'].includes(run.status),
+          )
+        )
+          void read(task.id)
+      }
+      // 跳过尚在途的同一条读取，让其他任务按正常节奏更新。
+      timer = setTimeout(poll, running ? 600 : 5_000)
+    }
+    timer = setTimeout(poll, running ? 500 : 5_000)
     return () => {
       controller.abort()
       clearTimeout(timer)
     }
-  }, [loading, running, visible, client, merge, conversationId])
+  }, [loading, running, visible, client, merge, readConversation])
 
-  async function send(
+  function send(
     text: string,
     mode: 'preview' | 'execute',
-    environment: Pick<AgentTaskRequest, 'executionTarget' | 'attachments'> = {},
-  ): Promise<boolean> {
+    executionTarget: AgentTaskRequest['executionTarget'],
+    files: AgentArtifact[],
+  ): boolean {
     if (sending.current) return false
+    const id = crypto.randomUUID()
+    const turn = {
+      id,
+      createdAt: new Date().toISOString(),
+      input: {
+        requestId: id,
+        message: text,
+        mode,
+        conversationId,
+        executionTarget,
+        attachments: files.map((file) => file.id),
+      },
+      files,
+      error: null,
+    }
+    setOutbox((current) => [...current, turn])
+    void transmit(turn.input)
+    return true
+  }
+
+  async function transmit(input: AgentTaskRequest) {
+    if (sending.current || records.current.some(({ id }) => id === input.requestId)) return
     sending.current = true
     setBusy(true)
-    setFailure(null)
-    const previous = pending.current
-    const input =
-      previous?.message === text &&
-      previous.mode === mode &&
-      JSON.stringify(previous.executionTarget) === JSON.stringify(environment.executionTarget) &&
-      JSON.stringify(previous.attachments) === JSON.stringify(environment.attachments)
-        ? previous
-        : { requestId: crypto.randomUUID(), message: text, mode, conversationId, ...environment }
-    pending.current = input
+    setOutbox((current) =>
+      current.map((turn) => (turn.id === input.requestId ? { ...turn, error: null } : turn)),
+    )
     try {
-      const task = await client.assistant.send(input)
-      merge([task])
-      pending.current = null
-      return true
+      merge([await client.assistant.send(input)])
     } catch (cause) {
       if (mounted.current)
-        setFailure({
-          message: `发送失败；重试相同内容不会重复执行：${messageOf(cause)}`,
-          taskId: null,
-        })
-      return false
+        setOutbox((current) =>
+          current.map((turn) =>
+            turn.id === input.requestId
+              ? { ...turn, error: `发送失败：${messageOf(cause)}` }
+              : turn,
+          ),
+        )
     } finally {
       sending.current = false
       if (mounted.current) setBusy(false)
+    }
+  }
+
+  async function school(task: AgentTask, submission: AgentSchoolSubmission, kind: SchoolAction) {
+    const { id, updatedAt } = submission
+    if (schoolRequests.current.has(id)) return
+    schoolRequests.current.add(id)
+    setSchoolActions((current) => ({ ...current, [id]: { pending: kind, error: null } }))
+    let error: string | null = null
+    try {
+      const result = await client.assistant.schoolSubmission(id, kind, updatedAt)
+      if (result.id !== id || result.taskId !== task.id)
+        throw new Error('学校提交响应与当前记录不符')
+      const current = records.current.find((record) => record.id === task.id)
+      if (current?.schoolSubmissions) {
+        const schoolSubmissions = current.schoolSubmissions.map((saved) => {
+          if (saved.id !== id || saved.updatedAt > result.updatedAt) return saved
+          return {
+            ...result,
+            files: result.files.map((file) => {
+              const original = saved.files.find(
+                (item) => item.artifactId === file.artifactId && item.sha256 === file.sha256,
+              )
+              // 操作回执只返回提交数据。本机原件位置由对话预加载。
+              return original?.localReview ? { ...file, localReview: original.localReview } : file
+            }),
+          }
+        })
+        merge([{ ...current, schoolSubmissions }])
+      }
+    } catch (cause) {
+      error = messageOf(cause)
+    } finally {
+      schoolRequests.current.delete(id)
+      if (mounted.current)
+        setSchoolActions((current) => ({ ...current, [id]: { pending: null, error } }))
     }
   }
 
@@ -247,6 +389,7 @@ export function useAssistant(conversationId: string, visible: boolean) {
   }
   return {
     tasks,
+    outbox,
     loading,
     error: failure?.message ?? null,
     errorTaskId: failure?.taskId ?? null,
@@ -255,16 +398,16 @@ export function useAssistant(conversationId: string, visible: boolean) {
     loadingOlder,
     running,
     send,
+    retrySend: transmit,
     action,
-    school: (
-      task: AgentTask,
-      submission: NonNullable<AgentTask['schoolSubmissions']>[number],
-      kind: 'approve' | 'stop' | 'reconcile',
-    ) =>
-      mutate(
-        () => client.assistant.schoolSubmission(task.id, submission.id, kind, submission.updatedAt),
-        task.id,
-      ),
+    school,
+    schoolActions,
+    confirmSchoolIntake: async (taskId: string, cardId: string) => {
+      merge([await client.assistant.confirmSchoolIntake(taskId, cardId)])
+    },
+    confirmFeishuChange: async (taskId: string, draftId: string) => {
+      merge([await client.assistant.confirmFeishuChange(taskId, draftId)])
+    },
     older,
     reload,
     permission: (task: AgentTask, permissionId: string, allow: boolean) =>
@@ -285,6 +428,8 @@ export function useAssistant(conversationId: string, visible: boolean) {
       ),
     apply: (task: AgentTask) =>
       mutate(() => client.assistant.apply(task.id, task.updatedAt), task.id),
+    dismiss: (task: AgentTask) =>
+      mutate(() => client.assistant.dismiss(task.id, task.updatedAt), task.id),
     edit: (task: AgentTask, plan: ItemCommand[], message: string, requestId: string) =>
       mutate(() => client.assistant.edit(task.id, { plan, message, requestId }), task.id),
   }

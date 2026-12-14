@@ -14,7 +14,11 @@ await build({
   absWorkingDir: serverRoot,
   entryPoints: process.argv.includes('--vercel')
     ? { vercel: 'api/index.ts' }
-    : { index: 'src/serve.ts', runner: 'scripts/agent-runner.ts' },
+    : {
+        index: 'src/serve.ts',
+        runner: 'scripts/agent-runner.ts',
+        'create-user': 'scripts/create-user.ts',
+      },
   outdir: 'dist',
   platform: 'node',
   target: 'node24',

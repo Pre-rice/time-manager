@@ -1,6 +1,8 @@
-import type { AgentTask, AgentSchoolSubmission } from '@tm/shared/contracts'
+import type { AgentTask, AgentSchoolSubmission, LocalReviewGrant } from '@tm/shared/contracts'
+import { useState } from 'react'
 import { useRuntime } from '../../app/runtime.js'
 import { FormError } from '../Dialog.js'
+import { submittingToSchool, type useAssistant } from '../useAssistant.js'
 import { fileSize } from './AssistantEnvironment.js'
 import styles from '../../pages/AssistantPage.module.css'
 
@@ -18,30 +20,63 @@ const status: Record<AgentSchoolSubmission['status'], string> = {
   invalidated: '旧批准已失效',
 }
 
+function OpenSchoolFile({ grant }: { grant: LocalReviewGrant | undefined }) {
+  const { client } = useRuntime()
+  const [pending, setPending] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  async function open() {
+    setError(null)
+    setPending(true)
+    try {
+      if (!grant) throw new Error('本机原件的位置不可用，请刷新对话后重试')
+      await client.assistant.openSchoolFile(grant)
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause))
+    } finally {
+      setPending(false)
+    }
+  }
+  return (
+    <div>
+      <button type="button" className="btn-plain" disabled={pending} onClick={() => void open()}>
+        {pending ? '正在打开…' : '打开本机 PDF'}
+      </button>
+      <FormError message={error} />
+    </div>
+  )
+}
+
 export function AssistantSchoolSubmission({
   task,
-  busy,
+  actions,
   onAction,
-  error,
 }: {
   task: AgentTask
-  busy: boolean
-  onAction: (
-    task: AgentTask,
-    submission: AgentSchoolSubmission,
-    action: 'approve' | 'stop' | 'reconcile',
-  ) => Promise<boolean>
-  error: string | null
+  actions: ReturnType<typeof useAssistant>['schoolActions']
+  onAction: ReturnType<typeof useAssistant>['school']
 }) {
   const { clock } = useRuntime()
   return task.schoolSubmissions?.map((submission) => {
     const receipt = submission.verifiedReceipt
     const ready = submission.status === 'draft' && !task.superseded && task.status !== 'running'
+    const action = actions[submission.id]
+    const stoppable =
+      (submission.status === 'draft' || submittingToSchool(submission)) &&
+      !submission.stopRequestedAt
+    const label =
+      action?.pending === 'approve' && submission.status === 'draft'
+        ? '正在提交…'
+        : action?.pending === 'stop' ||
+            (submittingToSchool(submission) && submission.stopRequestedAt)
+          ? '正在取消提交…'
+          : action?.pending === 'reconcile'
+            ? '正在回查…'
+            : status[submission.status]
     return (
       <section className={styles.automation} aria-label="学校提交" key={submission.id}>
         <div className={styles.automationHeading}>
           <h3>提交作业</h3>
-          <span role="status">{status[submission.status]}</span>
+          <span role="status">{label}</span>
         </div>
         <dl className={styles.automationFacts}>
           <dt>课程／作业</dt>
@@ -68,12 +103,15 @@ export function AssistantSchoolSubmission({
                   {fileSize(file.size)}
                   {artifact?.version ? ` · 版本 ${artifact.version}` : ''}
                 </span>
-                <span className={styles.schoolHash}>SHA-256 · {file.sha256}</span>
               </div>
-              {artifact?.downloadUrl && (
-                <a href={artifact.downloadUrl} download>
-                  下载
-                </a>
+              {file.openOnDevice ? (
+                <OpenSchoolFile grant={file.localReview} />
+              ) : (
+                artifact?.downloadUrl && (
+                  <a href={artifact.downloadUrl} download>
+                    下载
+                  </a>
+                )
               )}
             </div>
           )
@@ -107,17 +145,17 @@ export function AssistantSchoolSubmission({
             <button
               type="button"
               className="btn-primary"
-              disabled={busy}
+              disabled={!!action?.pending}
               onClick={() => void onAction(task, submission, 'approve')}
             >
               提交这份作业
             </button>
           )}
-          {submission.status === 'draft' && (
+          {stoppable && (
             <button
               type="button"
               className="btn-plain"
-              disabled={busy}
+              disabled={!!action?.pending}
               onClick={() => void onAction(task, submission, 'stop')}
             >
               取消提交
@@ -127,17 +165,22 @@ export function AssistantSchoolSubmission({
             <button
               type="button"
               className="btn-plain"
-              disabled={busy}
+              disabled={!!action?.pending}
               onClick={() => void onAction(task, submission, 'reconcile')}
             >
               回查学校状态
             </button>
           )}
-          <a href={submission.inputSnapshot.sourceUrl} target="_blank" rel="noreferrer">
+          <a
+            className="btn-plain"
+            href={submission.inputSnapshot.sourceUrl}
+            target="_blank"
+            rel="noreferrer"
+          >
             打开学校作业 ↗
           </a>
         </div>
-        <FormError message={error} />
+        <FormError message={action?.error ?? null} />
       </section>
     )
   })

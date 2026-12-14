@@ -6,6 +6,8 @@ import styles from '../../pages/AssistantPage.module.css'
 
 const TOOLS: Record<string, string> = {
   get_context: '读取日期与学期',
+  list_calendar_markers: '查询日历标识',
+  get_school_sync_status: '查询复旦同步状态',
   list_events: '查询日程',
   get_event: '读取日程详情',
   list_tasks: '查询待办',
@@ -38,6 +40,7 @@ const TOOLS: Record<string, string> = {
 
 export function AssistantProcess({ task }: { task: AgentTask }) {
   const [expanded, setExpanded] = useState(false)
+  if (task.source === 'feishu' && task.status === 'stopped') return null
   const rows = processOf(task)
   const running = task.status === 'running' || schoolActive(task)
   const last = rows.at(-1)

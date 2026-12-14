@@ -1,7 +1,15 @@
 import { and, eq, sql } from 'drizzle-orm'
 import type { AgentAutomationDefinition } from '@tm/shared/contracts'
 import { agentAutomationRules, agentAutomationRuns } from '../../db/schema.js'
+import { StateConflictError } from '../../lib/errors.js'
 import type { AppDeps } from '../../types.js'
+
+/** 调度结果已过时；主动请求仍收到正常的状态冲突响应。 */
+export class AutomaticStartConflict extends StateConflictError {
+  constructor() {
+    super('自动运行标识只接受已到期且有效的原规则要求', {})
+  }
+}
 
 /** 调度与请求校验共用同一份原规则要求，输出位置同样属于用户授权。 */
 export function automaticInstruction(definition: AgentAutomationDefinition) {
@@ -49,6 +57,7 @@ export function automaticTools<T extends Record<string, unknown>>(tools: T, cour
     'forget_memory',
     'set_event_plan',
     'set_automation_draft',
+    'show_automation_controls',
     'resolve_course_assignment_owner',
     'prepare_school_submission',
     'delete_assignment_material',

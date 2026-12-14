@@ -109,14 +109,36 @@ export function createMockApiClient(clock: Clock): DataSource {
   return new MockApiClient(clock)
 }
 
+async function feishuUnavailable(): Promise<never> {
+  throw new Error('演示数据不连接飞书')
+}
+
 export class MockApiClient implements DataSource {
   // 演示数据源不连接模型，不能用示例回答冒充真实执行。
+  readonly feishu: DataSource['feishu'] = {
+    async settings() {
+      return { configured: false, authorization: 'disconnected', subscriptions: [] }
+    },
+    authorize: feishuUnavailable,
+    groups: feishuUnavailable,
+    subscribe: feishuUnavailable,
+    unsubscribe: feishuUnavailable,
+    disconnect: feishuUnavailable,
+  }
+
   readonly assistant: DataSource['assistant'] = {
+    confirmFeishuChange: feishuUnavailable,
+    async confirmSchoolIntake() {
+      throw new Error('演示数据没有可确认的教务安排')
+    },
     schoolInventory: async () => {
       throw new Error('请连接真实服务读取学校作业清单')
     },
     schoolSubmission: async () => {
       throw new Error('演示数据源不能提交学校作业')
+    },
+    openSchoolFile: async () => {
+      throw new Error('请连接真实服务打开审核原件')
     },
     conversations: async () => {
       throw new Error('请连接真实服务使用主题会话')
@@ -161,6 +183,9 @@ export class MockApiClient implements DataSource {
       throw new Error('演示数据源不提供助手，请切换到服务端数据。')
     },
     apply: async () => {
+      throw new Error('演示数据源不提供助手，请切换到服务端数据。')
+    },
+    dismiss: async () => {
       throw new Error('演示数据源不提供助手，请切换到服务端数据。')
     },
     edit: async () => {

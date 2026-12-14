@@ -2,12 +2,17 @@ import { createHash, randomUUID } from 'node:crypto'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { getRequestListener } from '@hono/node-server'
 import { afterEach, describe, expect, it } from 'vitest'
 import { MockLanguageModelV4 } from 'ai/test'
 import sharp from 'sharp'
 import { createDeepSeek } from '@ai-sdk/deepseek'
 import { and, eq, sql } from 'drizzle-orm'
-import type { AgentLocalOperation, AgentExecutionClaim } from '@tm/shared/contracts'
+import {
+  agentRunnerClaimResponseSchema,
+  type AgentLocalOperation,
+  type AgentExecutionClaim,
+} from '@tm/shared/contracts'
 import { agentArtifacts, agentDevices, agentExecutions, agentTasks } from '../src/db/schema.js'
 import { AgentTasksService } from '../src/services/agent/tasks.js'
 import { AgentToolDispatch } from '../src/services/agent/dispatch.js'
@@ -15,6 +20,7 @@ import { AgentExecutionsService } from '../src/services/agent/executions.js'
 import { AgentDevicesService } from '../src/services/agent/devices.js'
 import { CredentialsService } from '../src/services/credentials.js'
 import { executeLocalTool } from '../src/runner/tools.js'
+import { LocalAgentRunner, runnerConfigSchema } from '../src/runner/runtime.js'
 import { createApp } from '../src/app.js'
 import { AgentMaterialsService } from '../src/services/agent/materials.js'
 import { createLocalTools } from '../src/services/agent/localTools.js'
@@ -29,6 +35,7 @@ import {
   flushBackground,
   type TestActor,
 } from './helpers.js'
+import { listenForFetch } from './http.js'
 
 type Reply = Awaited<ReturnType<MockLanguageModelV4['doGenerate']>>
 const response = (content: Reply['content'], finish: 'stop' | 'tool-calls' = 'stop'): Reply => ({
@@ -61,7 +68,7 @@ afterEach(async () => {
   for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true })
 })
 
-async function setup(replies: Reply[]) {
+async function setup(replies: Reply[], approval: 'ask' | 'never' = 'ask') {
   const actor = await createTestActor()
   actors.push(actor)
   const root = await mkdtemp(join(tmpdir(), 'tm-durable-tools-'))
@@ -82,7 +89,7 @@ async function setup(replies: Reply[]) {
   await new CredentialsService(deps).putAi(actor.userId, {
     apiKey: 'durable-tools-test-not-a-real-key',
   })
-  const policy = { fileAccess: 'workspace-write' as const, approval: 'ask' as const }
+  const policy = { fileAccess: 'workspace-write' as const, approval }
   const capabilities = {
     protocolVersion: 1 as const,
     platform: 'win32' as const,
@@ -178,6 +185,91 @@ async function setup(replies: Reply[]) {
 }
 
 describe.skipIf(!hasDatabase)('本地工具持久对话：真实数据库与文件，模型为协议替身', () => {
+  it('领取时只保留同设备有效运行的命令临时目录，结束后撤回', async () => {
+    const command = () => call({ type: 'run_command', command: 'Write-Output $env:TEMP' })
+    const f = await setup([command(), command(), final()])
+    await f.start()
+    const first = await f.claim()
+    const app = createApp(f.deps)
+    const retain = async (token: string, ...ids: string[]) => {
+      const response = await app.request('/api/v1/agent/runner/claim', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ temporaryExecutions: ids }),
+      })
+      expect(response.status).toBe(200)
+      return agentRunnerClaimResponseSchema.parse(await response.json()).retainTemporaryExecutions
+    }
+    const other = await f.devices.register(f.actor.userId, {
+      name: '同账号另一台设备',
+      kind: 'local',
+      capabilities: f.capabilities,
+    })
+    expect(await retain(f.binding.token, first.execution.id)).toEqual([])
+    expect((await f.finish(first, true, '夹具命令失败，仍可读取已有中间物')).accepted).toBe(true)
+    expect(await retain(other.token, first.execution.id)).toEqual([])
+    expect(await retain(f.binding.token, first.execution.id, randomUUID())).toEqual([
+      first.execution.id,
+    ])
+    await f.resume()
+    await f.tasks.stop(f.actor.userId, f.input.requestId)
+    expect(await retain(f.binding.token, first.execution.id)).toEqual([])
+  })
+
+  it('收齐本批读图回执后续接模型，同字节图片只内联一次', async () => {
+    const pages = [
+      { name: '第一页.png', background: '#2187bc' },
+      { name: '第二页.png', background: '#df8157' },
+      { name: '第一页副本.png', background: '#2187bc' },
+    ]
+    const calls = pages.flatMap(({ name }) => call({ type: 'read_image', path: name }).content)
+    const f = await setup([response(calls, 'tool-calls'), final()])
+    await f.start()
+    const imageData = []
+    const imageReceipts = []
+    for (const { name, background } of pages) {
+      expect(f.requests()).toBe(1)
+      const png = await sharp({ create: { width: 16, height: 8, channels: 3, background } })
+        .png()
+        .toBuffer()
+      await writeFile(join(f.root, name), png)
+      const claim = await f.claim()
+      expect(claim.execution.spec).toMatchObject({ operation: { type: 'read_image', path: name } })
+      await new AgentDeliveriesService(f.deps).receive(
+        f.identity,
+        claim.execution.id,
+        {
+          attemptId: claim.attemptId,
+          name,
+          contentType: 'image/png',
+          size: png.length,
+          sha256: createHash('sha256').update(png).digest('hex'),
+        },
+        new Response(png),
+        new AbortController().signal,
+      )
+      expect((await f.finish(claim)).accepted).toBe(true)
+      imageData.push(png.toString('base64'))
+      imageReceipts.push(claim.execution.id)
+      await f.resume()
+    }
+    expect(f.requests()).toBe(2)
+    const systems = f.prompts.map((prompt) =>
+      (prompt as Parameters<MockLanguageModelV4['doGenerate']>[0]['prompt']).find(
+        (message) => message.role === 'system',
+      ),
+    )
+    expect(systems[0]?.content).toContain('请求的日期上下文')
+    expect(systems[1]).toEqual(systems[0])
+    const prompt = JSON.stringify(f.prompts[1])
+    expect(prompt.split(imageData[0]!).length - 1).toBe(1)
+    expect(prompt.split(imageData[1]!).length - 1).toBe(1)
+    expect(prompt).toContain(imageReceipts[2])
+    expect(prompt).toContain('sameImageAs')
+    expect(prompt).toContain(imageReceipts[0])
+    expect(prompt.indexOf(imageData[0]!)).toBeLessThan(prompt.indexOf(imageData[1]!))
+  })
+
   it('固定图片经真实回执续接为模型图片，持久历史仅存引用；恢复不重做，跨账号及篡改拒绝', async () => {
     const f = await setup([
       call({ type: 'read_image', path: '页.png' }),
@@ -207,7 +299,9 @@ describe.skipIf(!hasDatabase)('本地工具持久对话：真实数据库与文�
       new Response(png),
       new AbortController().signal,
     )
-    await expect(deliveries.modelImage(f.actor.userId, claim.execution.id)).rejects.toThrow('回执')
+    await expect(deliveries.modelImages(f.actor.userId, [claim.execution.id])).rejects.toThrow(
+      '回执',
+    )
     expect((await f.finish(claim)).accepted).toBe(true)
     // 回执响应丢失可复用同一版本，不再复制源文件。
     await deliveries.receive(
@@ -281,9 +375,8 @@ describe.skipIf(!hasDatabase)('本地工具持久对话：真实数据库与文�
     expect(done.status).toBe('needs_input')
     expect(done.artifacts).toHaveLength(1)
     expect(done.artifacts![0]).toMatchObject({ id: published.execution.id, version: 1 })
-    expect((await deliveries.modelImage(f.actor.userId, claim.execution.id)).data).toBe(
-      png.toString('base64'),
-    )
+    const images = await deliveries.modelImages(f.actor.userId, [claim.execution.id])
+    expect(images.get(claim.execution.id)?.data).toBe(png.toString('base64'))
     const [stored] = await testDb.select().from(agentTasks).where(eq(agentTasks.id, task.id))
     expect(JSON.stringify(stored)).not.toContain(png.toString('base64'))
     await f.resume()
@@ -291,7 +384,10 @@ describe.skipIf(!hasDatabase)('本地工具持久对话：真实数据库与文�
     expect((await f.executions.claim(f.identity)).claim).toBeNull()
     const other = await createTestActor()
     actors.push(other)
-    await expect(deliveries.modelImage(other.userId, claim.execution.id)).rejects.toThrow('回执')
+    await expect(deliveries.modelImages(other.userId, [claim.execution.id])).rejects.toThrow('回执')
+    await expect(
+      deliveries.modelImages(f.actor.userId, [claim.execution.id, published.execution.id]),
+    ).rejects.toThrow('回执')
     const [artifact] = await testDb
       .select()
       .from(agentArtifacts)
@@ -301,7 +397,7 @@ describe.skipIf(!hasDatabase)('本地工具持久对话：真实数据库与文�
       join(f.root, 'hosted-files', f.actor.userId, artifact!.storageId!),
       Buffer.alloc(png.length),
     )
-    await expect(deliveries.modelImage(f.actor.userId, claim.execution.id)).rejects.toThrow()
+    await expect(deliveries.modelImages(f.actor.userId, [claim.execution.id])).rejects.toThrow()
   }, 90_000)
 
   it.each(['停止', '替代要求'] as const)(
@@ -335,7 +431,7 @@ describe.skipIf(!hasDatabase)('本地工具持久对话：真实数据库与文�
         await testDb.execute(sql`update agent_work_items set revision = revision + 1
           where id = ${claim.execution.workItemId}::uuid and user_id = ${f.actor.userId}::uuid`)
       expect((await f.finish(claim)).accepted).toBe(false)
-      await expect(deliveries.modelImage(f.actor.userId, claim.execution.id)).rejects.toThrow(
+      await expect(deliveries.modelImages(f.actor.userId, [claim.execution.id])).rejects.toThrow(
         '回执',
       )
       expect(f.requests()).toBe(1)
@@ -419,21 +515,71 @@ describe.skipIf(!hasDatabase)('本地工具持久对话：真实数据库与文�
   )
 
   it.each([
-    { names: ['etminus', 'box', 'subsetneq'], shouldResume: true },
-    { names: ['etminus', 'box', 'etminus', 'etminus'], shouldResume: false },
+    { names: ['etminus', 'box', 'subsetneq'], shouldResume: true, python: false },
+    { names: ['etminus', 'box', 'etminus', 'etminus'], shouldResume: false, python: false },
+    {
+      names: [
+        'ModuleNotFoundError: No module named sympy',
+        'TypeError: invalid bound',
+        'ValueError: empty data',
+      ],
+      shouldResume: true,
+      python: true,
+    },
+    {
+      names: [
+        'TypeError: invalid bound',
+        'ValueError: empty data',
+        'TypeError: invalid bound',
+        'TypeError: invalid bound',
+      ],
+      shouldResume: false,
+      python: true,
+    },
+    {
+      names: ['TypeError: invalid bound', 'TypeError: invalid bound', 'TypeError: invalid bound'],
+      shouldResume: false,
+      python: true,
+      invalidInputAfterFirst: true,
+    },
+    {
+      names: ['ModuleNotFoundError: No module named sympy', 'TypeError: invalid bound'],
+      shouldResume: true,
+      python: true,
+      invalidInputAfterFirst: true,
+    },
   ])(
     '命令诊断 $names 按同一错误是否复现计数',
-    async ({ names, shouldResume }) => {
-      const f = await setup([
-        ...names.map((_, index) =>
-          call({ type: 'run_command', command: `typst compile fixture.typ # ${index}` }),
-        ),
-        final(),
-      ])
+    async ({ names, shouldResume, python, invalidInputAfterFirst }) => {
+      const commands = names.map((_, index) =>
+        call({ type: 'run_command', command: `fixture-command ${index}` }),
+      )
+      if (invalidInputAfterFirst)
+        commands.splice(
+          1,
+          0,
+          response(
+            [
+              {
+                type: 'tool-call',
+                toolCallId: randomUUID(),
+                toolName: 'local_tool',
+                input: '{"type":"unknown_operation"}',
+              },
+            ],
+            'tool-calls',
+          ),
+        )
+      const f = await setup([...commands, final()])
       await f.start()
       for (const [index, name] of names.entries()) {
         const claim = await f.claim()
-        const log = Buffer.from(`fixture.typ:${index + 1}:2: error: unknown variable: ${name}\r\n`)
+        const diagnostic = python ? name : `unknown variable: ${name}`
+        const log = Buffer.from(
+          python
+            ? `Traceback (most recent call last):\r\n  File "check.py", line ${index + 1}\r\n${diagnostic}\r\n`
+            : `fixture.typ:${index + 1}:2: error: ${diagnostic}\r\n`,
+        )
         await f.executions.appendOutput(f.identity, claim.execution.id, {
           attemptId: claim.attemptId,
           stream: 'stderr',
@@ -452,20 +598,25 @@ describe.skipIf(!hasDatabase)('本地工具持久对话：真实数据库与文�
         })
         const current = await f.resume()
         if (index < names.length - 1 || shouldResume) {
+          const nextPrompt = index + 1 + Number(Boolean(invalidInputAfterFirst && index > 0))
           expect(
-            f.prompts[index + 1],
+            f.prompts[nextPrompt],
             `第${index + 1}次回执：${current.status} ${current.error ?? ''}`,
           ).toBeDefined()
-          expect(JSON.stringify(f.prompts[index + 1])).toContain(`unknown variable: ${name}`)
+          expect(JSON.stringify(f.prompts[nextPrompt])).toContain(diagnostic)
+          if (invalidInputAfterFirst && index === 0)
+            expect(JSON.stringify(f.prompts[nextPrompt + 1])).toContain('参数校验失败')
         } else {
           expect(current.status).toBe('interrupted')
-          expect(current.error).toBe('同一命令诊断已出现3次，已停止本轮：unknown variable: etminus')
+          expect(current.error).toBe(`同一命令诊断已出现3次，已停止本轮：${diagnostic}`)
           expect(current.activity.at(-1)?.details).toMatchObject({
             logs: { stderr: { text: log.toString() } },
           })
         }
       }
-      expect(f.requests()).toBe(names.length + Number(shouldResume))
+      expect(f.requests()).toBe(
+        names.length + Number(shouldResume) + Number(Boolean(invalidInputAfterFirst)),
+      )
     },
     90_000,
   )
@@ -491,11 +642,20 @@ describe.skipIf(!hasDatabase)('本地工具持久对话：真实数据库与文�
   })
 
   it('命令重复批准及完成后重试只回读，一次执行且不追加模型调用', async () => {
+    const command = "Add-Content -LiteralPath './审批计数.txt' -Value '一次' -Encoding UTF8"
+    const toolCallId = randomUUID()
     const f = await setup([
-      call({
-        type: 'run_command',
-        command: "Add-Content -LiteralPath './审批计数.txt' -Value '一次' -Encoding UTF8",
-      }),
+      response(
+        [
+          {
+            type: 'tool-call',
+            toolCallId,
+            toolName: 'run_command',
+            input: JSON.stringify({ command }),
+          },
+        ],
+        'tool-calls',
+      ),
       final(),
     ])
     await f.start()
@@ -505,11 +665,25 @@ describe.skipIf(!hasDatabase)('本地工具持久对话：真实数据库与文�
     await f.tasks.permission(f.actor.userId, waiting.id, permission.id, true)
     expect(f.requests()).toBe(1)
     const claim = await f.claim()
+    expect(claim.execution.spec).toMatchObject({
+      kind: 'local_tool',
+      operation: { type: 'run_command', command },
+    })
     expect((await f.executions.claim(f.identity)).claim).toBeNull()
     await f.finish(claim)
     const done = await f.resume()
     expect(done.status).toBe('needs_input')
     expect(f.requests()).toBe(2)
+    expect(f.prompts[1]).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          role: 'tool',
+          content: [
+            expect.objectContaining({ type: 'tool-result', toolCallId, toolName: 'run_command' }),
+          ],
+        }),
+      ]),
+    )
     await f.tasks.permission(f.actor.userId, waiting.id, permission.id, true)
     await flushBackground()
     expect(f.requests()).toBe(2)
@@ -626,6 +800,56 @@ describe.skipIf(!hasDatabase)('本地工具持久对话：真实数据库与文�
           .where(eq(agentExecutions.userId, f.actor.userId)),
       ).toHaveLength(0)
     },
+  )
+
+  it.runIf(process.platform === 'win32')(
+    'Runner将误填工作目录的真实诊断交回模型，并在原授权内恢复',
+    async () => {
+      const name = `fixed-cwd-${randomUUID()}.txt`
+      const command = `Set-Content -LiteralPath ${name} -Value '已运行' -Encoding UTF8 -ErrorAction Stop`
+      const f = await setup(
+        [
+          call({ type: 'run_command', command, cwd: tmpdir() }),
+          call({ type: 'run_command', command }),
+          final(),
+        ],
+        'never',
+      )
+      const { server, origin } = await listenForFetch(getRequestListener(createApp(f.deps).fetch))
+      try {
+        const runner = new LocalAgentRunner(
+          runnerConfigSchema.parse({
+            version: 1,
+            server: origin,
+            userId: f.actor.userId,
+            deviceId: f.binding.device.id,
+            workspaces: f.capabilities.workspaces.map(({ id, path }) => ({ id, path })),
+            tools: { fileAccess: 'workspace-write', approval: 'never' },
+            protectedCredential: '测试',
+          }),
+          f.binding.token,
+          join(f.root, 'test-runner', 'runner.json'),
+        )
+        try {
+          await f.start()
+          expect(await runner.cycle()).toMatchObject({ state: 'executed', accepted: true })
+          expect((await f.resume()).status).toBe('running')
+          expect(JSON.stringify(f.prompts[1])).toContain('命令未启动，请省略cwd')
+          await expect(readFile(join(tmpdir(), name))).rejects.toMatchObject({ code: 'ENOENT' })
+          await expect(readFile(join(f.root, name))).rejects.toMatchObject({ code: 'ENOENT' })
+          expect(await runner.cycle()).toMatchObject({ state: 'executed', accepted: true })
+          const done = await f.resume()
+          expect(done.result?.status).toBe('completed')
+          expect(done.permissions ?? []).toHaveLength(0)
+          expect((await readFile(join(f.root, name), 'utf8')).trim()).toBe('已运行')
+        } finally {
+          await runner.dispose()
+        }
+      } finally {
+        await new Promise<void>((resolve) => server.close(() => resolve()))
+      }
+    },
+    60_000,
   )
 
   it('命令已批准原权限后，越界范围需重新批准且只重派一次', async () => {
@@ -951,6 +1175,30 @@ describe.skipIf(!hasDatabase)('本地工具持久对话：真实数据库与文�
     }
     expect(JSON.stringify(f.prompts[1])).toContain('error-json')
     expect(JSON.stringify(f.prompts[1])).toContain('ENOENT 第1次')
+    expect(f.requests()).toBe(3)
+  }, 60_000)
+
+  it('同批三张图找不到时，回传全部错误并允许模型纠正路径', async () => {
+    const failedPaths = ['错目录/第1页.png', '错目录/第2页.png', '错目录/第3页.png']
+    const calls = failedPaths.flatMap((path) => call({ type: 'read_image', path }).content)
+    const f = await setup([
+      response(calls, 'tool-calls'),
+      call({ type: 'list_files', path: '.', offset: 0 }),
+      final(),
+    ])
+    await f.start()
+    for (const path of failedPaths) {
+      expect(f.requests()).toBe(1)
+      await f.finish(await f.claim(), true, `ENOENT ${path}`)
+      await f.resume()
+    }
+    expect(f.requests()).toBe(2)
+    const feedback = JSON.stringify(f.prompts[1])
+    for (const path of failedPaths) expect(feedback).toContain(`ENOENT ${path}`)
+    await f.finish(await f.claim())
+    const done = await f.resume()
+    expect(done.result?.status).toBe('completed')
+    expect(done.activity.filter((item) => item.kind === 'tool_failed')).toHaveLength(3)
     expect(f.requests()).toBe(3)
   }, 60_000)
 

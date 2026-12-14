@@ -12,7 +12,9 @@ import {
 } from '@tm/shared/contracts'
 import { requireAuth } from '../middleware/auth.js'
 import { AuthService } from '../services/auth.js'
+import { FudanSyncService } from '../services/fudanSync.js'
 import { consumeLoginAttempt } from '../services/loginRateLimit.js'
+import { runInBackground } from '../lib/background.js'
 import { SESSION_COOKIE_NAME, readSessionToken } from '../lib/session.js'
 import { checkValidation, currentUserId, handleServiceError, ok } from './_shared.js'
 import type { AppVariables } from '../types.js'
@@ -134,6 +136,7 @@ export const authRoutes = new Hono<{ Variables: AppVariables }>()
       const service = new AuthService(deps)
       const result = await service.login(body.username, body.password)
       setSessionCookie(c, result.__token, isSecure(c))
+      runInBackground(deps, new FudanSyncService(deps).refreshElearning(result.user.id, 'manual'))
       return ok(
         c,
         loginResponseSchema.parse({

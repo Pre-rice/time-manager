@@ -1,0 +1,18 @@
+[Unit]
+Description=Dispatch the Time Manager daily sync over loopback
+Requires=time-manager-standalone.service
+After=time-manager-standalone.service
+
+[Service]
+Type=oneshot
+User=time-manager
+Group=time-manager
+WorkingDirectory=/opt/time-manager/standalone
+Environment=PORT=4182
+EnvironmentFile=/etc/time-manager/standalone.env
+ExecStart=/opt/time-manager/node/bin/node ops/trigger-daily.mjs
+TimeoutStartSec=25s
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true

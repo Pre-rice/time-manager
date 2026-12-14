@@ -2,10 +2,20 @@ import { createHmac, randomUUID } from 'node:crypto'
 import { afterAll, describe, expect, it } from 'vitest'
 import { eq, inArray, or } from 'drizzle-orm'
 import { createApp } from '../src/app.js'
-import { loginAttempts, sessions, users } from '../src/db/schema.js'
+import { jobRuns, loginAttempts, sessions, users } from '../src/db/schema.js'
 import { hashPassword, verifyPassword } from '../src/lib/password.js'
 import { createUser } from '../src/services/auth.js'
-import { hasDatabase, makeTestDeps, testDb } from './helpers.js'
+import { CredentialsService } from '../src/services/credentials.js'
+import { FudanSyncService } from '../src/services/fudanSync.js'
+import { SemestersService } from '../src/services/semesters.js'
+import {
+  flushBackground,
+  hasDatabase,
+  makeTestDeps,
+  stubElearningFetch,
+  testDb,
+  testTz,
+} from './helpers.js'
 
 /**
  * 鉴权集成测试 —— 连真实库，走真实路由。
@@ -77,7 +87,110 @@ afterAll(async () => {
     .where(or(inArray(users.id, createdUserIds), inArray(users.username, [...createdUsernames])))
 })
 
+describe.skipIf(!hasDatabase)('登录与对话后台查新', () => {
+  it('普通请求不等学校，同账号只抓一次，失败冷却和换凭据后重试', async () => {
+    const { username, password, userId, cookie } = await registerRandom()
+    let release!: () => void
+    let markEntered!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const entered = new Promise<void>((resolve) => {
+      markEntered = resolve
+    })
+    let fetches = 0
+    const deps = makeTestDeps(testDb, {
+      tz: { ...testTz, businessDate: () => testTz.businessDate(new Date('2026-11-30T06:00:00Z')) },
+      elearningFetch: async (options) => {
+        fetches++
+        markEntered()
+        await gate
+        if (fetches === 1) throw new Error('测试学校暂时不可用')
+        return stubElearningFetch(options)
+      },
+      fudanFetch: async () => {
+        throw new Error('本测试不抓取教务')
+      },
+    })
+    const instance = createApp(deps)
+    const credentials = new CredentialsService(deps)
+    const login = () =>
+      instance.request('/api/v1/auth/login', {
+        method: 'POST',
+        headers: headers(),
+        body: JSON.stringify({ username, password }),
+      })
+    const send = () =>
+      instance.request('/api/v1/agent/conversation/messages', {
+        method: 'POST',
+        headers: { ...headers(), cookie },
+        body: JSON.stringify({ requestId: randomUUID(), mode: 'execute', message: '你好' }),
+      })
+    const runs = () => testDb.select().from(jobRuns).where(eq(jobRuns.userId, userId))
+    try {
+      expect((await Promise.all([login(), send()])).map((res) => res.status)).toEqual([200, 200])
+      await flushBackground()
+      expect(await runs()).toHaveLength(0)
+      expect(fetches).toBe(0)
+
+      await new SemestersService(deps).save(userId, {
+        externalId: '527',
+        name: '测试学期',
+        startDate: '2026-09-06',
+        endDate: '2027-01-09',
+        weekCount: 18,
+      })
+      await credentials.putFudan(userId, { username: 'fixture-user', password: 'fixture-password' })
+      const responses = await Promise.all([login(), send()])
+      expect(responses.map((res) => res.status)).toEqual([200, 200])
+      await entered
+      expect(await runs()).toMatchObject([{ status: 'running', detail: { scope: 'elearning' } }])
+      expect(fetches).toBe(1)
+
+      release()
+      await flushBackground()
+      expect(await runs()).toMatchObject([{ status: 'failed' }])
+      const sync = new FudanSyncService(deps)
+      expect(await sync.refreshElearning(userId, 'cron')).toBeNull()
+      expect(fetches).toBe(1)
+
+      await credentials.putFudan(userId, {
+        username: 'fixture-user',
+        password: 'fixture-password-updated',
+      })
+      expect((await send()).status).toBe(200)
+      await flushBackground()
+      expect((await runs()).map(({ status }) => status).sort()).toEqual(['failed', 'success'])
+      expect(await sync.refreshElearning(userId, 'manual')).toBeNull()
+      expect(fetches).toBe(2)
+
+      const expired = new Date(Date.now() - 16 * 60_000)
+      await testDb.update(jobRuns).set({ startedAt: expired, finishedAt: expired })
+        .where(eq(jobRuns.userId, userId))
+      expect((await login()).status).toBe(200)
+      await flushBackground()
+      expect(fetches).toBe(3)
+    } finally {
+      release()
+      await flushBackground()
+    }
+  }, 15_000)
+})
+
 describe.skipIf(!hasDatabase)('生产账号与登录限流', () => {
+  it('批量写入遇到约束冲突时回滚，并能继续使用同一个数据库客户端', async () => {
+    const username = nextUsername()
+    const passwordHash = await hashPassword('rollback-test-password')
+    await expect(
+      testDb.batch([
+        testDb.insert(users).values({ username, passwordHash }),
+        testDb.insert(users).values({ username, passwordHash }),
+      ]),
+    ).rejects.toThrow()
+    expect(await testDb.select().from(users).where(eq(users.username, username))).toEqual([])
+    expect((await createUser(testDb, username, 'rollback-test-password')).username).toBe(username)
+  })
+
   it('建号无会话，配额按可信来源与账号隔离，限制跨应用实例生效', async () => {
     const username = nextUsername()
     const password = 'admin-created-test-password'

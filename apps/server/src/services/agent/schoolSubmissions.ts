@@ -1,7 +1,9 @@
 import { randomUUID } from 'node:crypto'
+import { win32 } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { and, eq, inArray, sql } from 'drizzle-orm'
 import { tool } from 'ai'
+import { z } from 'zod'
 import {
   agentSchoolSubmissionSchema,
   prepareAgentSchoolSubmissionSchema,
@@ -14,18 +16,27 @@ import {
   parseSchoolSubmission,
 } from '@tm/shared/elearning/submissions'
 import type { FudanSession } from '@tm/shared/elearning/fetch'
-import { agentArtifacts, agentSchoolSubmissions, agentTasks } from '../../db/schema.js'
+import {
+  agentArtifacts,
+  agentDevices,
+  agentExecutions,
+  agentSchoolSubmissions,
+  agentTasks,
+  agentWorkItems,
+} from '../../db/schema.js'
 import { NotFoundError, StateConflictError, ValidationError } from '../../lib/errors.js'
 import { versionMatches } from '../../lib/version.js'
 import type { AppDeps } from '../../types.js'
-import { executionTransaction } from './devices.js'
+import { AgentDevicesService, executionTransaction } from './devices.js'
+import { AgentExecutionsService, RUNNER_LEASE_SECONDS } from './executions.js'
 import { taskRequirementsGuard } from './dispatch.js'
 import { readAssignmentSnapshot } from './automationSources.js'
 import { withSchoolSession } from './school.js'
 import { AgentMaterialsService } from './materials.js'
 import { AgentUploadsService } from './uploads.js'
 import { automaticPolicy } from './automationPolicy.js'
-import { runInBackground } from '../../lib/background.js'
+import { runBatch, runInBackground } from '../../lib/background.js'
+import { reviewDeviceKey, reviewGrant } from '../../runner/reviewFiles.js'
 import { materialStorageRoot, MaterialFileStore } from './materialFiles.js'
 import {
   assertSchoolReceipt,
@@ -70,14 +81,59 @@ export class AgentSchoolSubmissions {
     return this.public(await this.row(userId, id))
   }
   async list(userId: string, taskId: string) {
+    return (await this.listForTasks(userId, [taskId])).get(taskId) ?? []
+  }
+
+  async listForTasks(userId: string, taskIds: string[]) {
+    const submissions = new Map<string, AgentSchoolSubmission[]>()
+    if (!taskIds.length) return submissions
     const rows = await this.deps.db
       .select()
       .from(agentSchoolSubmissions)
       .where(
-        and(eq(agentSchoolSubmissions.userId, userId), eq(agentSchoolSubmissions.taskId, taskId)),
+        and(
+          eq(agentSchoolSubmissions.userId, userId),
+          inArray(agentSchoolSubmissions.taskId, taskIds),
+        ),
       )
       .orderBy(agentSchoolSubmissions.createdAt, agentSchoolSubmissions.id)
-    return rows.map((row) => this.public(row))
+    const ids = [
+      ...new Set(
+        rows.flatMap((row) =>
+          row.files.filter((file) => file.openOnDevice).map((file) => file.artifactId),
+        ),
+      ),
+    ]
+    const originals = new Map(
+      (await this.publications(userId, ids)).map((source) => [source.artifactId, source]),
+    )
+    for (const row of rows) {
+      const submission = this.public({
+        ...row,
+        files: row.files.map((file) => {
+          const source = originals.get(file.artifactId)
+          if (!file.openOnDevice || !source || source.revokedAt || source.deviceKind !== 'local')
+            return file
+          return {
+            ...file,
+            localReview: reviewGrant(
+              source.execution.deviceId,
+              reviewDeviceKey(source.credentialHash, this.deps.env.SESSION_SECRET),
+              {
+                workspace: source.workspace,
+                path: source.path,
+                size: file.size,
+                sha256: file.sha256,
+              },
+            ),
+          }
+        }),
+      })
+      const previous = submissions.get(row.taskId)
+      if (previous) previous.push(submission)
+      else submissions.set(row.taskId, [submission])
+    }
+    return submissions
   }
   private async requirement(userId: string, taskId: string) {
     const [task] = await this.deps.db
@@ -94,7 +150,53 @@ export class AgentSchoolSubmissions {
     if (!task) throw new StateConflictError('本轮要求已变化或已停止，旧提交批准失效', {})
     return task
   }
-  private async files(userId: string, taskId: string, ids: string[]) {
+  private async publications(userId: string, artifactIds: string[]) {
+    if (!artifactIds.length) return []
+    const results = await this.deps.db
+      .select({
+        artifactId: agentArtifacts.id,
+        execution: agentExecutions,
+        revision: agentWorkItems.revision,
+        credentialHash: agentDevices.credentialHash,
+        deviceKind: agentDevices.kind,
+        revokedAt: agentDevices.revokedAt,
+      })
+      .from(agentArtifacts)
+      .innerJoin(
+        agentExecutions,
+        and(
+          eq(agentExecutions.id, agentArtifacts.executionId),
+          eq(agentExecutions.userId, agentArtifacts.userId),
+          eq(agentExecutions.attemptId, agentArtifacts.runToken),
+        ),
+      )
+      .innerJoin(agentWorkItems, eq(agentWorkItems.id, agentExecutions.workItemId))
+      .innerJoin(
+        agentDevices,
+        and(
+          eq(agentDevices.id, agentExecutions.deviceId),
+          eq(agentDevices.userId, agentExecutions.userId),
+        ),
+      )
+      .where(
+        and(
+          inArray(agentArtifacts.id, artifactIds),
+          eq(agentArtifacts.userId, userId),
+          eq(agentArtifacts.state, 'saved'),
+          eq(agentExecutions.status, 'succeeded'),
+        ),
+      )
+    return results.flatMap((source) => {
+      const spec = source.execution.spec
+      return spec.kind === 'local_tool' && spec.operation.type === 'publish_file'
+        ? [{ ...source, workspace: spec.workspace, path: spec.operation.path }]
+        : []
+    })
+  }
+  private async publication(userId: string, artifactId: string) {
+    return (await this.publications(userId, [artifactId]))[0] ?? null
+  }
+  private async files(userId: string, taskId: string, ids: string[], fixed?: Row['files']) {
     const task = await this.requirement(userId, taskId)
     const allowed = new Set([
       ...(await new AgentUploadsService(this.deps).artifacts(userId, taskId)).map(
@@ -123,11 +225,19 @@ export class AgentSchoolSubmissions {
       const row = rows.find((file) => file.id === id)!
       if (!row.sha256) throw new ValidationError('成果缺少真实内容摘要', null)
       await store.verify(userId, row.storageId ?? row.id, { size: row.size, sha256: row.sha256 })
+      const source =
+        row.contentType === 'application/pdf' &&
+        (!fixed || fixed.find((file) => file.artifactId === id)?.openOnDevice)
+          ? await this.publication(userId, id)
+          : null
+      const localName = source ? win32.basename(source.path) : null
+      const localPdf = localName && win32.extname(localName).toLowerCase() === '.pdf'
       result.push({
         artifactId: id,
-        name: row.name,
+        name: localPdf ? localName : row.name,
         contentType: row.contentType,
         size: row.size,
+        ...(localPdf ? { openOnDevice: true as const } : {}),
         sha256: row.sha256,
         stage: 'pending',
         schoolFileId: null,
@@ -135,6 +245,52 @@ export class AgentSchoolSubmissions {
       })
     }
     return result
+  }
+  async openFile(userId: string, submissionId: string, artifactId: string) {
+    const row = await this.row(userId, submissionId)
+    const file = row.files.find((item) => item.artifactId === artifactId && item.openOnDevice)
+    if (!file) throw new NotFoundError('审核原件', artifactId)
+    const source = await this.publication(userId, artifactId)
+    if (!source) throw new StateConflictError('本机原件的发布记录已不可用', {})
+    const device = (await new AgentDevicesService(this.deps).list(userId)).find(
+      (item) => item.id === source.execution.deviceId && item.kind === 'local' && !item.revokedAt,
+    )
+    if (
+      !device ||
+      !device.lastSeenAt ||
+      Date.parse(device.lastSeenAt) <= Date.now() - RUNNER_LEASE_SECONDS * 1_000
+    )
+      throw new StateConflictError('生成这份作业的设备离线，请启动本地服务后重试', {})
+    const { tools, opensReviewFiles, workspaces } = device.capabilities
+    if (!tools || !opensReviewFiles)
+      throw new StateConflictError('请更新生成这份作业的本地服务，然后重试', {})
+    if (
+      !workspaces.some(
+        ({ id, path, available }) =>
+          id === source.workspace.id && path === source.workspace.path && available,
+      )
+    )
+      throw new StateConflictError('生成这份作业的工作区不可用', {})
+    const id = randomUUID()
+    return new AgentExecutionsService(this.deps).create(userId, {
+      id,
+      workItemId: source.execution.workItemId,
+      workRevision: source.revision,
+      toolCallId: id,
+      deviceId: device.id,
+      spec: {
+        kind: 'local_tool',
+        workspace: source.workspace,
+        requiredPrograms: [],
+        policy: { fileAccess: tools.fileAccess, approval: tools.approval },
+        operation: {
+          type: 'open_review_file',
+          path: source.path,
+          size: file.size,
+          sha256: file.sha256,
+        },
+      },
+    })
   }
   private async schoolState(session: FudanSession, source: PrepareAgentSchoolSubmission['source']) {
     const base = `${session.target.baseUrl}/api/v1/courses/${source.courseId}/assignments/${source.assignmentId}`
@@ -157,6 +313,11 @@ export class AgentSchoolSubmissions {
         !isDeepStrictEqual(input.source, automatic.definition.source))
     )
       throw new StateConflictError('自动规则未授权对该作业提交或重交', {})
+    const inputVersion = await new AgentMaterialsService(this.deps).submissionVersion(
+      userId,
+      taskId,
+      input.source,
+    )
     const files = await this.files(userId, taskId, input.artifactIds)
     const signal = new AbortController().signal
     return withSchoolSession(
@@ -166,6 +327,11 @@ export class AgentSchoolSubmissions {
       () => signal.throwIfAborted(),
       async (session) => {
         const { assignment, snapshot, receipt } = await this.schoolState(session, input.source)
+        if (inputVersion !== null && snapshot.version !== inputVersion)
+          throw new StateConflictError(
+            '作业要求或附件版本已变化，已保留成果。请核对新版后再准备提交',
+            {},
+          )
         assertSchoolSubmissionAllowed(
           assignment,
           receipt,
@@ -220,6 +386,7 @@ export class AgentSchoolSubmissions {
       row.userId,
       row.taskId,
       row.files.map((file) => file.artifactId),
+      row.files,
     )
     if (
       !isDeepStrictEqual(
@@ -563,10 +730,14 @@ export class AgentSchoolSubmissions {
       )
       .orderBy(agentSchoolSubmissions.updatedAt, agentSchoolSubmissions.id)
       .limit(20)
-    for (const row of rows) {
-      if (row.status === 'approved') await this.execute(row.userId, row.id)
-      else await this.reconcile(row.userId, row.id)
-    }
+    await runBatch(
+      rows,
+      async (row) => {
+        if (row.status === 'approved') await this.execute(row.userId, row.id)
+        else await this.reconcile(row.userId, row.id)
+      },
+      '多份学校提交恢复失败',
+    )
     return { checked: rows.length }
   }
   /** 重启或断线只回查。没有精确文件ID或回执时保留unknown，绝不重新POST。 */
@@ -653,12 +824,29 @@ export function createSchoolSubmissionTools(
   return {
     prepare_school_submission: tool({
       description:
-        '准备学校原生文件提交。普通对话及需确认的课程规则只生成草稿；仅用户已开启且明确允许自动提交的课程规则会批准并执行上传和提交。必须是当前用户明确要求的作业及已发布成果或本轮用户附件；已有提交须明确重交，自动规则不允许重交。批准绑定教师输入和文件SHA，修改要求继续对话。',
-      inputSchema: prepareAgentSchoolSubmissionSchema,
+        '准备学校原生文件提交。materialId直接复制本轮get_assignment或download_assignment_file的materialId字段，由服务端确定提交对象。用户直接给出成果和作业原链接时可用source。普通对话及需确认的课程规则只生成草稿；仅用户已开启且明确允许自动提交的课程规则会批准并执行上传和提交。只允许已发布成果或本轮用户附件；已有提交须明确重交，自动规则不允许重交。',
+      inputSchema: z.union([
+        z.strictObject({
+          materialId: z.uuid(),
+          artifactIds: z.array(z.uuid()).min(1),
+          resubmit: z.boolean(),
+        }),
+        prepareAgentSchoolSubmissionSchema,
+      ]),
       execute: async (input) => {
         assertActive()
         const service = new AgentSchoolSubmissions(deps)
-        const draft = await service.prepare(userId, taskId, input)
+        const { artifactIds, resubmit } = input
+        const source =
+          'materialId' in input
+            ? await new AgentMaterialsService(deps).submissionSource(
+                userId,
+                taskId,
+                input.materialId,
+              )
+            : input.source
+        assertActive()
+        const draft = await service.prepare(userId, taskId, { source, artifactIds, resubmit })
         assertActive()
         const rule = await automaticPolicy(deps, userId, taskId)
         if (rule?.definition.courseSource?.submission === 'automatic') {

@@ -1,15 +1,23 @@
 import { readFileSync } from 'node:fs'
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { eq, inArray } from 'drizzle-orm'
 import { parseCourseTablePage, parseLessons, parsePrintData } from '@tm/shared/fudan'
+import { fetchWithSession } from '@tm/shared/fudan/fetch'
 import { triggerSyncResponseSchema, type TriggerSyncResponse } from '@tm/shared/contracts'
 import { createApp } from '../src/app.js'
 import { events, ingestFailures, jobRuns } from '../src/db/schema.js'
 import { CredentialsService } from '../src/services/credentials.js'
 import { DailySyncService } from '../src/services/dailySync.js'
+import { FudanSyncService } from '../src/services/fudanSync.js'
+import { AgentTasksService } from '../src/services/agent/tasks.js'
+import { AgentSchoolSubmissions } from '../src/services/agent/schoolSubmissions.js'
+import { AgentAutomationsService } from '../src/services/agent/automations.js'
 import { JobsService, LEASE_MS } from '../src/services/jobs.js'
+import { SemestersService } from '../src/services/semesters.js'
+import { resolveSemester } from '../src/services/fudanSync/rules.js'
 import type { Database } from '../src/db/client.js'
 import type { FudanFetchFn } from '../src/types.js'
+import { ValidationError } from '../src/lib/errors.js'
 import {
   createTestActor,
   deleteTestActor,
@@ -18,6 +26,7 @@ import {
   makeTestDeps,
   testDb,
   testEnv,
+  testTz,
   type TestActor,
 } from './helpers.js'
 
@@ -51,7 +60,7 @@ describe('每日入口鉴权（拒绝时不触碰数据库）', () => {
     expect(await response.json()).toMatchObject({ error: { code: 'cron_not_configured' } })
   })
 
-  it('无密钥、错密钥、Cookie 均不能触发 daily 或用户任务', async () => {
+  it('无密钥、错密钥、Cookie 均不能触发定时入口或用户任务', async () => {
     for (const headers of [
       {},
       { authorization: `Bearer ${'x'.repeat(CRON_SECRET.length)}` },
@@ -62,6 +71,9 @@ describe('每日入口鉴权（拒绝时不触碰数据库）', () => {
       expect(daily.status).toBe(401)
       expect(daily.headers.get('Cache-Control')).toBe('no-store')
       expect(await daily.text()).not.toContain(CRON_SECRET)
+      const elearning = await app.request('/api/cron/elearning', { headers })
+      expect(elearning.status).toBe(401)
+      expect(elearning.headers.get('Cache-Control')).toBe('no-store')
       const worker = await app.request('/api/cron/fudan', { method: 'POST', headers })
       expect(worker.status).toBe(401)
     }
@@ -75,14 +87,35 @@ describe('每日入口鉴权（拒绝时不触碰数据库）', () => {
     })
     expect(response.status).toBe(400)
   })
+
+  it('已有学校工具恢复失败时仍检查学校提交及自动作业，保留原错误', async () => {
+    const wake = vi.spyOn(AgentTasksService.prototype, 'wakeSchoolTools').mockRejectedValue(
+      new ValidationError('已有学校工具恢复失败', null),
+    )
+    const recover = vi.spyOn(AgentSchoolSubmissions.prototype, 'recover').mockResolvedValue({ checked: 1 })
+    const tick = vi.spyOn(AgentAutomationsService.prototype, 'tick').mockResolvedValue({ checked: 2 })
+    try {
+      const response = await app.request('/api/cron/agent', { headers: cronHeaders })
+      expect(response.status).toBe(400)
+      expect(await response.json()).toMatchObject({ error: { message: '已有学校工具恢复失败' } })
+      expect(recover).toHaveBeenCalledOnce()
+      expect(tick).toHaveBeenCalledOnce()
+    } finally {
+      wake.mockRestore()
+      recover.mockRestore()
+      tick.mockRestore()
+    }
+  })
 })
 
+function fixture(name: string) {
+  return readFileSync(
+    new URL(`../../../packages/shared/src/fudan/__fixtures__/${name}`, import.meta.url),
+    'utf8',
+  )
+}
+
 function fixtureResult(): ReturnType<FudanFetchFn> {
-  const fixture = (name: string) =>
-    readFileSync(
-      new URL(`../../../packages/shared/src/fudan/__fixtures__/${name}`, import.meta.url),
-      'utf8',
-    )
   const page = parseCourseTablePage(fixture('course-table-page.html'))
   const { courses, periods } = parsePrintData(fixture('print-data.json'))
   const { exams } = parseLessons(fixture('get-lesson.json'))
@@ -93,6 +126,7 @@ function fixtureResult(): ReturnType<FudanFetchFn> {
     exams,
     // 本用例验证成功派发；不定时考试的部分失败在 fudan-sync.test.ts 单独验证。
     unscheduledExams: [],
+    papers: [],
     periods,
   })
 }
@@ -101,10 +135,17 @@ describe.skipIf(!hasDatabase)('每日同步编排（真实数据库，学校网�
   const actors: TestActor[] = []
   const globalRuns = new Set<string>()
   let fetchHandler: FudanFetchFn = fixtureResult
-  const deps = makeTestDeps(testDb, { env, fudanFetch: (options) => fetchHandler(options) })
+  const deps = makeTestDeps(testDb, {
+    env,
+    fudanFetch: (options) => fetchHandler(options),
+    tz: {
+      ...testTz,
+      businessDate: (at = new Date('2026-11-30T06:00:00Z')) => testTz.businessDate(at),
+    },
+  })
   const app = createApp(deps)
 
-  beforeAll(async () => {
+  beforeEach(async () => {
     for (let index = 0; index < 2; index++) {
       const actor = await createTestActor()
       actors.push(actor)
@@ -118,9 +159,9 @@ describe.skipIf(!hasDatabase)('每日同步编排（真实数据库，学校网�
     await flushBackground()
     vi.restoreAllMocks()
     fetchHandler = fixtureResult
+    for (const actor of actors.splice(0)) await deleteTestActor(actor)
   })
   afterAll(async () => {
-    for (const actor of actors) await deleteTestActor(actor)
     // 全局运行不属于测试用户；仅删除本套件记下的精确 ID。
     if (globalRuns.size) await testDb.delete(jobRuns).where(inArray(jobRuns.id, [...globalRuns]))
   })
@@ -228,7 +269,9 @@ describe.skipIf(!hasDatabase)('每日同步编排（真实数据库，学校网�
     expect(rows[0]?.finishedAt).not.toBeNull()
   })
 
-  it('派发响应不等待学校取数；一个用户抓取失败不妨碍另一用户完成', async () => {
+  it('派发响应不等待学校取数；教务失败时有有效学期的账号仍查作业', async () => {
+    const semester = resolveSemester(await fixtureResult())
+    await new SemestersService(deps).save(actors[0]!.userId, { ...semester, externalId: semester.id })
     const gate = deferred()
     const started = new Set<string>()
     const bothStarted = deferred()
@@ -258,7 +301,11 @@ describe.skipIf(!hasDatabase)('每日同步编排（真实数据库，学校网�
     const results = await Promise.all(
       actors.map((actor) => new JobsService(deps).status(actor.userId)),
     )
-    expect(results[0]?.lastRun?.status).toBe('failed')
+    const firstRun = results[0]?.lastRun
+    expect(firstRun?.status).toBe('partial')
+    expect(await new JobsService(deps).readSyncRun(actors[0]!.userId, firstRun!.id)).toMatchObject({
+      elearningSucceeded: true,
+    })
     expect(results[0]?.failures[0]?.message).toContain('测试注入：学校响应格式错误')
     expect(results[1]?.lastRun?.status).toBe('success')
   })
@@ -308,6 +355,225 @@ describe.skipIf(!hasDatabase)('每日同步编排（真实数据库，学校网�
       stats: { users: 0, accepted: 0, dispatchFailures: 0 },
     })
     expect(dispatch).not.toHaveBeenCalled()
+  })
+
+  it('选退课期间按天、教学第三周起按七天判断教务查新，手动同步仍可立即执行', async () => {
+    const actor = await createTestActor()
+    const term = resolveSemester(await fixtureResult())
+    const termDay = (offset: number) => new Date(+new Date(term.startDate) + offset * 86_400_000)
+    let now = termDay(12)
+    const fudanFetch = vi.fn(fixtureResult)
+    const testDeps = {
+      ...deps,
+      dailySyncInProcess: true as const,
+      fudanFetch,
+      tz: { ...testTz, businessDate: (at = now) => testTz.businessDate(at) },
+    }
+    const daily = new DailySyncService(testDeps, { listUsers: async () => [actor.userId] })
+    const run = async () => {
+      const result = await daily.run(await globalLease())
+      await flushBackground()
+      return result.stats
+    }
+    try {
+      await new CredentialsService(testDeps).putFudan(actor.userId, {
+        username: 'cron-cadence', password: 'test',
+      })
+      expect(await run()).toMatchObject({ accepted: 1, skipped: 0 })
+      expect(await run()).toMatchObject({ accepted: 0, skipped: 1 })
+      now = termDay(13)
+      expect(await run()).toMatchObject({ accepted: 1, skipped: 0 })
+      now = termDay(14)
+      expect(await run()).toMatchObject({ accepted: 0, skipped: 1 })
+      now = termDay(19)
+      expect(await run()).toMatchObject({ accepted: 0, skipped: 1 })
+      expect(fudanFetch).toHaveBeenCalledTimes(2)
+
+      now = termDay(20)
+      fudanFetch.mockResolvedValueOnce({
+        ...(await fixtureResult()),
+        sourceErrors: { assessments: { cause: new Error('测试注入：考试接口失败') } },
+      })
+      expect(await run()).toMatchObject({ accepted: 1 })
+      now = termDay(21)
+      expect(await run()).toMatchObject({ accepted: 1 })
+      expect(await run()).toMatchObject({ skipped: 1 })
+      const response = await createApp(testDeps).request('/api/v1/sync/fudan', {
+        method: 'POST', headers: actor.headers,
+      })
+      expect(response.ok).toBe(true)
+      await flushBackground()
+      expect(fudanFetch).toHaveBeenCalledTimes(5)
+    } finally {
+      await flushBackground()
+      await deleteTestActor(actor)
+    }
+  })
+
+  it('假期共用一次学期发现，开学前七天导入，单来源失败只补查该来源', async () => {
+    const actor = await createTestActor()
+    const html = fixture('course-table-page.html')
+    const term = resolveSemester(await fixtureResult())
+    const businessDate = (offset: number) => new Date(+new Date(term.startDate) + offset * 86_400_000)
+    let now = businessDate(-8)
+    let assessmentDown = false
+    const requests: string[] = []
+    const target = {
+      baseUrl: 'https://academic.example.invalid',
+      serviceUrl: 'https://academic.example.invalid/login',
+      probeUrl: 'https://academic.example.invalid/student/for-std/course-table',
+    }
+    const testDeps = {
+      ...deps,
+      dailySyncInProcess: true as const,
+      tz: { ...testTz, businessDate: (at = now) => testTz.businessDate(at) },
+      fudanFetch: ((_, select) => fetchWithSession({
+        target,
+        async fetchText(url) {
+          if (url === target.probeUrl) {
+            requests.push('学期')
+            return html
+          }
+          requests.push('课表')
+          return fixture('print-data.json')
+        },
+        async fetchJson(url) {
+          if (url.includes('/get-data?')) {
+            requests.push('周次')
+            return { weekIndices: [18] }
+          }
+          requests.push('考核')
+          if (assessmentDown) throw new Error('考核接口暂不可用')
+          return JSON.parse(fixture('get-lesson.json'))
+        },
+        async fetchBinary() { throw new Error('不应下载文件') },
+        async fetchJsonPage() { throw new Error('不应访问 Canvas 分页') },
+        cookieHeader: () => '',
+      }, select)) satisfies FudanFetchFn,
+    }
+    const daily = new DailySyncService(testDeps, { listUsers: async () => [actor.userId] })
+    const run = async () => {
+      requests.length = 0
+      await daily.run(await globalLease())
+      await flushBackground()
+      return [...requests].sort()
+    }
+    const semester = new SemestersService(testDeps)
+    try {
+      await new CredentialsService(testDeps).putFudan(actor.userId, {
+        username: 'cron-discovery', password: 'test',
+      })
+      expect(await run()).toEqual(['学期'])
+      expect(await semester.get(actor.userId)).toBeNull()
+      expect(await new FudanSyncService(testDeps).refreshElearning(actor.userId, 'manual'))
+        .toMatchObject({ status: 'success', stats: { semesterDiscoveryDeferred: 1 } })
+      expect(requests).toEqual(['学期'])
+      expect(await run()).toEqual([])
+      now = businessDate(-7)
+      assessmentDown = true
+      expect(await run()).toEqual(['周次', '学期', '考核', '课表'])
+      expect(await semester.schoolSnapshot(actor.userId, term.id)).toMatchObject({
+        courses: expect.any(Array), checkedOn: { courses: expect.any(String) },
+      })
+      expect((await semester.schoolSnapshot(actor.userId, term.id)).assessments).toBeUndefined()
+      now = businessDate(0)
+      expect(await run()).toEqual(['周次', '学期', '考核', '课表'])
+      now = businessDate(6)
+      expect(await run()).toEqual(['周次', '学期', '考核', '课表'])
+      now = businessDate(13)
+      expect(await run()).toEqual(['周次', '学期', '考核', '课表'])
+      now = businessDate(14)
+      assessmentDown = false
+      expect(await run()).toEqual(['学期', '考核'])
+      expect((await semester.schoolSnapshot(actor.userId, term.id)).assessments).toBeDefined()
+      expect(await run()).toEqual([])
+    } finally {
+      await flushBackground()
+      await deleteTestActor(actor)
+    }
+  })
+
+  it('eLearning 批次按作业来源计入真实失败，教务单条失败和查新跳过分别记录', async () => {
+    const failed = await createTestActor()
+    const successful = await createTestActor()
+    const userIds = [failed.userId, successful.userId]
+    const credentials = new CredentialsService(deps)
+    const fixtureElearning = deps.elearningFetch!
+    const elearningFetch = vi.fn<typeof fixtureElearning>(async (options) => {
+      if (options.username === 'cron-elearning-fail') throw new Error('测试注入：作业抓取失败')
+      return fixtureElearning(options)
+    })
+    const academic = await fixtureResult()
+    const term = resolveSemester(academic)
+    const service = new DailySyncService(
+      {
+        ...deps,
+        elearningFetch,
+        tz: {
+          ...testTz,
+          businessDate: (at = new Date(`${term.startDate}T06:00:00Z`)) => testTz.businessDate(at),
+        },
+        fudanFetch: async (_, select) => ({
+          ...academic,
+          ...(select && { selection: await select(academic.semesters) }),
+          unscheduledExams: [{
+            lessonId: 'cron-exam',
+            courseName: '测试考试',
+            reason: '缺少开始时间',
+            actual: '{}',
+          }],
+        }),
+      },
+      { listUsers: async () => userIds, stagger: async () => {} },
+    )
+    const run = async () => {
+      const lease = await new JobsService(deps).acquire(null, 'elearning_dispatch', 'cron')
+      expect(lease.alreadyRunning).toBe(false)
+      globalRuns.add(lease.run.id)
+      return service.run(lease.run.id, 'elearning')
+    }
+    try {
+      await credentials.putFudan(failed.userId, { username: 'cron-elearning-fail', password: 'test' })
+      await credentials.putFudan(successful.userId, { username: 'cron-elearning-ok', password: 'test' })
+      const batch = await run()
+      expect(batch).toMatchObject({
+        status: 'partial',
+        stats: { users: 2, accepted: 2, skipped: 0, dispatchFailures: 0, syncFailures: 1 },
+        errorSummary: '1 个用户的 eLearning 同步失败，详见失败条目',
+      })
+      const failures = await testDb.select().from(ingestFailures).where(eq(ingestFailures.jobRunId, batch.id))
+      expect(failures).toHaveLength(1)
+      expect(failures[0]).toMatchObject({ source: 'fudan_elearning', itemRef: failed.userId })
+      const [successfulRun] = await testDb
+        .select({ id: jobRuns.id })
+        .from(jobRuns)
+        .where(eq(jobRuns.userId, successful.userId))
+      expect(await new JobsService(deps).readSyncRun(successful.userId, successfulRun!.id))
+        .toMatchObject({ status: 'partial', scope: 'elearning', elearningSucceeded: true })
+      expect(await run()).toMatchObject({
+        status: 'success',
+        stats: { users: 2, accepted: 0, skipped: 2, syncFailures: 0 },
+      })
+      expect(elearningFetch).toHaveBeenCalledTimes(2)
+    } finally {
+      for (const actor of [failed, successful]) await deleteTestActor(actor)
+    }
+  })
+
+  it('常驻入口在本进程派发，公网不可达时仍能完成用户同步', async () => {
+    const id = await globalLease()
+    const fetch = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('测试禁止公网访问'))
+    const result = await new DailySyncService(
+      { ...deps, dailySyncInProcess: true },
+      { listUsers: async () => [actors[0]!.userId] },
+    ).run(id)
+    await flushBackground()
+    expect(fetch).not.toHaveBeenCalled()
+    expect(result).toMatchObject({ status: 'success', stats: { users: 1, accepted: 1 } })
+    const runs = await testDb.select().from(jobRuns).where(eq(jobRuns.userId, actors[0]!.userId))
+    expect(runs).toEqual(expect.arrayContaining([
+      expect.objectContaining({ status: 'success', trigger: 'cron', detail: { scope: 'academic', semesterDiscoveryOn: expect.any(String) } }),
+    ]))
   })
 
   it('HTTP 派发使用配置地址，携带独立鉴权且禁止跟随重定向', async () => {

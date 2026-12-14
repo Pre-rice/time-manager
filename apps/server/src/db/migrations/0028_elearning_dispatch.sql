@@ -1,0 +1,2 @@
+ALTER TABLE "job_runs" DROP CONSTRAINT "ck_job_runs_kind";--> statement-breakpoint
+ALTER TABLE "job_runs" ADD CONSTRAINT "ck_job_runs_kind" CHECK ("job_runs"."kind" in ('daily_sync','elearning_dispatch','morning_push','feishu_poll'));

@@ -26,6 +26,7 @@ interface Props {
   onSelect: (key: string | null) => void
   onRevise: (task: AgentTask, plan: ItemCommand[]) => Promise<boolean>
   onApply: (task: AgentTask) => Promise<boolean>
+  onDismiss: (task: AgentTask) => Promise<boolean>
   onEdit: (
     task: AgentTask,
     plan: ItemCommand[],
@@ -45,6 +46,7 @@ export function AssistantResults({
   onSelect,
   onRevise,
   onApply,
+  onDismiss,
   onEdit,
   onAction,
   requestError,
@@ -61,6 +63,12 @@ export function AssistantResults({
     },
     [],
   )
+  if (task.source === 'feishu' && task.status === 'stopped')
+    return (
+      <div className={styles.resultActions}>
+        <span role="status">已忽略</span>
+      </div>
+    )
   let entries: { event: EventRow; deleted: boolean; cancelled: boolean; before?: EventRow | null }[]
   try {
     entries = task.committedAt
@@ -323,14 +331,26 @@ export function AssistantResults({
         {!task.committedAt &&
           task.status === 'preview' &&
           (latest ? (
-            <button
-              type="button"
-              className="btn-primary"
-              disabled={busy || running || ownSelection}
-              onClick={() => void onApply(task)}
-            >
-              {actionLabel}
-            </button>
+            <>
+              <button
+                type="button"
+                className="btn-primary"
+                disabled={busy || running || ownSelection}
+                onClick={() => void onApply(task)}
+              >
+                {actionLabel}
+              </button>
+              {task.source === 'feishu' && (
+                <button
+                  type="button"
+                  className="btn-plain"
+                  disabled={busy || running || ownSelection}
+                  onClick={() => void onDismiss(task)}
+                >
+                  忽略
+                </button>
+              )}
+            </>
           ) : (
             <span>已由后续对话替代</span>
           ))}

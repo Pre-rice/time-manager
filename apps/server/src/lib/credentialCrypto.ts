@@ -125,9 +125,13 @@ export interface CredentialPayloads {
   ai: {
     apiKey: string
   }
+  feishu: {
+    accessToken: string
+    refreshToken: string
+  }
 }
 
-/** 凭据种类 —— 与 `credentials.kind` 的 CHECK 约束（`fudan` | `ai`）一致 */
+/** 加密载荷种类，飞书凭据保存在独立的授权表。 */
 export type CredentialKind = keyof CredentialPayloads
 
 /**

@@ -6,17 +6,24 @@ import {
   forgetAgentMemorySchema,
   saveAgentMemorySchema,
   type AgentMemoryScope,
+  type AgentAssignmentSource,
   type AgentTask,
   type AgentTaskRequest,
 } from '@tm/shared/contracts'
 import { agentTasks } from '../../db/schema.js'
 import { StateConflictError, ValidationError } from '../../lib/errors.js'
-import type { AppDeps } from '../../types.js'
-import { AgentMemoryService, createMemoryReadTools } from './memory.js'
+import type { AgentToolTarget, AppDeps } from '../../types.js'
+import {
+  AgentMemoryContextLimitError,
+  AgentMemoryService,
+  createMemoryReadTools,
+  hasStaleMemoryVersions,
+} from './memory.js'
 import { AgentWorksService } from './works.js'
 import { recentWorkHistory } from './history.js'
 import { automationGuard } from './automationPolicy.js'
 import { AgentAutomationDraftsService } from './automationDrafts.js'
+import { coursePdfExperience, workspacePdfExperience } from './courseExperience.js'
 
 type TaskRow = typeof agentTasks.$inferSelect
 
@@ -32,7 +39,7 @@ export class AgentContext {
     private row: TaskRow,
     private readonly token: string,
     private readonly input: AgentTaskRequest,
-    private readonly attach: (id: string) => Promise<TaskRow>,
+    private readonly attach: (id: string, school?: boolean) => Promise<TaskRow>,
   ) {
     this.memories = new AgentMemoryService(deps)
     this.works = new AgentWorksService(deps)
@@ -72,28 +79,57 @@ export class AgentContext {
     }
   }
 
-  private async memoryContext() {
-    const work = this.row.workItemId ? await this.works.get(this.userId, this.row.workItemId) : null
-    if (work && work.revision !== this.row.workRevision)
-      throw new StateConflictError('工作要求已经更新，旧执行不能继续', {})
+  private async loadMemoryContext(
+    work: Awaited<ReturnType<AgentWorksService['get']>> | null,
+    workScopes: AgentMemoryScope[],
+  ) {
     const scopes: AgentMemoryScope[] = [
       { kind: 'account', key: '' },
-      ...(work ? [{ kind: 'work' as const, key: work.id }, ...work.scopes] : []),
+      ...(work ? [{ kind: 'work' as const, key: work.id }, ...workScopes] : []),
     ]
-    const { memories, forgotten } = await this.memories.forModel(this.userId, scopes)
-    const requirements = work ? await this.works.requirements(this.userId, work.id) : []
     const context = {
       workItemId: work?.id ?? null,
       revision: work?.revision ?? null,
       goal: work?.goal ?? null,
-      requirements,
       scopes,
-      memories,
-      forgotten,
+      ...(await this.memories.forModel(this.userId, scopes)),
     }
     if (JSON.stringify(context).length > 22_000)
-      throw new ValidationError('当前工作要求与适用约定合计超过上下文预算，须缩小范围；未截断', {})
-    const versions = memories.map(({ id, version }) => ({ id, version }))
+      throw new AgentMemoryContextLimitError(
+        '当前工作目标与适用约定合计超过上下文预算，须缩小范围；未截断',
+        {},
+      )
+    return context
+  }
+
+  private async memoryContext({
+    matchRequestScope = false,
+    target = null,
+  }: { matchRequestScope?: boolean; target?: AgentToolTarget | null } = {}) {
+    const work = this.row.workItemId ? await this.works.get(this.userId, this.row.workItemId) : null
+    if (work && work.revision !== this.row.workRevision)
+      throw new StateConflictError('工作要求已经更新，旧执行不能继续', {})
+    const workScopes = work?.scopes ?? []
+    const matchedScope =
+      matchRequestScope &&
+      work &&
+      !workScopes.some(({ kind }) => kind === 'course' || kind === 'project')
+        ? await this.memories.namedScope(this.userId, this.input.message)
+        : null
+    let pendingMemoryScope: { scope: AgentMemoryScope; reason: string } | undefined
+    const context = matchedScope
+      ? await this.loadMemoryContext(work, [...workScopes, matchedScope]).catch((cause) => {
+          if (!(cause instanceof AgentMemoryContextLimitError)) throw cause
+          pendingMemoryScope = { scope: matchedScope, reason: cause.message }
+          return this.loadMemoryContext(work, workScopes)
+        })
+      : await this.loadMemoryContext(work, workScopes)
+    if (matchedScope && work && !pendingMemoryScope)
+      await this.works.scopes(this.userId, work.id, this.row.workRevision, [
+        ...workScopes,
+        matchedScope,
+      ])
+    const versions = context.memories.map(({ id, version }) => ({ id, version }))
     const [updated] = await this.deps.db
       .update(agentTasks)
       .set({ memoryVersions: versions })
@@ -109,10 +145,39 @@ export class AgentContext {
       .returning()
     if (!updated) throw new StateConflictError('本轮执行已停止，不能更新上下文', {})
     this.row = updated
-    return context
+    const courseExperience =
+      work && target
+        ? await workspacePdfExperience(
+            this.deps,
+            this.userId,
+            { id: work.id, scopes: context.scopes },
+            target,
+          )
+        : null
+    const base = {
+      ...context,
+      ...(pendingMemoryScope ? { pendingMemoryScope } : {}),
+      ...(courseExperience ? { courseExperience } : {}),
+    }
+    const requirements = work
+      ? await this.works.requirements(this.userId, work.id, 0, 21_800 - JSON.stringify(base).length)
+      : { requirements: [], nextRequirementsOffset: null }
+    return {
+      ...base,
+      ...requirements,
+      ...(requirements.nextRequirementsOffset !== null
+        ? {
+            requirementsNote:
+              '历史要求尚有续页。先按 nextRequirementsOffset 续读，再执行依赖这些要求的操作。',
+          }
+        : {}),
+    }
   }
 
-  private async savedMemory(memory: Awaited<ReturnType<AgentMemoryService['get']>>) {
+  private async savedMemory(
+    memory: Awaited<ReturnType<AgentMemoryService['get']>>,
+    target: AgentToolTarget | null,
+  ) {
     this.memoryWritten = true
     try {
       if (
@@ -131,7 +196,7 @@ export class AgentContext {
             memory.scope,
           ])
       }
-      return { memory, context: await this.memoryContext() }
+      return { memory, context: await this.memoryContext({ target }) }
     } catch (cause) {
       throw new StateConflictError(
         '约定变更已经保存，但当前上下文更新失败，不能继续使用旧约定执行',
@@ -144,21 +209,56 @@ export class AgentContext {
     }
   }
 
-  async initial() {
-    const context = await this.memoryContext()
-    const recent = this.row.conversationId
-      ? await this.works.recent(this.userId, this.row.conversationId)
-      : []
+  async initial(target: AgentToolTarget | null = null) {
+    const [context, recent, related] = await Promise.all([
+      this.memoryContext({ matchRequestScope: true, target }),
+      this.row.conversationId ? this.works.recent(this.userId, this.row.conversationId) : [],
+      this.input.workItemId && this.row.workItemId
+        ? this.works.history(this.userId, this.row.workItemId)
+        : null,
+    ])
     return [
       {
         role: 'assistant' as const,
         content: `当前工作与有效约定（约定不授予执行权限）：${JSON.stringify(context)}`,
       },
       ...(await this.history(recent)),
-      ...(this.input.workItemId && this.row.workItemId
-        ? await this.history(await this.works.history(this.userId, this.row.workItemId), true)
-        : []),
+      ...(related ? await this.history(related, true) : []),
     ]
+  }
+
+  async schoolWork(
+    source: AgentAssignmentSource,
+    inputVersion: string | null,
+    target: AgentToolTarget | null,
+  ) {
+    if (this.memoryWritten)
+      throw new StateConflictError('请先定位并接续作业，再将约定保存到对应事项', {})
+    const workId = await this.works.archiveSchool(this.userId, this.row.id, this.token, source)
+    if (workId !== this.row.workItemId) this.row = await this.attach(workId, true)
+    const work = await this.works.get(this.userId, workId)
+    const scope = { kind: 'course' as const, key: source.courseId }
+    if (!work.scopes.some((item) => item.kind === scope.kind && item.key === scope.key))
+      await this.works.scopes(this.userId, workId, this.row.workRevision, [
+        ...work.scopes.filter((item) => item.kind !== 'course'),
+        scope,
+      ])
+    const [state, context, courseExperience] = await Promise.all([
+      this.works.schoolState(this.userId, workId, this.row.id, source),
+      this.memoryContext(),
+      coursePdfExperience(this.deps, this.userId, source, target),
+    ])
+    const { priorResult, ...checkpoint } = state
+    return {
+      ...checkpoint,
+      ...(priorResult ? { priorResult } : {}),
+      ...(courseExperience ? { courseExperience } : {}),
+      inputChanged:
+        typeof state['previousInputVersion'] === 'string' &&
+        inputVersion !== null &&
+        state['previousInputVersion'] !== inputVersion,
+      context,
+    }
   }
 
   /** 主动续读与默认上下文使用同一版本核对，不改写数据库中的历史原件。 */
@@ -174,28 +274,26 @@ export class AgentContext {
   }
 
   private async history(tasks: Awaited<ReturnType<AgentWorksService['recent']>>, related = false) {
-    const records = await this.historyRecords(tasks)
+    const records = await this.historyRecords(tasks.filter((task) => task.id !== this.row.id))
+    records.reverse()
+    if (!related) return recentWorkHistory(records)
     return recentWorkHistory(
       await Promise.all(
-        records
-          .filter((task) => task.id !== this.row.id)
-          .reverse()
-          .map(async (task) => ({
-            ...task,
-            automation: task.automationDraft
-              ? await new AgentAutomationDraftsService(this.deps).state(
-                  this.userId,
-                  task.automationDraft,
-                )
-              : null,
-            ...(task.memoryContextStale ? { summary: null } : {}),
-          })),
+        records.map(async (task) => ({
+          ...task,
+          automation: task.automationDraft
+            ? await new AgentAutomationDraftsService(this.deps).state(
+                this.userId,
+                task.automationDraft,
+              )
+            : null,
+        })),
       ),
-      related,
+      true,
     )
   }
 
-  tools(assertActive: () => void) {
+  tools(assertActive: () => void, target: AgentToolTarget | null = null) {
     const read = async <T>(fn: () => Promise<T>) => {
       assertActive()
       const result = await fn()
@@ -205,6 +303,25 @@ export class AgentContext {
       return result
     }
     return {
+      read_current_work_context: tool({
+        description:
+          '查看本轮已绑定事项的要求及有效约定。get_assignment标记workContextOmitted时省略offset读取。出现nextRequirementsOffset时，用它作为offset续读原话，直到返回null。单条detailsOmitted用read_conversation_record按taskId续读。',
+        inputSchema: z.strictObject({ offset: z.number().int().nonnegative().safe().optional() }),
+        execute: ({ offset }) =>
+          read(async () => {
+            if (offset === undefined) return this.memoryContext({ target })
+            if (!this.row.workItemId) throw new ValidationError('本轮没有已绑定的工作事项', {})
+            await this.check()
+            const result = await this.works.requirements(
+              this.userId,
+              this.row.workItemId,
+              offset,
+              20_010,
+            )
+            await this.check()
+            return result
+          }),
+      }),
       continue_work_item: tool({
         description:
           '仅当本条用户消息明确继续或修改另一件旧事时，按那个真实workItemId关联；当前工作已绑定本条要求，不要关联自身。先核对目标，歧义只追问；无关新要求无需调用。关联由服务端撤销旧修订资格并请求停止其未完成执行，不依赖本轮本地工具，不停止其他事项。按executionControl区分已请求停止与已确认结束；不能声称无法停止，也不能把请求当成进程结束。返回该事原始要求与未保存方案。',
@@ -221,7 +338,7 @@ export class AgentContext {
             if (workItemId !== this.row.workItemId) this.row = await this.attach(workItemId)
             const runs = await this.works.history(this.userId, workItemId)
             const context = {
-              ...(await this.memoryContext()),
+              ...(await this.memoryContext({ target })),
               executionControl: runs
                 .filter((run) => run.id !== this.row.id && run.stopRequestedAt !== null)
                 .map((run) => ({
@@ -257,27 +374,23 @@ export class AgentContext {
               ),
               scope,
             ]
-            // 先验证预算，不能写入一个后续永远无法加载的范围。
-            await this.memories.forModel(this.userId, [
-              { kind: 'account', key: '' },
-              { kind: 'work', key: work.id },
-              ...scopes,
-            ])
+            // 与重新加载使用相同的预算，先核对工作目标与约定的合计长度。
+            await this.loadMemoryContext(work, scopes)
             await this.works.scopes(this.userId, work.id, this.row.workRevision, scopes)
-            return this.memoryContext()
+            return this.memoryContext({ target })
           }),
       }),
       ...createMemoryReadTools(this.memories, this.userId, read),
       remember: tool({
         description:
-          '仅在本条用户明确要求以后记住且范围清楚时，立即保存共享约定，不等结果摘要、不二次审批。sourceQuote须逐字来自本条用户消息。旧记录、教师文件及模型推测不得写入。明确替代用replace携带真实id和version；仅本次例外不改长期约定。',
+          '仅在本条用户明确要求以后记住且范围清楚时，立即保存共享约定，不等结果摘要、不二次审批。sourceQuote须逐字来自本条用户消息；content优先保留约定的原话。提炼时须保留动作、范围和限制，例如区分本机保留的源稿与网页交付的文件。旧记录、教师文件及模型推测不得写入。明确替代用replace携带真实id和version；仅本次例外不改长期约定。',
         inputSchema: saveAgentMemorySchema,
         execute: (input) =>
           read(async () => {
             if (input.scope.kind === 'work' && input.scope.key !== this.row.workItemId)
               throw new ValidationError('工作约定只能写入当前工作', {})
             const memory = await this.memories.save(this.userId, input, this.source())
-            return this.savedMemory(memory)
+            return this.savedMemory(memory, target)
           }),
       }),
       forget_memory: tool({
@@ -287,7 +400,7 @@ export class AgentContext {
         execute: (input) =>
           read(async () => {
             const memory = await this.memories.forget(this.userId, input, this.source())
-            return this.savedMemory(memory)
+            return this.savedMemory(memory, target)
           }),
       }),
       record_work_summary: tool({
@@ -297,7 +410,12 @@ export class AgentContext {
         execute: async ({ summary }) => {
           assertActive()
           this.summary = summary
-          return { staged: true, completed: false }
+          return {
+            staged: true,
+            completed: false,
+            replyGuidance:
+              '回复前检查本轮是否还有待完成的步骤。用户要求审核后代交时，先用 prepare_school_submission 准备待批准草稿，用户的审核确认发生在草稿生成之后。用户只要作业成果且已交付时，用一句话确认文件名和实际交付或待审核状态。题解、页数和自查过程留在文件及过程记录；用户明确要求在聊天中展开，或有影响交付的问题时，再补充相应内容。',
+          }
         },
       }),
     }
@@ -307,10 +425,9 @@ export class AgentContext {
 /** 发布前核对用过的约定，遗忘、替代及新增适用约定都不能沿用旧上下文提交。 */
 export function memoryContextGuard(taskId: string, userId: string) {
   return sql`(exists(select 1 from agent_tasks where id = ${taskId}::uuid and user_id = ${userId}::uuid and run_token is null) or (not exists (
-    select 1 from agent_tasks t cross join lateral jsonb_array_elements(t.memory_versions) v
-    left join agent_memories m on m.id = (v->>'id')::uuid and m.user_id = t.user_id
+    select 1 from agent_tasks t
     where t.id = ${taskId}::uuid and t.user_id = ${userId}::uuid
-      and (m.id is null or m.deleted or m.version <> (v->>'version')::int)
+      and ${hasStaleMemoryVersions(sql`t.memory_versions`, sql`t.user_id`)}
   ) and not exists (
     select 1 from agent_tasks t join agent_work_items w on w.id = t.work_item_id and w.user_id = t.user_id
     join agent_memories m on m.user_id = t.user_id and not m.deleted

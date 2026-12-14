@@ -82,6 +82,24 @@ export const agentSchoolRoutes = new Hono<{ Variables: AppVariables }>()
     },
   )
   .post(
+    '/agent/school-submissions/:id/open-file',
+    requireAuth,
+    zValidator('param', id, checkValidation),
+    zValidator('json', z.strictObject({ artifactId: z.uuid() }), checkValidation),
+    async (c) => {
+      try {
+        const execution = await new AgentSchoolSubmissions(c.get('deps')).openFile(
+          currentUserId(c),
+          c.req.valid('param').id,
+          c.req.valid('json').artifactId,
+        )
+        return ok(c, { id: execution.id })
+      } catch (error) {
+        return handleServiceError(c, error)
+      }
+    },
+  )
+  .post(
     '/agent/school-submissions/:id/approve',
     requireAuth,
     zValidator('param', id, checkValidation),

@@ -201,10 +201,7 @@ describe.skipIf(!hasDatabase)('共享记忆、独立事项与真实数据库资�
       original.source,
     )
     const { model, service } = modelService([call('use_memory_scope', memory.scope), done()])
-    const task = await service.start(
-      actor.userId,
-      request('共享记忆测试课程，仅这次用 Java，不修改长期约定。'),
-    )
+    const task = await service.start(actor.userId, request('这门课仅这次用 Java，不修改长期约定。'))
     expect(task.status).toBe('needs_input')
     expect(JSON.stringify(model.doGenerateCalls[0]?.prompt)).not.toContain('代码使用 Python。')
     const context = JSON.stringify(model.doGenerateCalls[1]?.prompt)
@@ -212,6 +209,81 @@ describe.skipIf(!hasDatabase)('共享记忆、独立事项与真实数据库资�
     expect(context).toContain('仅这次用 Java')
     expect((await memories.get(actor.userId, memory.id)).version).toBe(1)
     expect(task.memoryVersions).toContainEqual({ id: memory.id, version: 1 })
+  })
+
+  it('范围约定单独可加载但与长目标合计超额时，不把事项绑定到不可加载的范围', async () => {
+    const isolated = await createTestActor()
+    actors.push(isolated)
+    await new CredentialsService(deps).putAi(isolated.userId, {
+      apiKey: 'memory-test-key-not-real',
+    })
+    const original = await seed('请记住以下规则。' + '原'.repeat(7_000), isolated)
+    const scope = { kind: 'course' as const, key: '课程预算验证' }
+    for (let index = 0; index < 2; index++) {
+      await memories.save(
+        isolated.userId,
+        value(`规则${index}`, '字'.repeat(1_900), original.source.message, scope.key),
+        original.source,
+      )
+    }
+    expect((await memories.forModel(isolated.userId, [scope])).memories).toHaveLength(2)
+    const goal = '请按这个目标处理。' + '目'.repeat(6_000)
+    const first = modelService([call('use_memory_scope', scope), done()])
+    const task = await first.service.start(isolated.userId, request(goal))
+    expect(JSON.stringify(first.model.doGenerateCalls[1]?.prompt)).toContain('合计超过上下文预算')
+    expect((await works.get(isolated.userId, task.workItemId!)).scopes).toEqual([])
+    const next = modelService([done()])
+    const resumed = await next.service.start(isolated.userId, {
+      ...request('按原目标继续'),
+      workItemId: task.workItemId!,
+    })
+    expect(resumed.status).toBe('needs_input')
+    expect(JSON.stringify(next.model.doGenerateCalls[0]?.prompt)).toContain(goal)
+  })
+
+  it('新对话按用户点名的已知范围读取现行约定，隔离其他范围和账号', async () => {
+    const course = '概率论课程记忆验证'
+    const input = await seed(`记住${course}课的交付方式。`)
+    const memory = await memories.save(
+      actor.userId,
+      value('交付方式', '每周仅在网页发布 PDF。', input.source.message, `${course}课`),
+      input.source,
+    )
+    const otherCourse = '统计学课程记忆验证'
+    const otherInput = await seed(`记住${otherCourse}的交付方式。`)
+    await memories.save(
+      actor.userId,
+      value('交付方式', '交付统计学报告及数据。', otherInput.source.message, otherCourse),
+      otherInput.source,
+    )
+    const foreign = await createTestActor()
+    actors.push(foreign)
+    const otherUser = await seed(`记住${course}的另一种交付方式。`, foreign)
+    await memories.save(
+      foreign.userId,
+      value('交付方式', '另一个用户的课程约定。', otherUser.source.message, course),
+      otherUser.source,
+    )
+    const conversation = await works.createConversation(actor.userId, '新的作业对话')
+    const { model, service } = modelService([done(), done()])
+    const task = await service.start(actor.userId, {
+      ...request(`把${course}的作业做了，照之前的方式交付。`),
+      conversationId: conversation.id,
+    })
+    expect(task.status).toBe('needs_input')
+    expect(task.conversationId).not.toBe(input.work.conversationId)
+    const prompt = JSON.stringify(model.doGenerateCalls[0]?.prompt)
+    expect(prompt).toContain(memory.content)
+    expect(prompt).not.toContain('交付统计学报告及数据。')
+    expect(prompt).not.toContain('另一个用户的课程约定。')
+    expect(task.memoryVersions).toContainEqual({ id: memory.id, version: memory.version })
+
+    const ambiguous = await service.start(actor.userId, {
+      ...request(`比较${course}和${otherCourse}的要求。`),
+      conversationId: conversation.id,
+    })
+    expect(ambiguous.memoryVersions).not.toContainEqual({ id: memory.id, version: memory.version })
+    expect((await works.get(actor.userId, ambiguous.workItemId!)).scopes).toEqual([])
   })
 
   it('同主题替代必须显式指定版本；遗忘保留墓碑，旧原话不能复活约定', async () => {
@@ -791,6 +863,7 @@ describe.skipIf(!hasDatabase)('共享记忆、独立事项与真实数据库资�
     const completed = await normal.service.start(isolated.userId, request('查找分页测试课程约定'))
     expect(completed.error).toBeNull()
     expect(completed.status).toBe('needs_input')
+    expect(JSON.stringify(normal.model.doGenerateCalls[0]?.prompt)).toContain('pendingMemoryScope')
     const outputs = completed.activity.filter(
       (entry) => entry.kind === 'tool_completed' && entry.label === 'list_memories',
     )
@@ -919,7 +992,7 @@ describe.skipIf(!hasDatabase)('共享记忆、独立事项与真实数据库资�
         pageOutput.tasks.find((entry) => entry['id'] === saved.id),
         JSON.parse(part.output.content),
       ]) {
-        expect(history).toMatchObject({ id: saved.id, memoryContextStale: true })
+        expect(history).toMatchObject({ id: saved.id, memoryContextStale: true, summary: null })
         expect(history.messages).toEqual(saved.messages.filter((entry) => entry.role === 'user'))
       }
       expect((await first.service.get(isolated.userId, saved.id)).messages).toEqual(saved.messages)
@@ -927,7 +1000,7 @@ describe.skipIf(!hasDatabase)('共享记忆、独立事项与真实数据库资�
     },
   )
 
-  it('继续事项时不丢失最近20轮之前的用户限制，必要原文超额则明确停止', async () => {
+  it('长事项保留首轮限制，超出上下文的要求用原始记录续页', async () => {
     const original = await seed('最初的重要限制：报告只能两页，不能遗漏。')
     const [anchor] = await testDb
       .select({ at: agentTasks.createdAt })
@@ -978,14 +1051,34 @@ describe.skipIf(!hasDatabase)('共享记忆、独立事项与真实数据库资�
         }
       }),
     )
-    const overBudget = modelService([done()])
-    const rejected = await overBudget.service.start(actor.userId, {
+    let modelStep = 0
+    const overBudget = modelService(async () => {
+      modelStep++
+      if (modelStep === 1) return call('read_current_work_context', {})
+      if (modelStep === 2) {
+        const output = JSON.stringify(overBudget.model.doGenerateCalls.at(-1)?.prompt)
+        const offset = /\\?"nextRequirementsOffset\\?"\s*:\s*(\d+)/.exec(output)
+        expect(offset).not.toBeNull()
+        return call('read_current_work_context', { offset: Number(offset![1]) })
+      }
+      return done()
+    })
+    const paged = await overBudget.service.start(actor.userId, {
       ...request('继续这一事项'),
       workItemId: original.work.id,
     })
-    expect(rejected.status).toBe('failed')
-    expect(rejected.error).toContain('未用摘要替代或截断')
-    expect(overBudget.model.doGenerateCalls).toHaveLength(0)
+    expect(paged.status).toBe('needs_input')
+    const outputs = paged.activity
+      .filter(
+        (entry) => entry.label === 'read_current_work_context' && entry.kind === 'tool_completed',
+      )
+      .map((entry) => z.object({ output: z.unknown() }).parse(entry.details).output)
+    expect(outputs).toHaveLength(2)
+    expect(outputs[1]).toMatchObject({ nextRequirementsOffset: null })
+    const combined = JSON.stringify(outputs)
+    for (const index of [0, 1, 2])
+      expect(combined).toContain(`${index}原始限制${'字'.repeat(7_000)}`)
+    expect(combined).toContain('最初的重要限制：报告只能两页，不能遗漏。')
   })
 
   it('摘要与原过程分层，状态和原话仍以实际记录为准；显式继续保留原始约束', async () => {

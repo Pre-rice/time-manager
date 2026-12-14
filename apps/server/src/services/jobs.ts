@@ -22,7 +22,8 @@
  *   截断必须留痕，否则「看起来像完整内容」比不存更糟
  * - `finish` 只要该次运行有失败条目，状态就**不能是 `success`**（规则 4）
  */
-import { and, desc, eq, isNull, lt, sql, type SQL } from 'drizzle-orm'
+import { and, desc, eq, isNull, lt, ne, notInArray, sql, type SQL } from 'drizzle-orm'
+import type { BatchItem } from 'drizzle-orm/batch'
 import { ingestFailures, jobRuns } from '../db/schema.js'
 import type {
   Failure,
@@ -38,19 +39,75 @@ import type { Database } from '../db/client.js'
 
 /** 租约时长：超过它仍停在 `running` 的运行视为已崩溃，可被接管 */
 export const LEASE_MS = 10 * 60 * 1000
+const ELEARNING_DISPATCH_LEASE_MS = 60 * 60 * 1000
+const ELEARNING_REFRESH_INTERVAL_MS = 15 * 60 * 1000
+
+/** 只在副作用所在的事务内使用。已被回收的运行无法再取得写入资格。 */
+export function lockRunningJob(runId: string) {
+  return sql`exists (
+    select 1 from job_runs where id = ${runId}::uuid and status = 'running' for update
+  )`
+}
+
+export class RunningJobEnded extends Error {}
+
+function requireRunningJob(runId: string) {
+  return sql`select 1 / (case when ${lockRunningJob(runId)} then 1 else 0 end) as active_lease`
+}
+
+/** 运行检查和写入共用事务，回收旧运行后拒绝其余写入。 */
+export async function writeForRunningJob<T extends BatchItem<'pg'>>(
+  db: Database,
+  runId: string,
+  write: T,
+  ...effects: BatchItem<'pg'>[]
+): Promise<T['_']['result']> {
+  try {
+    const [, result] = await db.batch([db.execute(requireRunningJob(runId)), write, ...effects] as const)
+    return result
+  } catch (cause) {
+    if (hasPostgresErrorCode(cause, '22012')) {
+      const [run] = await db
+        .select({ status: jobRuns.status })
+        .from(jobRuns)
+        .where(eq(jobRuns.id, runId))
+      if (run && run.status !== 'running') throw new RunningJobEnded('同步运行已结束')
+    }
+    throw cause
+  }
+}
 
 /** `actual` 的截断上限（4 KB）—— 与 `docs/drafts/数据一致性与任务可靠性设计.md` §1.4 一致 */
 export const ACTUAL_MAX_BYTES = 4 * 1024
+
+export type SchoolSyncScope = 'full' | 'elearning' | 'academic'
+
+function syncScope(detail: unknown): SchoolSyncScope {
+  const scope = (detail as { scope?: unknown } | null)?.scope
+  return scope === 'elearning' || scope === 'academic' ? scope : 'full'
+}
 
 /** 拿到锁的结果 */
 export interface LeaseResult {
   run: JobRun
   /** 已有同 kind 的运行在跑（**不是**这次拿到的）—— 调用方必须把它告诉用户 */
   alreadyRunning: boolean
+  scope: SchoolSyncScope
 }
 
 /** 一次运行的统计。形状由各任务自定，落进 `job_runs.stats` */
 export type RunStats = Record<string, number>
+
+/** 作业清单、课程规则发现和不可见标记只跟随 eLearning 的完整结果发布。 */
+export type ElearningSyncResult =
+  | { status: 'failed' }
+  | {
+      status: 'success'
+      userId: string
+      statements: SQL[]
+      markedMissing: number
+      nonBlockingFailureIds: readonly string[]
+    }
 
 export class JobsService {
   constructor(private readonly deps: AppDeps) {}
@@ -76,20 +133,27 @@ export class JobsService {
     userId: string | null,
     kind: JobKind,
     trigger: 'cron' | 'manual',
+    scope: SchoolSyncScope = 'full',
   ): Promise<LeaseResult> {
     await this.reapExpiredLeases(userId, kind)
 
     try {
       const inserted = await this.db
         .insert(jobRuns)
-        .values({ userId, kind, trigger, status: 'running' })
+        .values({
+          userId,
+          kind,
+          trigger,
+          status: 'running',
+          ...(userId !== null && kind === 'daily_sync' ? { detail: { scope } } : {}),
+        })
         .returning()
 
       const row = inserted[0]
       if (row === undefined) throw new Error('acquire：returning() 没有返回行（这不该发生）')
-      return { run: toJobRun(row), alreadyRunning: false }
+      return { run: toJobRun(row), alreadyRunning: false, scope: syncScope(row.detail) }
     } catch (cause) {
-      if (!isUniqueViolation(cause)) throw cause
+      if (!hasPostgresErrorCode(cause, '23505')) throw cause
 
       // 撞了唯一索引 = 有活着的 running。把它查出来原样返回。
       const existing = await this.db
@@ -107,7 +171,7 @@ export class JobsService {
           { userId, kind },
         )
       }
-      return { run: toJobRun(row), alreadyRunning: true }
+      return { run: toJobRun(row), alreadyRunning: true, scope: syncScope(row.detail) }
     }
   }
 
@@ -118,13 +182,14 @@ export class JobsService {
    * 标成 `failed` + `error_summary` 才能让人在同步状态里看见它。
    */
   async reapExpiredLeases(userId: string | null, kind: JobKind): Promise<void> {
-    const deadline = new Date(Date.now() - LEASE_MS)
+    const leaseMs = kind === 'elearning_dispatch' ? ELEARNING_DISPATCH_LEASE_MS : LEASE_MS
+    const deadline = new Date(Date.now() - leaseMs)
     await this.db
       .update(jobRuns)
       .set({
         status: 'failed',
         finishedAt: new Date(),
-        errorSummary: `运行超过租约（${LEASE_MS / 60_000} 分钟）仍未结束，判定为崩溃并回收`,
+        errorSummary: `运行超过租约（${leaseMs / 60_000} 分钟）仍未结束，判定为崩溃并回收`,
       })
       .where(
         and(
@@ -134,6 +199,32 @@ export class JobsService {
           lt(jobRuns.startedAt, deadline),
         ),
       )
+  }
+
+  /** 在同一个账号锁内检查学校凭据、最近尝试和正在运行的租约。 */
+  async acquireElearningRefresh(userId: string, trigger: 'cron' | 'manual') {
+    await this.reapExpiredLeases(userId, 'daily_sync')
+    const [, inserted] = await this.db.batch([
+      this.db.execute(sql`select id from users where id = ${userId}::uuid for update`),
+      this.db.execute<{ id: string }>(sql`
+        insert into job_runs (user_id, kind, trigger, detail)
+        select c.user_id, 'daily_sync', ${trigger}, '{"scope":"elearning"}'::jsonb
+        from credentials c
+        where c.user_id = ${userId}::uuid and c.kind = 'fudan'
+          and not exists (
+            select 1 from job_runs r
+            where r.user_id = c.user_id and r.kind = 'daily_sync'
+              and (r.status = 'running' or (
+                coalesce(r.finished_at, r.started_at) >= now() - ${ELEARNING_REFRESH_INTERVAL_MS} * interval '1 millisecond'
+                and r.started_at >= c.updated_at
+                and (r.detail->>'scope' = 'elearning' or r.detail->>'requestedScope' = 'elearning'
+                  or r.detail->'sources'->'elearning' is not null)
+              ))
+          )
+        on conflict do nothing returning id
+      `),
+    ])
+    return inserted.rows[0]?.id ?? null
   }
 
   /**
@@ -151,7 +242,7 @@ export class JobsService {
     options: {
       stats?: RunStats
       errorSummary?: string
-      successEffects?: { userId: string; statements: SQL[] }
+      elearning?: ElearningSyncResult
     } = {},
   ): Promise<JobRun> {
     const failureCount = await this.countFailures(runId)
@@ -167,32 +258,66 @@ export class JobsService {
       errorSummary = errorSummary === null ? downgrade : `${errorSummary}；${downgrade}`
     }
 
+    const elearning = options.elearning
+    const effects =
+      status === 'success' &&
+      elearning?.status === 'success' &&
+      (failureCount === 0 ||
+        (await this.countFailures(runId, 'fudan_elearning', elearning.nonBlockingFailureIds)) === 0)
+        ? elearning
+        : undefined
+    const stats = options.stats
     const update = this.db
       .update(jobRuns)
       .set({
         status: finalStatus,
         finishedAt: new Date(),
         errorSummary,
-        stats: options.stats ?? null,
+        stats:
+          stats && effects
+            ? { ...stats, markedMissing: (stats['markedMissing'] ?? 0) + effects.markedMissing }
+            : (stats ?? null),
+        ...(elearning && {
+          detail: sql`coalesce(${jobRuns.detail}, '{}'::jsonb) ||
+            jsonb_build_object('sources', coalesce(${jobRuns.detail}->'sources', '{}'::jsonb) ||
+            jsonb_build_object('elearning', jsonb_build_object('status', ${effects ? 'success' : 'failed'}::text)))`,
+        }),
       })
-      .where(eq(jobRuns.id, runId))
+      .where(and(eq(jobRuns.id, runId), eq(jobRuns.status, 'running')))
       .returning()
 
-    // 完整同步的发现事实与success在同一事务中可见；任一语句失败全部回滚。
-    const effects = finalStatus === 'success' ? options.successEffects : undefined
-    const updated = effects
-      ? (
-          await this.db.batch([
-            this.db.execute(sql`select id from users where id=${effects.userId}::uuid for update`),
-            update,
-            ...effects.statements.map((statement) => this.db.execute(statement)),
-          ])
-        )[1]
-      : await update
+    // 清单来源和发现共用事务，教务、用户改动冲突和独立的详情失败仍计入整轮结果。
+    let updated
+    try {
+      updated = effects
+        ? (
+            await this.db.batch([
+              this.db.execute(sql`select id from users where id=${effects.userId}::uuid for update`),
+              // 持有运行记录直到发布完成。若已被接管，断言使后续发布语句都不会执行。
+              this.db.execute(requireRunningJob(runId)),
+              update,
+              ...effects.statements.map((statement) => this.db.execute(statement)),
+            ])
+          )[2]
+        : await update
+    } catch (cause) {
+      if (!hasPostgresErrorCode(cause, '22012')) throw cause
+      const settled = await this.settled(runId)
+      if (!settled) throw cause
+      return toJobRun(settled)
+    }
 
-    const row = updated[0]
+    const row = updated[0] ?? (await this.settled(runId))
     if (row === undefined) throw new Error(`finish：找不到运行 ${runId}（这不该发生）`)
     return toJobRun(row)
+  }
+
+  private async settled(runId: string) {
+    const [row] = await this.db
+      .select()
+      .from(jobRuns)
+      .where(and(eq(jobRuns.id, runId), ne(jobRuns.status, 'running')))
+    return row
   }
 
   /**
@@ -215,10 +340,11 @@ export class JobsService {
       expected?: string | null
       actual?: string | null
     },
+    runningOnly = false,
   ): Promise<Failure> {
     const truncated = truncateToBytes(failure.actual ?? null, ACTUAL_MAX_BYTES)
 
-    const inserted = await this.db
+    const insert = this.db
       .insert(ingestFailures)
       .values({
         jobRunId: runId,
@@ -233,17 +359,28 @@ export class JobsService {
       })
       .returning()
 
+    const inserted = runningOnly ? await writeForRunningJob(this.db, runId, insert) : await insert
     const row = inserted[0]
     if (row === undefined) throw new Error('recordFailure：returning() 没有返回行（这不该发生）')
     return toFailure(row)
   }
 
   /** 某次运行的失败条数 */
-  async countFailures(runId: string): Promise<number> {
+  async countFailures(
+    runId: string,
+    source?: FailureSource,
+    excludeIds: readonly string[] = [],
+  ): Promise<number> {
     const rows = await this.db
       .select({ count: sql<number>`count(*)::int` })
       .from(ingestFailures)
-      .where(eq(ingestFailures.jobRunId, runId))
+      .where(
+        and(
+          eq(ingestFailures.jobRunId, runId),
+          source === undefined ? undefined : eq(ingestFailures.source, source),
+          excludeIds.length === 0 ? undefined : notInArray(ingestFailures.id, [...excludeIds]),
+        ),
+      )
     return rows[0]?.count ?? 0
   }
 
@@ -252,10 +389,60 @@ export class JobsService {
       .select()
       .from(jobRuns)
       .where(and(eq(jobRuns.userId, userId), eq(jobRuns.kind, 'daily_sync'), eq(jobRuns.id, runId)))
-    return run ? toJobRun(run) : null
+    if (!run) return null
+    const detail = run.detail as {
+      scope?: unknown
+      sources?: { elearning?: { status?: unknown } }
+    } | null
+    const elearningStatus = detail?.sources?.elearning?.status
+    // 旧全量运行只有整轮成功可以证明作业已刷新，部分失败需要来源成功记录。
+    const legacySuccess =
+      run.status === 'success' && detail?.scope === undefined && elearningStatus === undefined
+    return {
+      ...toJobRun(run),
+      scope: syncScope(detail),
+      semesterDiscoveryPending: run.status === 'success' && Boolean(
+        (run.stats as RunStats | null)?.awaitingSemester ||
+        (run.stats as RunStats | null)?.semesterDiscoveryDeferred,
+      ),
+      elearningSucceeded:
+        (run.status === 'success' || run.status === 'partial') &&
+        (elearningStatus === 'success' || legacySuccess),
+    }
   }
 
-  async syncFailureReasons(runId: string) {
+  async expandSyncScope(runId: string) {
+    await this.db
+      .update(jobRuns)
+      .set({
+        detail: sql`coalesce(${jobRuns.detail}, '{}'::jsonb) ||
+          '{"scope":"full","requestedScope":"elearning"}'::jsonb`,
+      })
+      .where(and(eq(jobRuns.id, runId), eq(jobRuns.status, 'running')))
+  }
+
+  /** 持有账号的同步租约时，为凌晨和作业查新共用一次学期发现。 */
+  async claimSemesterDiscovery(userId: string, runId: string, date: string) {
+    const updated = await this.db.execute(sql`
+      update job_runs as active
+      set detail = coalesce(active.detail, '{}'::jsonb) ||
+        jsonb_build_object('semesterDiscoveryOn', ${date}::text)
+      from credentials c
+      where active.id = ${runId}::uuid and active.user_id = ${userId}::uuid
+        and active.kind = 'daily_sync' and active.status = 'running'
+        and c.user_id = active.user_id and c.kind = 'fudan'
+        and not exists (
+          select 1 from job_runs prior where prior.user_id = active.user_id
+            and prior.kind = 'daily_sync' and prior.id <> active.id
+            and prior.started_at >= c.updated_at
+            and prior.detail->>'semesterDiscoveryOn' = ${date}
+        )
+      returning active.id
+    `)
+    return updated.rows.length > 0
+  }
+
+  async syncFailureReasons(runId: string, source?: FailureSource) {
     const reasons = await this.db
       .select({
         source: ingestFailures.source,
@@ -263,20 +450,25 @@ export class JobsService {
         message: ingestFailures.message,
       })
       .from(ingestFailures)
-      .where(eq(ingestFailures.jobRunId, runId))
+      .where(
+        and(
+          eq(ingestFailures.jobRunId, runId),
+          source === undefined ? undefined : eq(ingestFailures.source, source),
+        ),
+      )
       .orderBy(desc(ingestFailures.createdAt), desc(ingestFailures.id))
       .limit(3)
     return reasons.map((reason) => ({ ...reason, message: reason.message.slice(0, 500) }))
   }
 
   /**
-   * 同步状态 —— 客户端据此回答三个问题：
+   * 指定范围的同步状态，设置页默认读取全量。客户端据此回答三个问题：
    * 「数据是什么时候的」「上次同步成功了吗」「失败原因是什么」。
    *
    * `lastRun` 取**最近一次**（含失败与正在进行）；`failures` 只取该次的，
    * 因为用户要看的是「这次为什么没成」，不是历年失败堆积。
    */
-  async status(userId: string): Promise<{
+  async status(userId: string, scope: SchoolSyncScope = 'full'): Promise<{
     lastRun: JobRun | null
     failures: Failure[]
     running: boolean
@@ -286,8 +478,14 @@ export class JobsService {
     const runs = await this.db
       .select()
       .from(jobRuns)
-      .where(and(eq(jobRuns.userId, userId), eq(jobRuns.kind, 'daily_sync')))
-      .orderBy(desc(jobRuns.startedAt))
+      .where(
+        and(
+          eq(jobRuns.userId, userId),
+          eq(jobRuns.kind, 'daily_sync'),
+          sql`coalesce(${jobRuns.detail}->>'scope', 'full') = ${scope}`,
+        ),
+      )
+      .orderBy(desc(jobRuns.startedAt), desc(jobRuns.id))
       .limit(1)
 
     const last = runs[0]
@@ -297,7 +495,7 @@ export class JobsService {
       .select()
       .from(ingestFailures)
       .where(eq(ingestFailures.jobRunId, last.id))
-      .orderBy(desc(ingestFailures.createdAt))
+      .orderBy(desc(ingestFailures.createdAt), desc(ingestFailures.id))
 
     return {
       lastRun: toJobRun(last),
@@ -341,16 +539,16 @@ export function truncateToBytes(
 }
 
 /**
- * 是否是唯一约束冲突（Postgres 23505）。
+ * 读取 Postgres 错误码，支持多层驱动包装。
  *
  * drizzle 会把驱动错误包进 `DrizzleQueryError`，真正的 `code` 在 `cause` 上
  * （已实测：`DrizzleQueryError.cause` = `NeonDbError`，其 `code` 是 `'23505'`）。
  * 所以必须**逐层向下找 code**，只看最外层会漏掉。
  */
-function isUniqueViolation(cause: unknown): boolean {
+export function hasPostgresErrorCode(cause: unknown, code: string): boolean {
   let current: unknown = cause
   for (let depth = 0; depth < 5 && current !== null && typeof current === 'object'; depth++) {
-    if ('code' in current && (current as { code?: unknown }).code === '23505') return true
+    if ('code' in current && current.code === code) return true
     current = (current as { cause?: unknown }).cause
   }
   return false

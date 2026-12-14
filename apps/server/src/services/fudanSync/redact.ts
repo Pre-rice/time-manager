@@ -6,7 +6,7 @@
  * 它们是所有失败路径共用的：把异常翻成条目、把凭据从任何要写进库的文本里抠掉。
  */
 import type { FailureSource, FailureStage } from '@tm/shared/contracts'
-import { FudanError } from '@tm/shared/fudan'
+import { FudanError, FudanFetchError } from '@tm/shared/fudan'
 
 /** 隐去凭据后的占位文本。用中文全角方括号，避免与正常内容混淆 */
 const REDACTED = '［已隐去］'
@@ -57,12 +57,40 @@ export interface PendingFailure {
   actual: string | null
 }
 
+// Fetch 只返回「fetch failed」时，保留已知的网络错误码。底层异常原文可能含认证地址或下载签名。
+const NETWORK_ERROR_CODES = new Set([
+  'UND_ERR_CONNECT_TIMEOUT',
+  'UND_ERR_HEADERS_TIMEOUT',
+  'UND_ERR_BODY_TIMEOUT',
+  'ETIMEDOUT',
+  'ECONNRESET',
+  'ECONNREFUSED',
+  'ENETUNREACH',
+  'EHOSTUNREACH',
+  'ENOTFOUND',
+  'EAI_AGAIN',
+])
+
+function schoolNetworkErrorCode(error: FudanFetchError): string | undefined {
+  let current: unknown = error.cause
+  for (let depth = 0; depth < 6 && current instanceof Error; depth += 1) {
+    if (
+      'code' in current &&
+      typeof current.code === 'string' &&
+      NETWORK_ERROR_CODES.has(current.code)
+    )
+      return current.code
+    current = current.cause
+  }
+  return undefined
+}
+
 /**
  * 把一个抛出来的异常翻译成失败条目。
  *
  * - `FudanError` 自带 `stage` / `source` / `actual` / `expected`（`errors.ts` 里
- *   那张表定死了「哪种错误对应哪个 stage」），照抄即可 —— 这里**不重新判断**
- *   它属于哪一类，判断权在抛错的那一层。
+ *   那张表定死了「哪种错误对应哪个 stage」）。公共认证将错误默认归为教务；
+ *   调用方明确在取 eLearning 数据时，用实际来源归类。
  * - 其余错误（写库失败、代码 bug）落到 `stage: 'validate'`。
  *   ⚠️ 这是**将就**：`FAILURE_STAGES` 是一个已冻结的枚举
  *   （`fetch | auth | parse | validate | ai_generate`），里面没有「落库」这一档，
@@ -74,10 +102,11 @@ export function failureOf(
   fallback: { source: FailureSource; itemRef: string | null },
 ): PendingFailure {
   if (cause instanceof FudanError) {
+    const networkCode = cause instanceof FudanFetchError ? schoolNetworkErrorCode(cause) : undefined
     return {
-      source: cause.source,
+      source: fallback.source === 'fudan_elearning' ? fallback.source : cause.source,
       stage: cause.stage,
-      message: cause.message,
+      message: networkCode ? `${cause.message} [${networkCode}]` : cause.message,
       // ⚠️ `itemRef` 可能是学号（`FudanAuthError` 就是这么填的）—— 由调用方脱敏
       itemRef: cause.itemRef ?? fallback.itemRef,
       expected: cause.expected,

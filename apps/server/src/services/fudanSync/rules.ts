@@ -18,7 +18,7 @@ import type { FudanFetchResult } from '@tm/shared/fudan/fetch'
  *
  * 格式（第一条分段固定是**学期 id**）：
  *   - 课程：`<学期 id>|course|<lessonId>|<星期几>-<起始节>-<结束节>`
- *   - 考试：`<学期 id>|exam|<考试名>|<开始时刻 ISO>`
+ *   - 考试：`<学期 id>|exam|lesson:<lessonId>`；旧记录保留原标识
  */
 const EXTERNAL_ID_SEP = '|'
 // ─────────────────────────────────────────────────────────────────────────────
@@ -111,23 +111,13 @@ export function courseActivityExternalId(
 }
 
 /**
- * 一场考试的 `external_id`。
- *
- * ⚠️ **教务侧没有给出考试 id**（`FudanExam` 里没有这个字段，旧项目当年也只能按
- * 标题 + 时间匹配）。所以只能走「业务字段拼哈希」那条路，这里选的是
- * **学期 + 考试名 + 开始时刻**。
- *
- * 为什么不只用「学期 + 考试名」：同一学期同名考试是存在的（分班考、多个考场），
- * 只按名字做键会让它们**互相覆盖** —— 那是**丢数据**，比多一条记录严重得多。
- *
- * 代价如实说明：**考试改期会留下一条被标 `missingFromSource` 的旧记录**，
- * 同时出现一条新记录。这是「不丢数据」换来的代价，而且它是**可见的**
- * （同步后会看到「教务侧已不可见」的提示），不是静默的。
+ * 考核按教务教学班记录识别。旧日程只在名称和原始时刻精确吻合时认领。
  */
 export function examExternalId(
   semesterId: string,
-  exam: Pick<FudanExam, 'title' | 'startAt'>,
+  exam: Pick<FudanExam, 'title' | 'startAt'> & Partial<Pick<FudanExam, 'lessonId'>>,
 ): string {
+  if (exam.lessonId) return [semesterId, 'exam', `lesson:${exam.lessonId}`].join(EXTERNAL_ID_SEP)
   return [semesterId, 'exam', exam.title, exam.startAt.toISOString()].join(EXTERNAL_ID_SEP)
 }
 

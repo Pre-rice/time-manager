@@ -1,7 +1,7 @@
 import sharp from 'sharp'
 
 /** 与 DSH 相同，真实解码验证格式；不根据文件名或只有文件头判断可读。 */
-export async function inspectImage(input: string | Buffer) {
+export async function inspectImage(input: Buffer) {
   const image = sharp(input, { failOn: 'warning', limitInputPixels: false })
   const metadata = await image.metadata()
   const formats: Record<string, string> = {

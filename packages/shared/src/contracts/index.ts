@@ -2,7 +2,8 @@ import { z } from 'zod'
 import { agentArtifactSchema } from './agentMaterials.js'
 import { agentPermissionSchema } from './agentExecution.js'
 import { agentAutomationStateSchema } from './agentAutomation.js'
-import { agentSchoolSubmissionSchema } from './agentSchool.js'
+import { agentSchoolSubmissionSchema, schoolIntakeCardSchema } from './agentSchool.js'
+import { agentFeishuChangesSchema } from './feishu.js'
 export * from './agentMaterials.js'
 export * from './agentExecution.js'
 
@@ -65,6 +66,7 @@ export const API_ERROR_CODES = [
   'internal_error',
   /** Agent 模型或工具失败（502）；详情脱敏，不伪装成空结果。 */
   'agent_failed',
+  'feishu_api_error',
 ] as const
 export const apiErrorCodeSchema = z.enum(API_ERROR_CODES)
 export type ApiErrorCode = z.infer<typeof apiErrorCodeSchema>
@@ -797,7 +799,7 @@ export const JOB_STATUSES = ['running', 'success', 'partial', 'failed', 'skipped
 export const jobStatusSchema = z.enum(JOB_STATUSES)
 export type JobStatus = z.infer<typeof jobStatusSchema>
 
-export const JOB_KINDS = ['daily_sync', 'morning_push', 'feishu_poll'] as const
+export const JOB_KINDS = ['daily_sync', 'elearning_dispatch', 'morning_push', 'feishu_poll'] as const
 export const jobKindSchema = z.enum(JOB_KINDS)
 export type JobKind = z.infer<typeof jobKindSchema>
 
@@ -1255,12 +1257,14 @@ export const agentTaskSchema = z.object({
     .array(z.object({ id: z.uuid(), version: z.number().int().positive() }))
     .optional(),
   superseded: z.boolean().optional(),
+  source: z.literal('feishu').optional(),
   status: agentTaskStatusSchema,
   mode: z.enum(['preview', 'execute']),
   messages: z.array(agentTaskMessageSchema),
   permissions: z.array(agentPermissionSchema).optional(),
   automation: agentAutomationStateSchema.nullable().optional(),
   schoolSubmissions: z.array(agentSchoolSubmissionSchema).optional(),
+  schoolIntake: schoolIntakeCardSchema.nullable().optional(),
   artifacts: z.array(agentArtifactSchema).optional(),
   activity: z.array(agentActivitySchema),
   plan: z.array(itemCommandSchema).nullable(),
@@ -1278,7 +1282,10 @@ export const agentTaskSchema = z.object({
     .optional(),
   committedAt: isoDateTime.nullable(),
   error: z.string().nullable(),
-  result: agentQueryResponseSchema.omit({ mode: true }).nullable(),
+  result: agentQueryResponseSchema
+    .omit({ mode: true })
+    .extend({ feishuChanges: agentFeishuChangesSchema.optional() })
+    .nullable(),
   createdAt: isoDateTime,
   updatedAt: isoDateTime,
 })
@@ -1312,3 +1319,4 @@ export const healthResponseSchema = z.object({
 export type HealthResponse = z.infer<typeof healthResponseSchema>
 export * from './agentAutomation.js'
 export * from './agentSchool.js'
+export * from './feishu.js'

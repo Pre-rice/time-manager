@@ -8,9 +8,9 @@ import {
   agentAutomationRuns,
   agentTasks,
   agentExecutions,
-  agentDevices,
 } from '../../db/schema.js'
 import { NotFoundError, StateConflictError } from '../../lib/errors.js'
+import { runBatch } from '../../lib/background.js'
 import type { AppDeps } from '../../types.js'
 import { executionTransaction } from './devices.js'
 import { resolveToolTarget } from './localTools.js'
@@ -20,8 +20,8 @@ import { automationRule, getAutomation, listAutomations } from './automationQuer
 import { AgentAutomationSources } from './automationSources.js'
 import { taskRequirementsGuard } from './dispatch.js'
 import { memoryContextGuard } from './context.js'
-import { automaticInstruction } from './automationPolicy.js'
-import { AgentCourseAutomations } from './courseAutomations.js'
+import { AutomaticStartConflict, automaticInstruction } from './automationPolicy.js'
+import { AgentCourseAutomations, validateAutomationRevision } from './courseAutomations.js'
 import { AgentSchoolSubmissions } from './schoolSubmissions.js'
 
 type Rule = typeof agentAutomationRules.$inferSelect
@@ -86,6 +86,7 @@ export class AgentAutomationsService {
       return this.get(userId, existing.id)
     }
     const previous = input.previousId ? await this.rule(userId, input.previousId) : null
+    if (previous) validateAutomationRevision(previous.definition, input.definition)
     await new AgentCourseAutomations(this.deps).validate(userId, input.definition)
     const works = new AgentWorksService(this.deps)
     const conversation = await (input.conversationId
@@ -223,6 +224,20 @@ export class AgentAutomationsService {
       await new AgentSchoolSubmissions(this.deps).stopTask(userId, task.taskId)
   }
 
+  /** 常驻进程和 cron 共用恢复顺序，某一环节失败仍继续其余环节。 */
+  async maintain() {
+    const [, , automations] = await runBatch(
+      [
+        () => new AgentTasksService(this.deps).wakeSchoolTools(),
+        () => new AgentSchoolSubmissions(this.deps).recover(),
+        () => this.tick(),
+      ],
+      (check) => check(),
+      '多项助手后台检查失败',
+    )
+    return automations!
+  }
+
   /** 分批轮转；离线规则不占住其他规则的扫描位置。 */
   async tick(filter: { userId?: string; deviceId?: string } = {}) {
     const rows = await this.deps.db
@@ -243,7 +258,7 @@ export class AgentAutomationsService {
         asc(agentAutomationRuns.createdAt),
       )
       .limit(50)
-    for (const { run } of rows) await this.advance(run)
+    await runBatch(rows, ({ run }) => this.advance(run), '多份自动作业处理失败')
     return { checked: rows.length }
   }
 
@@ -265,7 +280,12 @@ export class AgentAutomationsService {
     run: Run,
     notice: { status: 'expired' | 'interrupted'; reason: string; text: string; summary: string },
   ) {
-    await executionTransaction(this.deps, run.userId, [
+    // 学校回读失败时，同步可能已经确认了更新的状态，等下一轮按新状态判断。
+    const sameSnapshot =
+      notice.status === 'interrupted'
+        ? sql`and ar.latest_snapshot is not distinct from ${run.latestSnapshot ? sql`${JSON.stringify(run.latestSnapshot)}::jsonb` : sql`null::jsonb`}`
+        : sql``
+    const [, result] = await executionTransaction(this.deps, run.userId, [
       sql`
       with ended as (
         update agent_automation_runs ar set status = ${notice.status}, reason = ${notice.reason},
@@ -274,14 +294,16 @@ export class AgentAutomationsService {
         where ar.id = ${run.id}::uuid and ar.user_id = ${run.userId}::uuid and ar.rule_id = ${run.ruleId}::uuid and ar.status = ${run.status}
           and rule.id = ar.rule_id and rule.user_id = ar.user_id and rule.revoked_at is null
           and not exists(select 1 from agent_tasks t where t.id = ar.id and t.user_id = ar.user_id)
+          ${sameSnapshot}
         returning ar.user_id, rule.conversation_id
       ) insert into agent_tasks(id,user_id,conversation_id,status,mode,messages,summary)
         select ${randomUUID()}::uuid,user_id,conversation_id,'needs_input','preview',
           ${JSON.stringify([{ requestId: run.id, role: 'assistant', text: notice.text }])}::jsonb,
           ${notice.summary}
-        from ended
+        from ended returning id
     `,
     ])
+    return result!.rows.length > 0
   }
 
   private budgetPeriod(rule: Rule, now: number) {
@@ -306,6 +328,26 @@ export class AgentAutomationsService {
         where used.user_id=${run.userId}::uuid and owner.family_id=${rule.familyId}::uuid
           and used.started_at>=${period}::timestamptz
           and used.started_at<${period}::timestamptz+${budget.periodHours}*interval '1 hour')<${budget.maxStarts}))`
+  }
+
+  private readinessReason(run: Run, rule: Rule, period: string | null): SQL {
+    return sql`case
+      when not exists(select 1 from agent_devices d where d.id = (rule.target->>'deviceId')::uuid and d.user_id = rule.user_id and d.revoked_at is null)
+        then '指定设备绑定已撤销，等待修订规则'
+      when not exists(select 1 from agent_devices d where d.id = (rule.target->>'deviceId')::uuid and d.user_id = rule.user_id and d.last_seen_at > now() - interval '30 seconds')
+        then '等待指定设备上线'
+      when not exists(select 1 from agent_devices d cross join lateral jsonb_array_elements(d.capabilities->'workspaces') ws
+        where d.id = (rule.target->>'deviceId')::uuid and d.user_id = rule.user_id
+          and ws->>'id' = rule.target->'workspace'->>'id' and ws->>'path' = rule.target->'workspace'->>'path' and ws->>'available' = 'true'
+          and d.capabilities->'tools'->>'fileAccess' = rule.target->'policy'->>'fileAccess'
+          and d.capabilities->'tools'->>'approval' = rule.target->'policy'->>'approval'
+          and d.capabilities->'tools'->>'executor' = 'windows-job')
+        then '等待工作区可达且权限与原授权一致'
+      when exists(select 1 from agent_executions e where e.device_id = (rule.target->>'deviceId')::uuid and e.user_id = rule.user_id
+        and e.ended_at is null and e.status in ('running','stop_requested','unknown')) then '等待指定设备确认前一步结束'
+      when rule.definition->'courseSource' is not null and not ${this.budgetAvailable(run, rule, period)}
+        then '本周期启动额度已用尽，等待下一周期；未调用模型'
+      else null end`
   }
 
   private async advance(run: Run) {
@@ -375,19 +417,17 @@ export class AgentAutomationsService {
       return
     }
     let sourceVersion: string | null = null
+    const readinessReason = this.readinessReason(run, rule, budgetPeriod)
     if (rule.definition.source) {
-      const [device] = await this.deps.db
-        .select({ lastSeenAt: agentDevices.lastSeenAt })
-        .from(agentDevices)
-        .where(
-          and(
-            eq(agentDevices.id, rule.target.deviceId),
-            eq(agentDevices.userId, run.userId),
-            isNull(agentDevices.revokedAt),
-          ),
-        )
-      if (!device?.lastSeenAt || +device.lastSeenAt <= Date.now() - 30_000) {
-        await this.update(run, { reason: '等待指定设备上线' })
+      // 只在具备开工条件时请求学校，保留事务内的同一组校验处理并发变化。
+      const result = await this.deps.db.execute<{ reason: string | null }>(sql`
+        select ${readinessReason} as reason from agent_automation_rules rule
+        where rule.id = ${run.ruleId}::uuid and rule.user_id = ${run.userId}::uuid and rule.revoked_at is null
+      `)
+      const ready = result.rows[0]
+      if (!ready) return
+      if (ready.reason !== null) {
+        await this.update(run, { reason: ready.reason })
         return
       }
       try {
@@ -397,13 +437,14 @@ export class AgentAutomationsService {
       } catch (cause) {
         const reason = cause instanceof Error ? cause.message : String(cause)
         const source = rule.definition.source
-        await this.endBeforeStart(run, {
+        const interrupted = await this.endBeforeStart(run, {
           status: 'interrupted',
           reason,
           text: `自动作业开工核验失败，等待你继续。\n\n${reason}\n\n${ELEARNING_TARGET.baseUrl}/courses/${source.courseId}/assignments/${source.assignmentId}`,
           summary: '自动作业开工核验失败，等待用户继续',
         })
-        throw cause
+        if (interrupted) throw cause
+        return
       }
     }
     const [, result] = await executionTransaction(this.deps, run.userId, [
@@ -412,29 +453,14 @@ export class AgentAutomationsService {
         status = case when ready.ok then 'starting' else ar.status end,
         started_at = case when ready.ok then coalesce(ar.started_at,now()) else ar.started_at end,
         budget_period = case when ready.ok then coalesce(ar.budget_period,${budgetPeriod}::timestamptz) else ar.budget_period end,
-        input_snapshot = case when ready.ok then coalesce(ar.input_snapshot,ar.latest_snapshot) else ar.input_snapshot end,
+        input_snapshot = case when ready.ok then ar.latest_snapshot else ar.input_snapshot end,
         reason = case when ready.ok then null else ready.reason end
       from agent_automation_rules rule cross join lateral (
-        select case
-          when not exists(select 1 from agent_devices d where d.id = (rule.target->>'deviceId')::uuid and d.user_id = rule.user_id and d.revoked_at is null)
-            then '指定设备绑定已撤销，等待修订规则'
-          when not exists(select 1 from agent_devices d where d.id = (rule.target->>'deviceId')::uuid and d.user_id = rule.user_id and d.last_seen_at > now() - interval '30 seconds')
-            then '等待指定设备上线'
-          when not exists(select 1 from agent_devices d cross join lateral jsonb_array_elements(d.capabilities->'workspaces') ws
-            where d.id = (rule.target->>'deviceId')::uuid and d.user_id = rule.user_id
-              and ws->>'id' = rule.target->'workspace'->>'id' and ws->>'path' = rule.target->'workspace'->>'path' and ws->>'available' = 'true'
-              and d.capabilities->'tools'->>'fileAccess' = rule.target->'policy'->>'fileAccess'
-              and d.capabilities->'tools'->>'approval' = rule.target->'policy'->>'approval'
-              and d.capabilities->'tools'->>'executor' = 'windows-job')
-            then '等待工作区可达且权限与原授权一致'
-          when exists(select 1 from agent_executions e where e.device_id = (rule.target->>'deviceId')::uuid and e.user_id = rule.user_id
-            and e.ended_at is null and e.status in ('running','stop_requested','unknown')) then '等待指定设备确认前一步结束'
-          when rule.definition->'courseSource' is not null and not ${this.budgetAvailable(run, rule, budgetPeriod)}
-            then '本周期启动额度已用尽，等待下一周期；未调用模型'
-          else null end as reason
+        select ${readinessReason} as reason
       ) why cross join lateral (select why.reason is null as ok, why.reason) ready
       where ar.id = ${run.id}::uuid and ar.user_id = ${run.userId}::uuid and ar.rule_id = ${run.ruleId}::uuid and ar.status in ('waiting','starting')
         and rule.id = ar.rule_id and rule.user_id = ar.user_id and rule.revoked_at is null
+        and not exists(select 1 from agent_tasks t where t.id = ar.id and t.user_id = ar.user_id)
         and (rule.definition->>'startAt')::timestamptz <= now()
         and (rule.definition->>'startBefore' is null or (rule.definition->>'startBefore')::timestamptz > now())
         and ((rule.definition->'source' is null and ar.source is null) or (ar.latest_snapshot->>'version' = ${sourceVersion}
@@ -443,18 +469,23 @@ export class AgentAutomationsService {
     `,
     ])
     if (result!.rows[0]?.status !== 'starting' || result!.rows[0]?.reason) return
-    await tasks.start(
-      run.userId,
-      {
-        requestId: run.id,
-        message: automaticInstruction(rule.definition),
-        mode: 'preview',
-        conversationId: rule.conversationId,
-        executionTarget: rule.definition.executionTarget,
-      },
-      undefined,
-      { background: true },
-    )
+    try {
+      await tasks.start(
+        run.userId,
+        {
+          requestId: run.id,
+          message: automaticInstruction(rule.definition),
+          mode: 'preview',
+          conversationId: rule.conversationId,
+          executionTarget: rule.definition.executionTarget,
+        },
+        undefined,
+        { background: true },
+      )
+    } catch (cause) {
+      if (cause instanceof AutomaticStartConflict) return
+      throw cause
+    }
     await this.deps.db
       .update(agentAutomationRuns)
       .set({ status: 'running', checkedAt: new Date() })

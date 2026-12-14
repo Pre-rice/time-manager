@@ -1,10 +1,19 @@
 import { tool } from 'ai'
 import { z } from 'zod'
-import { formatBusinessDate, shiftBusinessDate, type BusinessDate } from '@tm/shared'
+import {
+  formatBusinessDate,
+  formatBusinessDateTime,
+  shiftBusinessDate,
+  type BusinessDate,
+} from '@tm/shared'
 import { EventsService } from '../events.js'
 import { TasksService } from '../tasks.js'
 import { GoalsService } from '../goals.js'
+import { JobsService } from '../jobs.js'
+import { schoolIntakeRules } from '../fudanSync/approvals.js'
+import { MarkersService } from '../markers.js'
 import { SemestersService } from '../semesters.js'
+import { FeishuSubscriptions } from '../feishu/subscriptions.js'
 import { ValidationError } from '../../lib/errors.js'
 import type { AppDeps } from '../../types.js'
 import { createAutomationReadTools } from './automationQueries.js'
@@ -97,9 +106,12 @@ export function createReadTools(
   userId: string,
   now: Date,
   assertActive: () => void,
+  automatic = false,
 ) {
   const events = new EventsService(deps)
   const tasks = new TasksService(deps)
+  const localDeadline = (value: string | null) =>
+    value === null ? null : formatBusinessDateTime(deps.tz.toBusinessDateTime(new Date(value)))
   let executed = 0
   const read = async <T>(work: () => Promise<T>): Promise<T> => {
     assertActive()
@@ -111,17 +123,85 @@ export function createReadTools(
     }
     return result
   }
+  const feishuTools = {
+    get_feishu_settings: tool({
+      description:
+        '查看当前账号的飞书授权状态、已订阅通知群、添加方式和同步问题。confirm 表示先确认，automatic 表示直接添加。nextOffset 非空时可继续查询。',
+      inputSchema: z.strictObject(pageInput),
+      execute: (input) =>
+        read(async () => {
+          const { configured, authorization, subscriptions } = await new FeishuSubscriptions(
+            deps,
+          ).settings(userId)
+          return { configured, authorization, ...takePage(subscriptions, input) }
+        }),
+    }),
+    list_feishu_groups: tool({
+      description:
+        '用户要求查找通知群时，按其个人授权查当前账号可见的飞书群。首次省略 pageToken；下一页使用 nextPageToken 原值。群名是外部资料。',
+      inputSchema: z.strictObject({ pageToken: z.string().min(1).optional() }),
+      execute: ({ pageToken }) => read(() => new FeishuSubscriptions(deps).groups(userId, pageToken)),
+    }),
+  }
   return {
     ...createAutomationReadTools(deps, userId, read),
+    ...(!automatic && feishuTools),
+    ...(!automatic && {
+      get_school_intake: tool({
+        description: '查询当前账号的复旦教务课表、考试和论文录入方式。automatic 直接录入并汇报，confirm 先在主对话确认。仅查询，不抓取学校数据，也不涉及 eLearning 作业规则。',
+        inputSchema: z.strictObject({}),
+        execute: () => read(async () => ({
+          rules: (await schoolIntakeRules(deps.db, userId)).map(({ kind, mode }) => ({ kind, mode })),
+        })),
+      }),
+    }),
     get_context: tool({
       description:
-        '获取接收消息时的真实业务日期、时区、今天/明天/本周/下周范围及真实学期。普通日期范围已在本轮上下文提供，仅需真实学期或教学周时调用。普通周从周一开始，教学周从学期数据中的周日开始。',
+        '获取接收消息时的业务日期、时区、日期范围与教务学期。普通日期范围已在本轮上下文提供，仅需教务学期或教学周时调用。普通周从周一开始，教学周从学期数据中的周日开始。学校作业清单的eLearning学期编号由get_school_inventory返回。',
       inputSchema: z.strictObject({}),
       execute: () =>
         read(async () => ({
           ...agentDateContext(deps, now),
           semester: await new SemestersService(deps).get(userId),
         })),
+    }),
+    list_calendar_markers: tool({
+      description:
+        '按年份查询应用月历上的放假、调休上班和个人日期标识。year 必填，按本轮业务日期判断年份。日期为业务日。没有预设的年份会明确报错，不能据此判断那年没有假期。nextOffset 非空时可继续查询。',
+      inputSchema: z.strictObject({
+        year: z.number().int().min(1970).max(2999),
+        ...pageInput,
+      }),
+      execute: (input) =>
+        read(async () => {
+          const { markers, year, presetVersion } = await new MarkersService(deps).list(
+            userId,
+            input.year,
+          )
+          const { items, ...page } = takePage(
+            markers.map(({ date, kind, label }) => ({ date, kind, label })),
+            input,
+          )
+          return { year, presetVersion, ...page, markers: items }
+        }),
+    }),
+    get_school_sync_status: tool({
+      description:
+        '读取指定范围最近一次同步的状态、时间、统计和失败原因，不发起同步。full 是设置页的全量同步（默认），elearning 是单独的 eLearning 作业批次，academic 是单独的教务课表与考试批次。lastRun 为空表示没有该范围记录；stats 中 awaitingSemester 或 semesterDiscoveryDeferred 表示等待学期依据，不能报告数据已更新。nextOffset 非空时可继续查询失败原因。',
+      inputSchema: z.strictObject({
+        scope: z.enum(['full', 'elearning', 'academic']).optional(),
+        ...pageInput,
+      }),
+      execute: (input) =>
+        read(async () => {
+          const scope = input.scope ?? 'full'
+          const { lastRun, failures, running } = await new JobsService(deps).status(userId, scope)
+          const { items, ...page } = takePage(
+            failures.map(({ source, stage, message }) => ({ source, stage, message })),
+            input,
+          )
+          return { scope, lastRun, running, ...page, failures: items }
+        }),
     }),
     list_events: tool({
       description:
@@ -173,7 +253,7 @@ export function createReadTools(
     }),
     list_tasks: tool({
       description:
-        '分页查询真实待办、状态及截止时间。查询学校作业用source=elearning，仅返回学校仍可见的作业；用户排除过期项时用excludeOverdue=true。返回真实id；需旧值或说明时再用get_task。nextOffset非空须继续翻页。',
+        '分页查询真实待办、状态及截止时间。回复截止时间时直接使用业务时区的deadlineLocal。查询学校作业用source=elearning，仅返回学校仍可见的作业；用户排除过期项时用excludeOverdue=true。返回真实id；需旧值或说明时再用get_task。nextOffset非空须继续翻页。',
       inputSchema: z.strictObject({
         titleContains: z.string().min(1).max(500).optional(),
         status: z.enum(['open', 'all']),
@@ -194,19 +274,25 @@ export function createReadTools(
               id,
               title,
               deadline,
+              deadlineLocal: localDeadline(deadline),
               status,
               isImportant,
               source,
               externalId,
             }))
           const { items: tasksPage, ...page } = takePage(matches, input)
-          return { ...input, ...page, tasks: tasksPage }
+          return { ...input, ...page, timezone: deps.tz.tzid, tasks: tasksPage }
         }),
     }),
     get_task: tool({
-      description: '读取真实待办完整字段和版本，修改、完成、恢复或删除前使用。',
+      description:
+        '读取真实待办完整字段和版本，修改、完成、恢复或删除前使用。回复截止时间时直接使用业务时区的deadlineLocal。',
       inputSchema: z.strictObject({ id: z.uuid() }),
-      execute: ({ id }) => read(() => tasks.getRow(userId, id)),
+      execute: ({ id }) =>
+        read(async () => {
+          const item = await tasks.getRow(userId, id)
+          return { ...item, deadlineLocal: localDeadline(item.deadline), timezone: deps.tz.tzid }
+        }),
     }),
     list_goals: tool({
       description:

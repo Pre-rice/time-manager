@@ -41,7 +41,7 @@ describe('学校文件提交协议严格解析', () => {
       parseSchoolSubmission({ ...receipt(), workflow_state: 'submitted' }, '34'),
     ).toThrow('时刻')
   })
-  it('字段缺失不猜成无限制；锁定、开放时刻、次数、重交、扩展名分别校验', () => {
+  it('按 Canvas 协议处理省略的扩展名限制，校验锁定、开放时刻、次数和重交', () => {
     const check = (patch: Record<string, unknown>, resubmit = false, names = ['成果.pdf']) =>
       assertSchoolSubmissionAllowed(
         parseSchoolAssignment({ ...assignment(), ...patch }, '12', '34'),
@@ -50,12 +50,14 @@ describe('学校文件提交协议严格解析', () => {
         resubmit,
       )
     expect(() => check({})).not.toThrow()
-    expect(() => check({ allowed_extensions: undefined })).toThrow('未返回')
+    expect(() => check({ allowed_extensions: undefined }, false, ['成果.docx'])).not.toThrow()
+    expect(() => check({ allowed_extensions: 'pdf' })).toThrow()
     expect(() => check({ locked_for_user: true })).toThrow('锁定')
     expect(() => check({ unlock_at: '2099-01-01T00:00:00Z' })).toThrow('未开放')
     expect(() => check({ lock_at: '2000-01-01T00:00:00Z' })).toThrow('锁定')
     expect(() => check({ allowed_attempts: 0 })).toThrow('次数')
     expect(() => check({}, false, ['成果.docx'])).toThrow('扩展名')
+    expect(() => check({}, false, ['成果.PDF'])).not.toThrow()
     expect(() => check({ submission_types: ['online_text_entry'] })).toThrow('online_upload')
     const submitted = {
       ...parseSchoolSubmission(receipt(), '34'),

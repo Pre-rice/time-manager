@@ -86,9 +86,9 @@ export function createAutomationReadTools(
   return {
     get_school_inventory: tool({
       description:
-        '读取成功学校同步保存的课程和作业存量清单，不触发同步或执行。先用get_context取得真实termId；首次省略inventoryId，续页必须使用返回的id及nextOffset固定同份清单。completed为true的作业不能纳入存量。没有清单时请用户同步，不能猜课程ID。',
+        '为课程持续规则读取完整学校同步保存的存量清单。首次省略termId与inventoryId，读取最近一次完整同步保存的清单；续页必须使用返回的id作为inventoryId并填写nextOffset。规则里的termId使用清单实际返回的eLearning学期编号。completed为true的作业不能纳入存量。查询待交作业使用list_tasks。',
       inputSchema: z.strictObject({
-        termId: z.string().min(1),
+        termId: z.string().min(1).optional(),
         inventoryId: z.uuid().optional(),
         offset: z.number().int().nonnegative().default(0),
       }),

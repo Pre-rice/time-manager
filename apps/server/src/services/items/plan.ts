@@ -70,8 +70,8 @@ export class ItemPlan {
       throw new NotFoundError(entity === 'task' ? '待办' : '目标', id)
     return row
   }
-  apply(command: ItemCommand) {
-    if (!('entity' in command)) return this.events.apply(command)
+  apply(command: ItemCommand, source: 'manual' | 'feishu' = 'manual') {
+    if (!('entity' in command)) return this.events.apply(command, source)
     const { entity, id } = command
     const now = new Date()
     if (command.kind === 'create') {
@@ -82,7 +82,7 @@ export class ItemPlan {
         const row: StoredTask = {
           ...common,
           ...taskValues(command.input),
-          source: 'manual',
+          source,
           externalId: null,
           userModified: false,
           missingFromSource: false,

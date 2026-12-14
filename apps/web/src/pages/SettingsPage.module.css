@@ -69,6 +69,45 @@
   font-size: var(--font-size-label);
 }
 
+.feishuGroup {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--c-hairline);
+  overflow-wrap: anywhere;
+}
+
+.feishuGroup:last-child {
+  border-bottom: 0;
+}
+
+.feishuGroup > :first-child {
+  min-width: 0;
+}
+
+.actionRow .feishuMode {
+  width: auto;
+}
+
+.feishuChoice {
+  flex-wrap: nowrap;
+  justify-content: flex-start;
+  gap: 8px;
+  cursor: pointer;
+}
+
+.feishuChoice input {
+  flex: none;
+  accent-color: var(--c-accent);
+}
+
+.feishuChoice span {
+  min-width: 0;
+}
+
 .anomalyList {
   margin: 0;
   padding-left: 16px;

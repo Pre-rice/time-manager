@@ -33,8 +33,9 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.currentConversation > :last-child {
+.currentConversation > svg {
   color: var(--c-text-tertiary);
+  flex: none;
 }
 .conversationMenu {
   position: absolute;
@@ -409,7 +410,7 @@
 .inputBox {
   display: block;
   container-type: inline-size;
-  padding: 12px;
+  padding: 12px 12px 8px;
   border: 1px solid var(--c-hairline-strong);
   border-radius: var(--radius-card);
   background: var(--c-card);
@@ -633,6 +634,7 @@
 }
 .permissionActions {
   display: flex;
+  align-items: center;
   flex-wrap: wrap;
   justify-content: flex-end;
   gap: 16px;
@@ -694,14 +696,6 @@
   padding: 12px 0;
   margin-top: 16px;
   border-block: 1px solid var(--c-hairline);
-}
-.schoolHash {
-  display: block;
-  margin-top: 8px;
-  font-family: var(--font-mono);
-  font-size: var(--font-size-label);
-  overflow-wrap: anywhere;
-  color: var(--c-text-secondary);
 }
 .schoolReceipt {
   margin-top: 16px;

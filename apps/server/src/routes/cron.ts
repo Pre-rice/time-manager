@@ -8,12 +8,10 @@ import { DailySyncService } from '../services/dailySync.js'
 import { FudanSyncService } from '../services/fudanSync.js'
 import { JobsService } from '../services/jobs.js'
 import { AgentAutomationsService } from '../services/agent/automations.js'
-import { AgentTasksService } from '../services/agent/tasks.js'
-import { AgentSchoolSubmissions } from '../services/agent/schoolSubmissions.js'
 import { checkValidation, handleServiceError, ok } from './_shared.js'
 import type { AppVariables } from '../types.js'
 
-const userTaskSchema = z.object({ userId: z.uuid() }).strict()
+const userTaskSchema = z.object({ userId: z.uuid(), scope: z.literal('academic').optional() }).strict()
 
 export const cronRoutes = new Hono<{ Variables: AppVariables }>()
   .use('*', async (c, next) => {
@@ -34,9 +32,7 @@ export const cronRoutes = new Hono<{ Variables: AppVariables }>()
   })
   .get('/agent', async (c) => {
     try {
-      await new AgentTasksService(c.get('deps')).wakeSchoolTools()
-      await new AgentSchoolSubmissions(c.get('deps')).recover()
-      return ok(c, await new AgentAutomationsService(c.get('deps')).tick())
+      return ok(c, await new AgentAutomationsService(c.get('deps')).maintain())
     } catch (cause) {
       return handleServiceError(c, cause)
     }
@@ -59,11 +55,30 @@ export const cronRoutes = new Hono<{ Variables: AppVariables }>()
       return handleServiceError(c, cause)
     }
   })
+  .get('/elearning', async (c) => {
+    try {
+      const deps = c.get('deps')
+      const lease = await new JobsService(deps).acquire(null, 'elearning_dispatch', 'cron')
+      if (!lease.alreadyRunning) {
+        runInBackground(deps, new DailySyncService(deps).run(lease.run.id, 'elearning'))
+      }
+      return ok(c, {
+        jobRunId: lease.run.id,
+        status: lease.run.status,
+        alreadyRunning: lease.alreadyRunning,
+        scope: 'dispatch' as const,
+      })
+    } catch (cause) {
+      return handleServiceError(c, cause)
+    }
+  })
   .post('/fudan', zValidator('json', userTaskSchema, checkValidation), async (c) => {
     try {
+      const { userId, scope } = c.req.valid('json')
       const lease = await new FudanSyncService(c.get('deps')).start(
-        c.req.valid('json').userId,
+        userId,
         'cron',
+        scope,
       )
       return ok(
         c,

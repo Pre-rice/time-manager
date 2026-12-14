@@ -1,5 +1,25 @@
 import type { AppDeps } from '../types.js'
 
+/** 依次尝试有独立资格的工作，保留所有失败供调用方记录。 */
+export async function runBatch<T, R>(
+  items: readonly T[],
+  run: (item: T) => Promise<R>,
+  failureMessage: string,
+): Promise<R[]> {
+  const results: R[] = []
+  const failures: unknown[] = []
+  for (const item of items) {
+    try {
+      results.push(await run(item))
+    } catch (cause) {
+      failures.push(cause)
+    }
+  }
+  if (failures.length === 1) throw failures[0]
+  if (failures.length > 1) throw new AggregateError(failures, failureMessage)
+  return results
+}
+
 /** 平台入口注入 waitUntil；常驻 Node 直接持有任务，并明确记录意外异常。 */
 export function runInBackground(deps: AppDeps, task: Promise<unknown>): void {
   const guarded = task.catch((cause: unknown) => {

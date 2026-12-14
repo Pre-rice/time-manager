@@ -1,0 +1,2 @@
+ALTER TABLE "agent_tasks" ADD COLUMN "source" text;--> statement-breakpoint
+ALTER TABLE "agent_tasks" ADD CONSTRAINT "ck_agent_tasks_source" CHECK ("agent_tasks"."source" is null or "agent_tasks"."source" = 'feishu');

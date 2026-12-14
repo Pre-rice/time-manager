@@ -1,4 +1,4 @@
-import { createServer } from 'node:http'
+import type { RequestListener } from 'node:http'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { once } from 'node:events'
 import { mkdtemp, mkdir, open, readFile, rm, writeFile, appendFile } from 'node:fs/promises'
@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
+import { getGlobalDispatcher, ProxyAgent, setGlobalDispatcher } from 'undici'
 import { fileURLToPath } from 'node:url'
 import {
   agentExecutionClaimSchema,
@@ -26,6 +27,7 @@ import {
   readRunnerState,
   saveRunnerState,
 } from '../src/runner/storage.js'
+import { listenForFetch } from './http.js'
 
 const roots: string[] = []
 afterEach(async () => {
@@ -37,13 +39,285 @@ async function temporary() {
   return root
 }
 
+function testServer(handler?: RequestListener) {
+  return listenForFetch((request, response) => {
+    if (request.method === 'OPTIONS') response.writeHead(204).end()
+    else if (handler) handler(request, response)
+    else response.writeHead(404).end()
+  })
+}
+
 describe('本地 runner 的真实环境与连接边界', () => {
-  it.skipIf(process.platform !== 'win32').each(
-    ['heartbeat', 'renew', 'checkpoint'].flatMap((stage) => [
+  it('已确认空闲时直接领取，合并短间隔相同心跳，目录变化时立即上报', async () => {
+    const root = await temporary()
+    const workspace = { id: randomUUID(), path: join(root, 'workspace') }
+    const userId = randomUUID()
+    const deviceId = randomUUID()
+    const requests: string[] = []
+    const availability: boolean[] = []
+    const { server, origin } = await testServer(async (request, response) => {
+      const endpoint = request.url!.split('/').at(-1)!
+      requests.push(endpoint)
+      if (endpoint === 'heartbeat') {
+        const chunks: Buffer[] = []
+        for await (const chunk of request) chunks.push(chunk)
+        availability.push(JSON.parse(Buffer.concat(chunks).toString()).workspaces[0].available)
+      }
+      const data = {
+        identity: { userId, deviceId },
+        active: { claim: null },
+        heartbeat: { received: true },
+        claim: { claim: null, retainTemporaryExecutions: [] },
+      }[endpoint]
+      response.setHeader('content-type', 'application/json')
+      response.end(JSON.stringify(data))
+    })
+    const now = vi.spyOn(performance, 'now').mockReturnValue(10_000)
+    try {
+      const runner = new LocalAgentRunner(
+        {
+          version: 1,
+          server: origin,
+          userId,
+          deviceId,
+          protectedCredential: 'test',
+          workspaces: [workspace],
+        },
+        'test',
+        join(root, 'config.json'),
+      )
+      const onHeartbeat = vi.fn()
+      expect(await runner.cycle(undefined, onHeartbeat)).toEqual({ state: 'idle' })
+      now.mockReturnValue(11_000)
+      expect(await runner.cycle(undefined, onHeartbeat)).toEqual({ state: 'idle' })
+      await mkdir(workspace.path)
+      now.mockReturnValue(12_000)
+      expect(await runner.cycle(undefined, onHeartbeat)).toEqual({ state: 'idle' })
+      now.mockReturnValue(17_000)
+      expect(await runner.cycle(undefined, onHeartbeat)).toEqual({ state: 'idle' })
+
+      expect(requests).toEqual([
+        'identity',
+        'active',
+        'heartbeat',
+        'claim',
+        'claim',
+        'heartbeat',
+        'claim',
+        'heartbeat',
+        'claim',
+      ])
+      expect(availability).toEqual([false, true, true])
+      expect(onHeartbeat).toHaveBeenCalledTimes(3)
+    } finally {
+      now.mockRestore()
+      server.closeAllConnections()
+      await new Promise((done) => server.close(done))
+    }
+  })
+
+  it('领取响应丢失后先找回服务端步骤并报告未知，不重新执行', async () => {
+    const root = await temporary()
+    const userId = randomUUID()
+    const deviceId = randomUUID()
+    const now = new Date().toISOString()
+    const claim = agentExecutionClaimSchema.parse({
+      execution: {
+        id: randomUUID(),
+        workItemId: randomUUID(),
+        workRevision: 1,
+        deviceId,
+        toolCallId: '领取响应丢失',
+        spec: { kind: 'inspect_environment', workspace: null, requiredPrograms: [] },
+        status: 'running',
+        reason: null,
+        sequence: 0,
+        checkpoint: null,
+        result: null,
+        stopRequestedAt: null,
+        endedAt: null,
+        createdAt: now,
+        updatedAt: now,
+      },
+      attemptId: randomUUID(),
+      leaseExpiresAt: new Date(Date.now() + 30_000).toISOString(),
+    })
+    const requests: string[] = []
+    let claimed = false
+    let result: AgentExecutionResult | undefined
+    const { server, origin } = await testServer(async (request, response) => {
+      const endpoint = request.url!.split('/').at(-1)!
+      requests.push(endpoint)
+      if (endpoint === 'claim') {
+        claimed = true
+        response.destroy()
+        return
+      }
+      if (endpoint === 'result') {
+        const chunks: Buffer[] = []
+        for await (const chunk of request) chunks.push(chunk)
+        result = agentExecutionResultSchema.parse(JSON.parse(Buffer.concat(chunks).toString()))
+      }
+      response.setHeader('content-type', 'application/json').end(
+        JSON.stringify(
+          {
+            identity: { userId, deviceId },
+            active: { claim: claimed ? claim : null },
+            heartbeat: { received: true },
+            result: { received: true, accepted: false },
+          }[endpoint],
+        ),
+      )
+    })
+    const runner = new LocalAgentRunner(
+      { version: 1, server: origin, userId, deviceId, protectedCredential: 'test', workspaces: [] },
+      'test',
+      join(root, 'runner.json'),
+    )
+    try {
+      await expect(runner.cycle()).rejects.toMatchObject({ retryable: true })
+      expect(await runner.cycle()).toMatchObject({ state: 'recovered', accepted: false })
+      expect(requests).toEqual(['identity', 'active', 'heartbeat', 'claim', 'active', 'result'])
+      expect(result).toMatchObject({ attemptId: claim.attemptId, outcome: 'unknown' })
+    } finally {
+      await runner.close()
+      server.closeAllConnections()
+      await new Promise((done) => server.close(done))
+    }
+  })
+
+  it.skipIf(process.platform !== 'win32')(
+    '受限命令按事项复用 TEMP，停止和退出后清理',
+    async () => {
+      const root = await temporary()
+      const workspace = join(root, 'workspace')
+      await mkdir(workspace)
+      const userId = randomUUID()
+      const deviceId = randomUUID()
+      const files = { id: randomUUID(), path: workspace }
+      const policy = { fileAccess: 'workspace-write' as const, approval: 'never' as const }
+      const now = new Date().toISOString()
+      const claimFor = (workItemId: string, command: string) =>
+        agentExecutionClaimSchema.parse({
+          execution: {
+            id: randomUUID(),
+            workItemId,
+            workRevision: 1,
+            deviceId,
+            toolCallId: randomUUID(),
+            spec: {
+              kind: 'local_tool',
+              workspace: files,
+              policy,
+              requiredPrograms: [],
+              operation: { type: 'run_command', command },
+            },
+            status: 'running',
+            reason: null,
+            sequence: 0,
+            checkpoint: null,
+            result: null,
+            stopRequestedAt: null,
+            endedAt: null,
+            createdAt: now,
+            updatedAt: now,
+          },
+          attemptId: randomUUID(),
+          leaseExpiresAt: new Date(Date.now() + 30_000).toISOString(),
+        })
+      type Claim = ReturnType<typeof claimFor>
+      let claim: Claim | null = null
+      let retain: string[] = []
+      let reported: string[] = []
+      let identityChecks = 0
+      const { server, origin } = await testServer(async (request, response) => {
+        try {
+          const endpoint = request.url?.split('/').at(-1)
+          let payload: unknown = { received: true }
+          if (endpoint === 'identity') {
+            identityChecks++
+            payload = { userId, deviceId }
+          }
+          if (endpoint === 'active') payload = { claim: null }
+          if (endpoint === 'renew')
+            payload = { control: 'continue', leaseExpiresAt: claim?.leaseExpiresAt }
+          if (endpoint === 'result') payload = { received: true, accepted: true }
+          if (endpoint === 'claim') {
+            let body = ''
+            for await (const chunk of request) body += chunk
+            reported = JSON.parse(body).temporaryExecutions
+            payload = { claim, retainTemporaryExecutions: retain }
+          }
+          response.setHeader('Content-Type', 'application/json').end(JSON.stringify(payload))
+        } catch (cause) {
+          response.writeHead(500).end(String(cause))
+        }
+      })
+      const runner = new LocalAgentRunner(
+        runnerConfigSchema.parse({
+          version: 1,
+          server: origin,
+          userId,
+          deviceId,
+          protectedCredential: '夹具',
+          workspaces: [files],
+          tools: policy,
+        }),
+        'fixture-token',
+        join(root, 'runner.json'),
+      )
+      const execute = async (next: Claim, keep: string[]) => {
+        claim = next
+        retain = keep
+        expect(await runner.cycle()).toMatchObject({ state: 'executed', accepted: true })
+        const journal = await RunnerJournal.read(join(root, 'execution.json'))
+        expect(journal?.value.result).toMatchObject({
+          outcome: 'succeeded',
+          toolResult: { value: { temporaryDirectoryScope: 'run' } },
+        })
+        return (await readFile(join(journal!.directory, 'stdout'), 'utf8')).trim()
+      }
+      try {
+        const create =
+          '$p = Join-Path $env:TEMP marker.txt; Set-Content -LiteralPath $p -Value first -ErrorAction Stop; Write-Output $p'
+        const first = claimFor(randomUUID(), create)
+        const firstPath = await execute(first, [])
+        const second = claimFor(randomUUID(), create)
+        const secondPath = await execute(second, [first.execution.id])
+        expect(reported).toEqual([first.execution.id])
+        expect(secondPath).not.toBe(firstPath)
+        const read = claimFor(
+          first.execution.workItemId,
+          'Get-Content -LiteralPath (Join-Path $env:TEMP marker.txt) -ErrorAction Stop',
+        )
+        expect(await execute(read, [first.execution.id, second.execution.id])).toBe('first')
+        claim = null
+        retain = [second.execution.id]
+        expect(await runner.cycle()).toEqual({ state: 'idle' })
+        expect(identityChecks).toBe(1)
+        expect(reported).toEqual([read.execution.id, second.execution.id])
+        await expect(readFile(firstPath)).rejects.toMatchObject({ code: 'ENOENT' })
+        expect((await readFile(secondPath, 'utf8')).trim()).toBe('first')
+        await runner.dispose()
+        await expect(readFile(secondPath)).rejects.toMatchObject({ code: 'ENOENT' })
+      } finally {
+        await runner.dispose()
+        server.closeAllConnections()
+        await new Promise((done) => server.close(done))
+      }
+    },
+    30_000,
+  )
+
+  it.skipIf(process.platform !== 'win32').each([
+    ...['heartbeat', 'renew', 'checkpoint'].flatMap((stage) => [
       { stage, once: false },
       { stage, once: true },
     ]),
-  )(
+    { stage: 'idle', once: false },
+    { stage: 'after-result', once: false },
+    { stage: 'rejected-result', once: false },
+  ])(
     'CLI在$stage期间收到停止后正常退出，不继续后续步骤，单次=$once',
     async ({ stage, once: runOnce }) => {
       const root = await temporary()
@@ -72,8 +346,10 @@ describe('本地 runner 的真实环境与连接边界', () => {
         leaseExpiresAt: new Date(Date.now() + 30_000).toISOString(),
       })
       const requested: string[] = []
+      let nextClaim: typeof claim | null = claim
       let child: ChildProcess | undefined
-      const server = createServer(async (request, response) => {
+      const polling = ['idle', 'after-result', 'rejected-result'].includes(stage)
+      const { server, origin } = await testServer(async (request, response) => {
         try {
           const endpoint = request.url?.split('/').at(-1) ?? ''
           requested.push(endpoint)
@@ -86,10 +362,12 @@ describe('本地 runner 的真实环境与连接边界', () => {
             identity: { userId, deviceId },
             active: { claim: null },
             heartbeat: { received: true },
-            claim: { claim },
+            claim: { claim: nextClaim },
             renew: { control: 'continue', leaseExpiresAt: claim.leaseExpiresAt },
             checkpoint: { received: true },
+            result: { received: true, accepted: stage !== 'rejected-result' },
           }
+          if (endpoint === 'claim') nextClaim = null
           response.setHeader('Content-Type', 'application/json')
           response.end(JSON.stringify(responses[endpoint]))
         } catch (cause) {
@@ -97,14 +375,11 @@ describe('本地 runner 的真实环境与连接边界', () => {
           response.end(String(cause))
         }
       })
-      await new Promise<void>((done) => server.listen(0, '127.0.0.1', done))
       try {
-        const address = server.address()
-        if (!address || typeof address === 'string') throw new Error('测试监听失败')
         const configPath = join(root, 'runner.json')
         await saveRunnerState(configPath, {
           version: 1,
-          server: `http://127.0.0.1:${address.port}`,
+          server: origin,
           userId,
           deviceId,
           protectedCredential: await protectRunnerCredential(
@@ -115,6 +390,30 @@ describe('本地 runner 的真实环境与连接边界', () => {
         })
         const script = new URL('../scripts/agent-runner.ts', import.meta.url)
         const wrapper = `
+        ${
+          polling
+            ? `
+        import timers from 'node:timers/promises'
+        import { syncBuiltinESMExports } from 'node:module'
+        const delay = timers.setTimeout
+        const now = performance.now.bind(performance)
+        let offsetMs = 0
+        Object.defineProperty(performance, 'now', { value: () => now() + offsetMs })
+        timers.setTimeout = (ms, ...args) => {
+          if (ms === 1000 || ms === 2000) {
+            process.send(ms)
+            if (ms === 1000 && '${stage}' === 'after-result' && offsetMs === 0) {
+              offsetMs = 10000
+              return delay(0, ...args)
+            }
+            process.emit('SIGINT')
+          }
+          return delay(ms, ...args)
+        }
+        syncBuiltinESMExports()
+        `
+            : ''
+        }
         process.on('message', (message) => {
           if (message === 'stop') {
             process.emit('SIGINT')
@@ -142,6 +441,8 @@ describe('本地 runner 的真实环境与连接边界', () => {
             stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
           },
         )
+        const messages: unknown[] = []
+        child.on('message', (message) => messages.push(message))
         let diagnostics = ''
         child.stderr!.setEncoding('utf8').on('data', (chunk: string) => {
           diagnostics += chunk
@@ -150,6 +451,24 @@ describe('本地 runner 的真实环境与连接边界', () => {
         const [code] = await once(child, 'exit', { signal: AbortSignal.timeout(15_000) })
         expect({ code, diagnostics }).toEqual({ code: 0, diagnostics: '' })
         const sequence = ['identity', 'active', 'heartbeat', 'claim', 'renew', 'checkpoint']
+        if (polling) {
+          const cycle = ['heartbeat', 'claim']
+          const fastCycle = ['claim']
+          switch (stage) {
+            case 'after-result':
+              expect(messages).toEqual([1000, 2000])
+              expect(requested).toEqual([...sequence, 'result', ...fastCycle, ...cycle])
+              break
+            case 'rejected-result':
+              expect(messages).toEqual([2000])
+              expect(requested).toEqual([...sequence, 'result'])
+              break
+            default:
+              expect(messages).toEqual([1000])
+              expect(requested).toEqual([...sequence, 'result', ...fastCycle])
+          }
+          return
+        }
         expect(requested).toEqual(sequence.slice(0, sequence.indexOf(stage) + 1))
         const journal = await RunnerJournal.read(join(root, 'execution.json'))
         if (stage === 'heartbeat') expect(journal).toBeNull()
@@ -179,7 +498,7 @@ describe('本地 runner 的真实环境与连接边界', () => {
       const stop = new AbortController()
       const reason = new Error('已停止轮询')
       const requested: string[] = []
-      const server = createServer((request, response) => {
+      const { server, origin } = await testServer((request, response) => {
         const endpoint = request.url?.split('/').at(-1) ?? ''
         requested.push(endpoint)
         if (endpoint === stage) stop.abort(reason)
@@ -192,14 +511,11 @@ describe('本地 runner 的真实环境与连接边界', () => {
         }
         response.end(JSON.stringify(responses[endpoint]))
       })
-      await new Promise<void>((done) => server.listen(0, '127.0.0.1', done))
       try {
-        const address = server.address()
-        if (!address || typeof address === 'string') throw new Error('测试监听失败')
         const runner = new LocalAgentRunner(
           runnerConfigSchema.parse({
             version: 1,
-            server: `http://127.0.0.1:${address.port}`,
+            server: origin,
             userId,
             deviceId,
             protectedCredential: '仅构造实例，不解密',
@@ -276,7 +592,7 @@ describe('本地 runner 的真实环境与连接边界', () => {
         leaseExpiresAt: new Date(Date.now() + 30_000).toISOString(),
       })
       const receipts: AgentExecutionResult[] = []
-      const server = createServer(async (request, response) => {
+      const { server, origin } = await testServer(async (request, response) => {
         try {
           const chunks = []
           for await (const chunk of request) chunks.push(Buffer.from(chunk))
@@ -301,14 +617,11 @@ describe('本地 runner 的真实环境与连接边界', () => {
           response.end(String(cause))
         }
       })
-      await new Promise<void>((done) => server.listen(0, '127.0.0.1', done))
       try {
-        const address = server.address()
-        if (!address || typeof address === 'string') throw new Error('测试监听失败')
         const runner = new LocalAgentRunner(
           runnerConfigSchema.parse({
             version: 1,
-            server: `http://127.0.0.1:${address.port}`,
+            server: origin,
             userId,
             deviceId,
             protectedCredential: '仅构造实例，不解密',
@@ -523,23 +836,18 @@ describe('本地 runner 的真实环境与连接边界', () => {
   )
   it('拒绝重定向，不向第二个源转发凭据', async () => {
     let forwarded = 0
-    const target = createServer((_request, response) => {
+    const target = await testServer((_request, response) => {
       forwarded++
       response.end('{}')
     })
-    const source = createServer((_request, response) => {
-      const address = target.address()
-      if (!address || typeof address === 'string') throw new Error('测试监听失败')
-      response.writeHead(302, { location: `http://127.0.0.1:${address.port}/leak` })
-      response.end()
-    })
-    await new Promise<void>((done) => target.listen(0, '127.0.0.1', done))
-    await new Promise<void>((done) => source.listen(0, '127.0.0.1', done))
+    let source: Awaited<ReturnType<typeof testServer>> | undefined
     try {
-      const address = source.address()
-      if (!address || typeof address === 'string') throw new Error('测试监听失败')
+      source = await testServer((_request, response) => {
+        response.writeHead(302, { location: `${target.origin}/leak` })
+        response.end()
+      })
       await expect(
-        new RunnerClient(`http://127.0.0.1:${address.port}`, 'test-token').request(
+        new RunnerClient(source.origin, 'test-token').request(
           'POST',
           '/agent/runner/claim',
           z.object({}),
@@ -547,12 +855,118 @@ describe('本地 runner 的真实环境与连接边界', () => {
       ).rejects.toThrow()
       expect(forwarded).toBe(0)
     } finally {
-      source.closeAllConnections()
-      target.closeAllConnections()
-      await Promise.all([
-        new Promise((done) => source.close(done)),
-        new Promise((done) => target.close(done)),
+      await Promise.all(
+        [source?.server, target.server].map(async (server) => {
+          server?.closeAllConnections()
+          if (server) await new Promise((done) => server.close(done))
+        }),
+      )
+    }
+  })
+  it('回环登记、原件下载和成果上传不经过全局代理', async () => {
+    const id = randomUUID()
+    const attempt = randomUUID()
+    const bytes = 'test payload'
+    const artifact = {
+      size: Buffer.byteLength(bytes),
+      sha256: createHash('sha256').update(bytes).digest('hex'),
+    }
+    const root = await temporary()
+    const path = join(root, 'artifact.txt')
+    await writeFile(path, bytes)
+    const calls: string[] = []
+    let uploaded = ''
+    const { server, origin } = await testServer((request, response) => {
+      const url = request.url!
+      calls.push(url)
+      if (url.endsWith(`/input?attemptId=${attempt}`)) {
+        response.setHeader('X-TM-Input', Buffer.from(JSON.stringify(artifact)).toString('base64'))
+        response.end(bytes)
+      } else if (url.endsWith('/artifact')) {
+        request.setEncoding('utf8').on('data', (chunk: string) => {
+          uploaded += chunk
+        })
+        request.on('end', () => response.end('{"received":true}'))
+      } else {
+        response.end(url.endsWith('/revoke') ? '{"revoked":true}' : '{}')
+      }
+    })
+    const proxy = new ProxyAgent('http://127.0.0.1:1')
+    const previous = getGlobalDispatcher()
+    const client = new RunnerClient(origin, 'fixture')
+    setGlobalDispatcher(proxy)
+    try {
+      await client.request('POST', '/agent/devices', z.object({}))
+      await client.request(
+        'POST',
+        `/agent/devices/${id}/revoke`,
+        z.object({ revoked: z.literal(true) }),
+      )
+      const input = await client.downloadArtifact(id, attempt, AbortSignal.timeout(2_000))
+      expect(await new Response(input.stream).text()).toBe(bytes)
+      await client.uploadArtifact(
+        id,
+        { ...artifact, attemptId: attempt, name: 'artifact.txt', contentType: 'text/plain' },
+        path,
+      )
+      expect(uploaded).toBe(bytes)
+      expect(calls).toEqual([
+        '/api/v1/agent/devices',
+        `/api/v1/agent/devices/${id}/revoke`,
+        `/api/v1/agent/runner/executions/${id}/input?attemptId=${attempt}`,
+        `/api/v1/agent/runner/executions/${id}/artifact`,
       ])
+    } finally {
+      setGlobalDispatcher(previous)
+      await Promise.all([proxy.destroy(), client.close()])
+      server.closeAllConnections()
+      await new Promise((done) => server.close(done))
+    }
+  })
+  it('文件发送完仍收不到确认时可重连，重送的是同一快照', async () => {
+    const id = randomUUID()
+    const attemptId = randomUUID()
+    const bytes = '固定交付快照'
+    const path = join(await temporary(), 'artifact.txt')
+    await writeFile(path, bytes)
+    const input = {
+      attemptId,
+      name: 'artifact.txt',
+      contentType: 'text/plain',
+      size: Buffer.byteLength(bytes),
+      sha256: createHash('sha256').update(bytes).digest('hex'),
+    }
+    let observeFirst!: () => void
+    const firstArrived = new Promise<void>((resolve) => {
+      observeFirst = resolve
+    })
+    const uploads: string[] = []
+    const { server, origin } = await testServer(async (request, response) => {
+      const chunks: Buffer[] = []
+      for await (const chunk of request) chunks.push(chunk)
+      uploads.push(Buffer.concat(chunks).toString())
+      if (uploads.length === 1) observeFirst()
+      else response.end('{"received":true}')
+    })
+    const client = new RunnerClient(origin, 'fixture')
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const first = client.uploadArtifact(id, input, path).catch((cause: unknown) => cause)
+      await firstArrived
+      await vi.advanceTimersByTimeAsync(15_000)
+      const error = await first
+      expect(error).toBeInstanceOf(RunnerRequestError)
+      expect(error).toMatchObject({
+        retryable: true,
+        message: expect.stringContaining('等待服务端确认'),
+      })
+      await expect(client.uploadArtifact(id, input, path)).resolves.toEqual({ received: true })
+      expect(uploads).toEqual([bytes, bytes])
+    } finally {
+      vi.useRealTimers()
+      await client.close()
+      server.closeAllConnections()
+      await new Promise((done) => server.close(done))
     }
   })
   it.each([
@@ -563,15 +977,12 @@ describe('本地 runner 的真实环境与连接边界', () => {
     { status: 200, body: '{"received":"wrong"}', retryable: false },
   ])('HTTP$status 或响应异常保留原文并区分重连资格', async ({ status, body, retryable }) => {
     const token = 'fixture-credential-to-redact'
-    const server = createServer((_request, response) => {
+    const { server, origin } = await testServer((_request, response) => {
       response.writeHead(status)
       response.end(`${body}${status === 503 ? token : ''}`)
     })
-    await new Promise<void>((done) => server.listen(0, '127.0.0.1', done))
     try {
-      const address = server.address()
-      if (!address || typeof address === 'string') throw new Error('测试监听失败')
-      const error = await new RunnerClient(`http://127.0.0.1:${address.port}`, token)
+      const error = await new RunnerClient(origin, token)
         .request('POST', '/agent/runner/heartbeat', z.object({ received: z.literal(true) }), {})
         .catch((cause: unknown) => cause)
       expect(error).toBeInstanceOf(RunnerRequestError)
@@ -585,11 +996,8 @@ describe('本地 runner 的真实环境与连接边界', () => {
     }
   })
   it('连接失败明确可重连，路径越界在发送前拒绝', async () => {
-    const server = createServer()
-    await new Promise<void>((done) => server.listen(0, '127.0.0.1', done))
-    const address = server.address()
-    if (!address || typeof address === 'string') throw new Error('测试监听失败')
-    const client = new RunnerClient(`http://127.0.0.1:${address.port}`, 'fixture')
+    const { server, origin } = await testServer()
+    const client = new RunnerClient(origin, 'fixture')
     await new Promise((done) => server.close(done))
     for (const path of ['/events', '/agent/runner/../memories', '/agent/runner/claim?secret=x'])
       await expect(client.request('GET', path, z.object({}))).rejects.toThrow('非协议路径')

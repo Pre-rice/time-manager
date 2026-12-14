@@ -6,6 +6,7 @@ import { parseLessons } from './parse/lesson.js'
 import type {
   FudanCourse,
   FudanExam,
+  FudanPaper,
   FudanPeriod,
   FudanSemester,
   FudanUnscheduledExam,
@@ -44,74 +45,94 @@ export interface FudanFetchResult {
   courses: FudanCourse[]
   /** 考试 */
   exams: FudanExam[]
-  /**
-   * 「有考试时间但不足以建成日程」的条目 —— 由服务端写成失败条目，**不许静默丢**。
-   * 实测存在：体育课/慕课只给了论文提交截止时间。
-   */
+  papers: FudanPaper[]
+  /** 有考试时间但不足以建成日程的定时考试，由服务端写成失败条目。 */
   unscheduledExams: FudanUnscheduledExam[]
   /** 教务自己的节次作息表（换算与校验都用它） */
   periods: FudanPeriod[]
+  /** 两个来源分别保留失败。失败来源的数组不能用来判定条目消失。 */
+  sourceErrors?: Partial<Record<'courses' | 'assessments', { cause: unknown }>>
+  /** 定时抓取明确请求的范围。null 表示仅查过学期页。 */
+  selection?: FudanFetchSelection | null
 }
 
+export interface FudanFetchSelection {
+  semesterId: string
+  courses: boolean
+  assessments: boolean
+}
+
+type SelectSources = (semesters: readonly FudanSemester[]) => Promise<FudanFetchSelection | null>
+
 /** 一次完整的抓取：认证 → 取课表页 → 取周次表 → 取课表 → 取考试安排 */
-export async function fetchFudanData(options: FudanSessionOptions): Promise<FudanFetchResult> {
+export async function fetchFudanData(
+  options: FudanSessionOptions,
+  select?: SelectSources,
+): Promise<FudanFetchResult> {
   const session = await authenticate(options)
-  return fetchWithSession(session)
+  return fetchWithSession(session, select)
 }
 
 /**
  * 已认证会话上的抓取 —— 便于「认证一次、抓多份数据」，也便于测试注入假会话。
  *
- * **失败语义**：本函数「全成功或抛出」。它**不做**「课表拿到了、考试没拿到就返回
- * 半个结果」这种事 —— 部分失败必须由调用方显式建模
- * （见 `docs/drafts/数据一致性与任务可靠性设计.md` §一 规则 4）。
+ * 先取得共同的学期和身份，再独立读取课表和考核。调用方必须核对每个来源的失败。
  */
-export async function fetchWithSession(session: FudanSession): Promise<FudanFetchResult> {
+export async function fetchWithSession(
+  session: FudanSession,
+  select?: SelectSources,
+): Promise<FudanFetchResult> {
   const base = session.target.baseUrl
 
   // ── ① 课表页：学期列表、当前学期、personId、studentIds ────────────────────
-  const pageHtml = await session.fetchText(session.target.probeUrl, '取课表页（学期与身份）')
+  const pageHtml = session.probeText ?? await session.fetchText(session.target.probeUrl, '取课表页（学期与身份）')
   const page = parseCourseTablePage(pageHtml)
-  const semesterId = page.currentSemesterId
+  const selection = select ? await select(page.semesters) : undefined
+  const semesterId = selection?.semesterId ?? page.currentSemesterId
   const studentId = page.studentIds[0]
-  if (studentId === undefined) {
-    throw new FudanParseError('课表页没有给出学生 id，取不了考试数据', {
-      expected: '至少一个 studentId',
-      actual: pageHtml.slice(-1_000),
-    })
-  }
-
-  // ── ② 教务自己的周次表（用来校验周次有没有越界）──────────────────────────
-  const dataRaw = await session.fetchJson(
-    `${base}/student/for-std/course-table/get-data` +
-      `?semesterId=${encodeURIComponent(semesterId)}` +
-      `&dataId=${encodeURIComponent(page.personId)}&bizTypeId=2`,
-    '取周次表（get-data）',
-  )
-  const weekCount = weekCountOf(dataRaw, pageHtml)
-
-  // ── ③ 课表 ───────────────────────────────────────────────────────────────
-  const printRaw = await session.fetchText(
-    `${base}/student/for-std/course-table/semester/${encodeURIComponent(semesterId)}/print-data` +
-      `?semesterId=${encodeURIComponent(semesterId)}&hasExperiment=true`,
-    '取课表数据（print-data）',
-  )
-  const { courses, periods } = parsePrintData(printRaw)
-
-  // ── ④ 考试 ───────────────────────────────────────────────────────────────
-  const lessonRaw = await session.fetchJson(
-    `${base}/student/for-std/course-table/getLesson` +
-      `?semesterId=${encodeURIComponent(semesterId)}&studentId=${encodeURIComponent(studentId)}`,
-    '取考试安排（getLesson）',
-  )
-  const { exams, unscheduled, enrichments } = parseLessons(JSON.stringify(lessonRaw))
+  const [courseResult, assessmentResult] = await Promise.allSettled([
+    (async () => {
+      if (selection === null || selection?.courses === false) return null
+      const dataRaw = await session.fetchJson(
+        `${base}/student/for-std/course-table/get-data` +
+          `?semesterId=${encodeURIComponent(semesterId)}` +
+          `&dataId=${encodeURIComponent(page.personId)}&bizTypeId=2`,
+        '取周次表（get-data）',
+      )
+      const weekCount = weekCountOf(dataRaw, pageHtml)
+      const printRaw = await session.fetchText(
+        `${base}/student/for-std/course-table/semester/${encodeURIComponent(semesterId)}/print-data` +
+          `?semesterId=${encodeURIComponent(semesterId)}&hasExperiment=true`,
+        '取课表数据（print-data）',
+      )
+      return { ...parsePrintData(printRaw), weekCount }
+    })(),
+    (async () => {
+      if (selection === null || selection?.assessments === false) return null
+      if (studentId === undefined)
+        throw new FudanParseError('课表页没有给出学生 id，取不了考试数据', {
+          expected: '至少一个 studentId',
+          actual: pageHtml.slice(-1_000),
+        })
+      const lessonRaw = await session.fetchJson(
+        `${base}/student/for-std/course-table/getLesson` +
+          `?semesterId=${encodeURIComponent(semesterId)}&studentId=${encodeURIComponent(studentId)}`,
+        '取考试安排（getLesson）',
+      )
+      return parseLessons(JSON.stringify(lessonRaw))
+    })(),
+  ])
+  const { courses, periods, weekCount } =
+    (courseResult.status === 'fulfilled' && courseResult.value) ||
+    { courses: [], periods: [], weekCount: null }
+  const assessments = assessmentResult.status === 'fulfilled' ? assessmentResult.value : null
 
   // ── 合并：学分与教师来自考试那个接口，学期名来自课表页的学期列表 ──────────
   const semesterName = page.semesters.find((semester) => semester.id === semesterId)?.name ?? null
 
   for (const course of courses) {
     course.semesterName = semesterName
-    const enrichment = enrichments.get(course.lessonId)
+    const enrichment = assessments?.enrichments.get(course.lessonId)
     if (enrichment === undefined) continue
     course.credits = enrichment.credits
     for (const teacher of enrichment.teachers) {
@@ -127,9 +148,15 @@ export async function fetchWithSession(session: FudanSession): Promise<FudanFetc
     semesters,
     currentSemesterId: semesterId,
     courses,
-    exams,
-    unscheduledExams: unscheduled,
+    exams: assessments?.exams ?? [],
+    papers: assessments?.papers ?? [],
+    unscheduledExams: assessments?.unscheduled ?? [],
     periods,
+    ...(selection !== undefined && { selection }),
+    sourceErrors: {
+      ...(courseResult.status === 'rejected' && { courses: { cause: courseResult.reason } }),
+      ...(assessmentResult.status === 'rejected' && { assessments: { cause: assessmentResult.reason } }),
+    },
   }
 }
 

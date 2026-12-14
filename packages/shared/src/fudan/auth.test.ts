@@ -155,6 +155,95 @@ function makeServer(options: StubOptions = {}): {
 }
 
 describe('authenticate —— 新版统一身份认证', () => {
+  it('GET 建立连接超时时在同一请求预算内恢复', async () => {
+    const server = makeServer()
+    const signals: (AbortSignal | null | undefined)[] = []
+    const fetchImpl: typeof fetch = async (input, init) => {
+      if (String(input).startsWith(FUDAN_IDP.casLogin)) {
+        signals.push(init?.signal)
+        if (signals.length <= 2) {
+          throw new TypeError('fetch failed', { cause: { code: 'UND_ERR_CONNECT_TIMEOUT' } })
+        }
+      }
+      return server.fetchImpl(input, init)
+    }
+    await expect(
+      authenticate({ username: USERNAME, password: PASSWORD, fetchImpl }),
+    ).resolves.toHaveProperty('target', JW_TARGET)
+    expect(signals).toHaveLength(3)
+    expect(new Set(signals).size).toBe(1)
+  })
+
+  it('连续建立连接超时三次后保留原错误', async () => {
+    const timeout = new TypeError('fetch failed', { cause: { code: 'UND_ERR_CONNECT_TIMEOUT' } })
+    const fetchImpl = vi.fn<typeof fetch>().mockRejectedValue(timeout)
+    await expect(
+      authenticate({ username: USERNAME, password: PASSWORD, fetchImpl }),
+    ).rejects.toMatchObject({ cause: timeout })
+    expect(fetchImpl).toHaveBeenCalledTimes(3)
+  })
+
+  it('数据页首次未及时返回时重读一次，取消请求时立即退出', async () => {
+    const server = makeServer()
+    const controller = new AbortController()
+    const url = JW_TARGET.baseUrl + '/api/fixture'
+    const timeout = new DOMException('读取数据页超时', 'TimeoutError')
+    let reads = 0
+    const session = await authenticate({
+      username: USERNAME,
+      password: PASSWORD,
+      signal: controller.signal,
+      fetchImpl: async (input, init) => {
+        if (input !== url) return server.fetchImpl(input, init)
+        reads += 1
+        if (reads === 2) return new Response('{"ok":true}')
+        if (reads === 3) controller.abort(timeout)
+        throw timeout
+      },
+    })
+    await expect(session.fetchJson(url, '读取数据页')).resolves.toEqual({ ok: true })
+    expect(reads).toBe(2)
+    await expect(session.fetchJson(url, '读取数据页')).rejects.toMatchObject({ cause: timeout })
+    expect(reads).toBe(3)
+  })
+
+  it('数据页已收到响应头但正文超时，完整重读一次并保留最终失败原因', async () => {
+    const server = makeServer()
+    const controller = new AbortController()
+    const url = JW_TARGET.baseUrl + '/api/fixture'
+    const timeout = new DOMException('读取数据页正文超时', 'TimeoutError')
+    let reads = 0
+    const session = await authenticate({
+      username: USERNAME,
+      password: PASSWORD,
+      signal: controller.signal,
+      fetchImpl: async (input, init) => {
+        if (input !== url) return server.fetchImpl(input, init)
+        reads += 1
+        if (reads === 2) return new Response('{"ok":true}')
+        return new Response(
+          new ReadableStream({
+            pull(stream) {
+              if (reads === 5) controller.abort(timeout)
+              stream.error(timeout)
+            },
+          }),
+        )
+      },
+    })
+    await expect(session.fetchJson(url, '读取数据页')).resolves.toEqual({ ok: true })
+    expect(reads).toBe(2)
+    await expect(session.fetchJson(url, '读取数据页')).rejects.toMatchObject({
+      name: 'FudanFetchError',
+      message: expect.stringContaining('读取数据页正文超时'),
+      cause: timeout,
+      itemRef: url,
+    })
+    expect(reads).toBe(4)
+    await expect(session.fetchJson(url, '读取数据页')).rejects.toMatchObject({ cause: timeout })
+    expect(reads).toBe(5)
+  })
+
   it('学校写入只向受控同源POST附加真实会话CSRF，拒绝其他目标且断线不重发', async () => {
     const server = makeServer()
     const writes: { url: string; init: RequestInit }[] = []

@@ -21,7 +21,7 @@
     "agent:runner:smoke": "tsx scripts/agent-runner-smoke.ts",
     "lint": "echo \"暂无 lint：仓库没装 eslint、也没有配置（见 docs/PROGRESS.md 的已知缺口）\"",
     "db:generate": "node --env-file=../../.env scripts/db-cli.mjs generate",
-    "db:migrate": "node --env-file=../../.env scripts/migrate.mjs",
+    "db:migrate": "node scripts/migrate.mjs --local-env",
     "db:check": "node --env-file=../../.env scripts/db-cli.mjs check",
     "db:verify": "node --env-file=../../.env scripts/verify-db.mjs",
     "db:studio": "node --env-file=../../.env scripts/db-cli.mjs studio"
@@ -37,15 +37,22 @@
     "drizzle-orm": "^0.45.2",
     "hono": "^4.13.7",
     "ipaddr.js": "2.2.0",
+    "pg": "^8.13.1",
+    "saxes": "^6.0.0",
     "sharp": "0.34.5",
     "undici": "7.18.2",
+    "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz",
+    "yauzl": "^3.4.0",
     "zod": "^4.6.2"
   },
   "devDependencies": {
+    "@myriaddreamin/typst-ts-node-compiler": "0.7.0",
+    "@types/pg": "8.11.6",
+    "@types/yauzl": "^3.4.0",
     "drizzle-kit": "^0.31.10",
     "drizzle-zod": "0.8.3",
     "esbuild": "^0.28.2",
-    "pg": "^8.13.1",
+    "pandoc-wasm": "1.1.0",
     "tsx": "^4.23.13"
   },
   "optionalDependencies": {

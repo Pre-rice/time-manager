@@ -1,14 +1,39 @@
-import { useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { RuntimeProvider, useAppSnapshot, useRuntime, useStartup } from './app/runtime.js'
 import { AppShell } from './components/AppShell.js'
+import { DataState } from './components/DataState.js'
 import { SessionGate } from './components/SessionGate.js'
+import { messageOf } from './data/query/types.js'
 import { CalendarPage } from './pages/CalendarPage.js'
 import { GoalsPage } from './pages/GoalsPage.js'
 import { SettingsPage } from './pages/SettingsPage.js'
 import { TasksPage } from './pages/TasksPage.js'
 import { TodayPage } from './pages/TodayPage.js'
-import { AssistantPage } from './pages/AssistantPage.js'
 import './styles/global.css'
+
+const AssistantPage = lazy(async () => {
+  try {
+    const { AssistantPage } = await import('./pages/AssistantPage.js')
+    return { default: AssistantPage }
+  } catch (cause) {
+    const raw = messageOf(cause)
+    return {
+      default: () => (
+        <DataState
+          state={{
+            kind: 'failed',
+            error: { message: '助手页面资源加载失败', raw, unauthorized: false },
+          }}
+          label="助手页面"
+          onRetry={() => window.location.reload()}
+          emptyText=""
+        >
+          {() => null}
+        </DataState>
+      ),
+    }
+  }
+})
 
 /**
  * 应用根 —— 只负责装配：运行时容器 + **会话门控** + 外壳 + 当前视图。
@@ -134,11 +159,19 @@ function AuthedShell({
       {view === 'goals' && <GoalsPage />}
       {view === 'settings' && <SettingsPage />}
       {view === 'assistant' && accountId && (
-        <AssistantPage
-          key={accountId}
-          accountId={accountId}
-          onSettings={() => onNavigate('settings')}
-        />
+        <Suspense
+          fallback={
+            <DataState state={{ kind: 'loading' }} label="助手" onRetry={() => {}} emptyText="">
+              {() => null}
+            </DataState>
+          }
+        >
+          <AssistantPage
+            key={accountId}
+            accountId={accountId}
+            onSettings={() => onNavigate('settings')}
+          />
+        </Suspense>
       )}
     </AppShell>
   )

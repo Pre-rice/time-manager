@@ -1,0 +1,9 @@
+[Unit]
+Description=Time Manager eLearning sync every two hours from 08:00 to 22:00 Asia/Shanghai
+
+[Timer]
+OnCalendar=*-*-* 08,10,12,14,16,18,20,22:00:00 Asia/Shanghai
+Persistent=true
+
+[Install]
+WantedBy=timers.target

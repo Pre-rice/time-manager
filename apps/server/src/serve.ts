@@ -1,14 +1,16 @@
 import { serve } from '@hono/node-server'
 import { serveStatic } from '@hono/node-server/serve-static'
 import { readFileSync } from 'node:fs'
+import { createHash, timingSafeEqual } from 'node:crypto'
+import { createServer as createHttpsServer } from 'node:https'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createApp, createDepsFromEnv } from './app.js'
 import { AgentAutomationsService } from './services/agent/automations.js'
 import { AgentDevicesService } from './services/agent/devices.js'
-import { AgentTasksService } from './services/agent/tasks.js'
-import { AgentSchoolSubmissions } from './services/agent/schoolSubmissions.js'
+import { FeishuInbox } from './services/feishu/inbox.js'
+import { FeishuPoll } from './services/feishu/poll.js'
 import { runInBackground } from './lib/background.js'
 import { LocalWorkspaces } from './runner/localWorkspaces.js'
 import { runnerServiceUrl } from './runner/client.js'
@@ -16,14 +18,25 @@ import { runnerServiceUrl } from './runner/client.js'
 /**
  * 常驻服务器入口 —— 「入口层可替换」两个文件中的第二个。
  *
- * 实际部署只有 Vercel 一条路（见 ARCHITECTURE.md）。这个文件的存在
- * 是为了保证业务代码**不依赖** Vercel 专有 API：只要这里还能起，
- * 就说明「随时搬到常驻服务器」的能力还在。
- *
- * 生产环境不写服务器部署文档或脚本 —— 这是已定案的范围限制。
+ * 可作为 Vercel 同源 API 的持久后端，业务逻辑不依赖平台专有 API。
  */
 const port = Number(process.env.PORT ?? 3000)
-const deps = createDepsFromEnv()
+const host = process.env['TIME_MANAGER_LISTEN_HOST']
+const originToken = process.env['TIME_MANAGER_ORIGIN_TOKEN']
+const tlsDirectory = process.env['TIME_MANAGER_ORIGIN_TLS']
+if (Boolean(originToken) !== Boolean(tlsDirectory) || (originToken && originToken.length < 32))
+  throw new Error('持久后端须同时配置 TLS 目录与至少 32 字符的转发密钥')
+const digest = (value: string) => createHash('sha256').update(value).digest()
+const originDigest = originToken ? digest(originToken) : null
+const deps = createDepsFromEnv({
+  dailySyncInProcess: true,
+  ...(originDigest
+    ? {
+        authClientAddress: (request: Request) =>
+          request.headers.get('x-tm-client-address') ?? undefined,
+      }
+    : {}),
+})
 const localOrigin = process.env['TIME_MANAGER_LOCAL_WEB_ORIGIN']
 let localWorkspaces: LocalWorkspaces | undefined
 if (localOrigin) {
@@ -63,15 +76,34 @@ if (process.env.NODE_ENV === 'production') {
 // 大文件上传由执行租约与流式校验管理，不以Node默认的5分钟请求总时限中断。
 const server = serve(
   {
-    fetch: app.fetch,
+    fetch: (request) => {
+      const token = request.headers.get('x-tm-origin-token') ?? ''
+      if (originDigest && !timingSafeEqual(digest(token), originDigest))
+        return Response.json(
+          { error: { code: 'forbidden', message: '持久后端拒绝直接访问' } },
+          { status: 403 },
+        )
+      return app.fetch(request)
+    },
     port,
+    ...(host ? { hostname: host } : {}),
     ...(localWorkspaces
       ? { hostname: localWorkspaces.origin.hostname.replace(/^\[|\]$/g, '') }
       : {}),
-    serverOptions: { requestTimeout: 0, headersTimeout: 60_000 },
+    ...(tlsDirectory
+      ? {
+          createServer: createHttpsServer,
+          serverOptions: {
+            key: readFileSync(join(tlsDirectory, 'key.pem')),
+            cert: readFileSync(join(tlsDirectory, 'cert.pem')),
+            requestTimeout: 0,
+            headersTimeout: 60_000,
+          },
+        }
+      : { serverOptions: { requestTimeout: 0, headersTimeout: 60_000 } }),
   },
   (info) => {
-    console.log(`[server] 监听 http://localhost:${info.port}`)
+    console.log(`[server] 监听 ${tlsDirectory ? 'https' : 'http'}://localhost:${info.port}`)
     if (localWorkspaces)
       runInBackground(deps, localWorkspaces.restore(new AgentDevicesService(deps)))
   },
@@ -87,14 +119,30 @@ const checkAutomations = () => {
   checking = true
   runInBackground(
     deps,
-    (async () => {
-      await new AgentTasksService(deps).wakeSchoolTools()
-      await new AgentSchoolSubmissions(deps).recover()
-      await new AgentAutomationsService(deps).tick()
-    })().finally(() => {
+    new AgentAutomationsService(deps).maintain().finally(() => {
       checking = false
     }),
   )
 }
 checkAutomations()
 setInterval(checkAutomations, 30_000).unref()
+
+if (deps.env.FEISHU_APP_ID && deps.env.FEISHU_APP_SECRET) {
+  const poll = new FeishuPoll(deps)
+  const inbox = new FeishuInbox(deps)
+  let processing = false
+  const checkInbox = () => {
+    if (processing) return
+    processing = true
+    runInBackground(deps, inbox.tick().finally(() => { processing = false }))
+  }
+  let polling = false
+  const checkFeishu = () => {
+    if (polling) return
+    polling = true
+    runInBackground(deps, poll.tick().then(checkInbox).finally(() => { polling = false }))
+  }
+  checkFeishu()
+  setInterval(checkInbox, 30_000).unref()
+  setInterval(checkFeishu, 5 * 60_000).unref()
+}

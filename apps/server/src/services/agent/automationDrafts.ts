@@ -17,6 +17,18 @@ import { automationRule, getAutomation } from './automationQueries.js'
 import { taskRequirementsGuard } from './dispatch.js'
 import { memoryContextGuard } from './context.js'
 
+export const automationControlsSchema = z.object({ ruleId: z.uuid() })
+
+export async function existingAutomationDraft(deps: AppDeps, userId: string, id: string) {
+  const rule = await automationRule(deps, userId, id)
+  return agentAutomationDraftSchema.parse({
+    id: rule.id,
+    ...(rule.previousId ? { previousId: rule.previousId } : {}),
+    definition: rule.definition,
+    target: rule.target,
+  })
+}
+
 /** 模型只能提出未来规则，开启入口只接受用户所见的持久草稿。 */
 export function createAutomationDraftTools(
   deps: AppDeps,
@@ -29,6 +41,17 @@ export function createAutomationDraftTools(
   return {
     ...(taskId
       ? {
+          show_automation_controls: tool({
+            description:
+              '用户要求查看、编辑或停止一条已有自动规则时，在本轮回答下显示它的管理面板。先查实际规则及其唯一范围；如果多个教学班或规则都可能匹配，先问用户。面板沿用原来的编辑、撤销操作，本工具只显示，不改规则也不停止任务。',
+            inputSchema: automationControlsSchema,
+            execute: async ({ ruleId }) => {
+              assertActive()
+              await automationRule(deps, userId, ruleId)
+              assertActive()
+              return { ruleId }
+            },
+          }),
           resolve_course_assignment_owner: tool({
             description:
               '用户明确指定某作业归属哪条现有课程规则时使用；先read_automation核对真实规则、作业及冲突。本工具只调整未开工归属并关闭其他待开工实例，不创建新规则、不重做已开始或完成作业、不修改预算和学校提交权限。不能自行替用户决定。',
@@ -68,14 +91,18 @@ export function createAutomationDraftTools(
         assertActive()
         if (!target) throw new StateConflictError('请先选择自动处理的设备与工作区', {})
         await resolveToolTarget(deps, userId, undefined, target)
-        if (previousId) await automationRule(deps, userId, previousId)
         const definition = agentAutomationDefinitionSchema.parse({
           ...value,
           sourceText,
           allowedAction: 'prepare_local',
           executionTarget: { deviceId: target.deviceId, workspaceId: target.workspaceId },
         })
-        const { AgentCourseAutomations } = await import('./courseAutomations.js')
+        const { AgentCourseAutomations, validateAutomationRevision } =
+          await import('./courseAutomations.js')
+        if (previousId) {
+          const previous = await automationRule(deps, userId, previousId)
+          validateAutomationRevision(previous.definition, definition)
+        }
         await new AgentCourseAutomations(deps).validate(userId, definition)
         assertActive()
         return agentAutomationDraftSchema.parse({

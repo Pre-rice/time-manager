@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { randomUUID } from 'node:crypto'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { and, asc, eq } from 'drizzle-orm'
+import { and, asc, eq, sql } from 'drizzle-orm'
 import { simulateReadableStream } from 'ai'
 import { MockLanguageModelV4 } from 'ai/test'
 import {
@@ -21,18 +21,35 @@ import {
   parseCourses,
 } from '@tm/shared/elearning'
 import type { ElearningFetchResult } from '@tm/shared/elearning/fetch'
-import { agentTaskResponseSchema, type Failure } from '@tm/shared/contracts'
+import {
+  agentTaskResponseSchema,
+  triggerSyncResponseSchema,
+  type Failure,
+} from '@tm/shared/contracts'
 import { createApp } from '../src/app.js'
-import { agentTasks, events, ingestFailures, jobRuns, semesters, tasks } from '../src/db/schema.js'
+import {
+  agentConversations,
+  agentSchoolInventories,
+  agentTasks,
+  events,
+  ingestFailures,
+  jobRuns,
+  semesters,
+  tasks,
+  users,
+} from '../src/db/schema.js'
 import { CredentialsService } from '../src/services/credentials.js'
 import { FudanSyncService } from '../src/services/fudanSync.js'
+import { publishSchoolSnapshot } from '../src/services/fudanSync/notices.js'
+import { JobsService, LEASE_MS } from '../src/services/jobs.js'
+import { SemestersService } from '../src/services/semesters.js'
 import {
   courseActivityExternalId,
   examExternalId,
   resolveSemester,
   semesterScopePrefix,
 } from '../src/services/fudanSync/rules.js'
-import { createRedactor } from '../src/services/fudanSync/redact.js'
+import { createRedactor, failureOf } from '../src/services/fudanSync/redact.js'
 import type { ElearningFetchFn, FudanFetchFn } from '../src/types.js'
 import {
   createTestActor,
@@ -41,6 +58,7 @@ import {
   hasDatabase,
   makeTestDeps,
   testDb,
+  testTz,
   type TestActor,
 } from './helpers.js'
 
@@ -55,7 +73,7 @@ import {
  * | **真实响应结构**的 fixture → 解析 → 换算 → 落库 | ✅ 测了（**解析器是真的，只有网络是假的**） |
  * | 周次不连续/隔周时后续周次不丢 | ✅ 测了（走 `/events` 区间查询数发生次数） |
  * | upsert 幂等、用户改过不覆盖、用户删过不复活、教务侧消失标 missing | ✅ 测了 |
- * | 只给了论文提交截止时间的考试 → 不建日程但可见 | ✅ 测了 |
+ * | 标为论文的考核落成待办，定时考试缺开始时间留痕 | ✅ 测了 |
  * | 凭据不进任何响应、不进失败条目 | ✅ 测了 |
  * | **真实登录（新版统一身份认证）** | ❌ **没测** —— 需要真实学号密码，本机没有 |
  * | **真实请求四个接口**（cookie / 跳转 / 反爬） | ❌ **没测** —— 同上 |
@@ -85,7 +103,7 @@ function fixture(name: string): string {
 function fixtureResult(): FudanFetchResult {
   const page = parseCourseTablePage(fixture('course-table-page.html'))
   const { courses, periods } = parsePrintData(fixture('print-data.json'))
-  const { exams, unscheduled, enrichments } = parseLessons(fixture('get-lesson.json'))
+  const { exams, papers, unscheduled, enrichments } = parseLessons(fixture('get-lesson.json'))
 
   // `weekCount` 平时由 `get-data` 的 weekIndices 补上（见 fetch.ts）。
   // 这份 fixture 里课程最晚排到第 16 周，教务的周次表是 1~18。
@@ -112,6 +130,7 @@ function fixtureResult(): FudanFetchResult {
     currentSemesterId: page.currentSemesterId,
     courses,
     exams,
+    papers,
     unscheduledExams: unscheduled,
     periods,
   }
@@ -131,15 +150,84 @@ const TEST_PASSWORD = 'fudan-p@ssw0rd-中文-🔐-XyZ'
 
 describe.skipIf(!hasDatabase)('网页助手的复旦同步', () => {
   it.each([
+    '帮我看看这个目录里第十周概率论作业有没有算错。',
+    '把这个目录里这周的概率论作业做了，我审核后自己交。',
+    '把附件里的这周概率论作业做了，我审核后自己交。',
+  ])('处理指定目录里的作业时不要求配置学校账号（%s）', async (message) => {
+    const account = await createTestActor()
+    const requestId = randomUUID()
+    const model = new MockLanguageModelV4({
+      doStream: async () => ({
+        stream: simulateReadableStream({
+          chunks: [
+            { type: 'stream-start', warnings: [] },
+            { type: 'text-start', id: 'answer' },
+            { type: 'text-delta', id: 'answer', delta: '请先选择作业所在的工作目录。' },
+            { type: 'text-end', id: 'answer' },
+            {
+              type: 'finish',
+              finishReason: { unified: 'stop', raw: undefined },
+              usage: {
+                inputTokens: { total: 5, noCache: 5, cacheRead: 0, cacheWrite: 0 },
+                outputTokens: { total: 7, text: 7, reasoning: 0 },
+              },
+            },
+          ],
+        }),
+      }),
+    })
+    const deps = makeTestDeps(testDb, { agentModel: model })
+    const app = createApp(deps)
+    try {
+      await new CredentialsService(deps).putAi(account.userId, { apiKey: 'fixture-sync-key' })
+      const sent = await app.request('/api/v1/agent/conversation/messages', {
+        method: 'POST',
+        headers: account.headers,
+        body: JSON.stringify({
+          requestId,
+          mode: 'execute',
+          message,
+        }),
+      })
+      expect(sent.status).toBe(200)
+      await flushBackground()
+      const response = await app.request(`/api/v1/agent/tasks/${requestId}`, {
+        headers: account.headers,
+      })
+      const { task } = agentTaskResponseSchema.parse(await response.json())
+      expect(task.activity.map(({ label }) => label)).not.toContain('sync_fudan')
+      expect(task.result?.text).toBe('请先选择作业所在的工作目录。')
+      expect(model.doStreamCalls).toHaveLength(1)
+    } finally {
+      await flushBackground()
+      await deleteTestActor(account)
+    }
+  })
+
+  it.each([
     ['success', false],
     ['partial', false],
     ['failed', false],
     ['stopped', false],
     ['success', true],
     ['partial', true],
+    ['success', true, '把我过期的作业都删了'],
+    ['success', true, '把这周概率论作业做了，我审核后你再帮我交。', 'current'],
+    ['success', true, '帮我把概率论作业完成', 'current'],
+    ['partial', true, '把这周概率论作业做了，我审核后你再帮我交。', 'current'],
+    ['success', true, undefined, 'current'],
+    ['partial', true, undefined, 'current'],
+    ['success', true, undefined, 'expired'],
+    ['academic-partial', true],
+    ['success', false, undefined, 'current'],
   ] as const)(
     '根据本次同步的实际结果处理后续对话（%s，查询前自动同步 %s）',
-    async (outcome, autoSync) => {
+    async (
+      outcome,
+      autoSync,
+      message: string = autoSync ? '现在还有哪些作业没写？过期的不算' : '同步一下复旦',
+      cached?: 'current' | 'expired',
+    ) => {
       const account = await createTestActor()
       const requestId = randomUUID()
       let markStarted!: () => void
@@ -150,9 +238,12 @@ describe.skipIf(!hasDatabase)('网页助手的复旦同步', () => {
       const released = new Promise<void>((resolve) => {
         finishFetch = resolve
       })
-      const listAfterSync = outcome === 'success'
+      const listAfterSync = outcome === 'success' || outcome === 'academic-partial'
       const retrySync = outcome === 'failed'
+      const initiallyLight = cached === 'current'
+      const reverse = initiallyLight && !autoSync
       let fetchCount = 0
+      let elearningCount = 0
       let step = 0
       const model = new MockLanguageModelV4({
         doStream: async () => {
@@ -201,14 +292,24 @@ describe.skipIf(!hasDatabase)('网页助手的复旦同步', () => {
       })
       const deps = makeTestDeps(testDb, {
         agentModel: model,
+        tz: {
+          ...testTz,
+          businessDate: (at = new Date('2026-11-30T06:00:00Z')) => testTz.businessDate(at),
+        },
         fudanFetch: async (options) => {
           fetchCount++
           markStarted()
           await released
           if (outcome === 'failed') throw new Error('测试教务响应异常')
+          if (outcome === 'academic-partial') return fixtureResult()
           return fixtureHandlerWithoutUnscheduled()(options)
         },
         elearningFetch: async () => {
+          elearningCount++
+          if (initiallyLight && elearningCount === 1) {
+            markStarted()
+            await released
+          }
           if (outcome === 'partial') throw new Error('测试作业课表读取异常')
           const result = elearningResult()
           if (!autoSync) return result
@@ -229,6 +330,7 @@ describe.skipIf(!hasDatabase)('网页助手的复旦同步', () => {
         expect(result.status).toBe(200)
         return agentTaskResponseSchema.parse(await result.json()).task
       }
+      let manualRequest: Promise<Response> | undefined
       try {
         const credentials = new CredentialsService(deps)
         await credentials.putAi(account.userId, { apiKey: 'fixture-sync-key' })
@@ -236,6 +338,16 @@ describe.skipIf(!hasDatabase)('网页助手的复旦同步', () => {
           username: TEST_USERNAME,
           password: TEST_PASSWORD,
         })
+        if (cached) {
+          await testDb.insert(semesters).values({
+            userId: account.userId,
+            externalId: cached === 'current' ? '527' : '526',
+            name: '测试学期',
+            startDate: cached === 'current' ? '2026-09-06' : '2026-02-01',
+            endDate: cached === 'current' ? '2027-01-09' : '2026-07-01',
+            weekCount: 18,
+          })
+        }
         if (autoSync) {
           await testDb.insert(tasks).values({
             userId: account.userId,
@@ -247,8 +359,12 @@ describe.skipIf(!hasDatabase)('网页助手的复旦同步', () => {
         }
         // 部分失败用例加入已开始的同步，检验关联真实运行，而非创建第二条记录。
         const existing =
-          outcome === 'partial'
-            ? await new FudanSyncService(deps).start(account.userId, 'manual')
+          outcome === 'partial' || outcome === 'academic-partial' || reverse
+            ? await new FudanSyncService(deps).start(
+                account.userId,
+                'manual',
+                initiallyLight ? 'elearning' : 'full',
+              )
             : null
         const sent = await app.request('/api/v1/agent/conversation/messages', {
           method: 'POST',
@@ -256,7 +372,7 @@ describe.skipIf(!hasDatabase)('网页助手的复旦同步', () => {
           body: JSON.stringify({
             requestId,
             mode: 'execute',
-            message: autoSync ? '现在还有哪些作业没写？过期的不算' : '同步一下复旦',
+            message,
           }),
         })
         expect(sent.status).toBe(200)
@@ -280,6 +396,32 @@ describe.skipIf(!hasDatabase)('网页助手的复旦同步', () => {
         const [run] = await testDb.select().from(jobRuns).where(eq(jobRuns.userId, account.userId))
         expect(run?.status).toBe('running')
         if (existing) expect(run?.id).toBe(existing.run.id)
+        if (initiallyLight) {
+          expect(run?.detail).toEqual({ scope: 'elearning' })
+          const joined = await new FudanSyncService(deps).start(
+            account.userId,
+            'manual',
+            'elearning',
+          )
+          expect(joined).toMatchObject({ alreadyRunning: true, run: { id: run?.id } })
+          const status = await app.request('/api/v1/sync/status', { headers: account.headers })
+          expect(await status.json()).toMatchObject({ lastRun: null, running: false })
+          expect(fetchCount).toBe(0)
+          if (autoSync && outcome === 'partial') {
+            const reads = vi.spyOn(JobsService.prototype, 'readSyncRun')
+            try {
+              manualRequest = Promise.resolve(
+                app.request('/api/v1/sync/fudan', {
+                  method: 'POST',
+                  headers: account.headers,
+                }),
+              )
+              await vi.waitFor(() => expect(reads).toHaveBeenCalledWith(account.userId, run?.id))
+            } finally {
+              reads.mockRestore()
+            }
+          }
+        }
         if (outcome === 'stopped') {
           const stopped = await app.request(`${path}/stop`, {
             method: 'POST',
@@ -290,13 +432,24 @@ describe.skipIf(!hasDatabase)('网页助手的复旦同步', () => {
         finishFetch()
         await flushBackground()
         // 客户端重新读取本账号任务时，服务端从持久结果续接。
-        await get()
-        await flushBackground()
-        const task = await get()
+        const task = await vi.waitFor(
+          async () => {
+            await get()
+            await flushBackground()
+            const current = await get()
+            expect(current.status).not.toBe('running')
+            return current
+          },
+          { timeout: 10_000 },
+        )
         expect(task.status).toBe(
           outcome === 'stopped' ? 'stopped' : autoSync && !listAfterSync ? 'failed' : 'needs_input',
         )
-        if (outcome === 'success') {
+        if (listAfterSync) {
+          if (message === '把我过期的作业都删了')
+            expect(
+              model.doStreamCalls[0]?.prompt.find(({ role }) => role === 'system')?.content,
+            ).toContain('同一作业在后续同步中会保留删除状态')
           const assignment = expect.objectContaining({
             source: 'elearning',
             externalId: 'elearning|30|900004|900011',
@@ -308,7 +461,11 @@ describe.skipIf(!hasDatabase)('网页助手的复旦同步', () => {
           })
           expect(task.result?.tools[0]).toMatchObject({
             name: 'sync_fudan',
-            output: { status: 'success' },
+            output: {
+              status: 'success',
+              scope: autoSync ? 'elearning' : 'full',
+              ...(outcome === 'academic-partial' ? { overallStatus: 'partial' } : {}),
+            },
           })
         } else if (outcome === 'stopped') {
           expect(model.doStreamCalls).toHaveLength(1)
@@ -316,6 +473,14 @@ describe.skipIf(!hasDatabase)('网页助手的复旦同步', () => {
           expect(model.doStreamCalls).toHaveLength(0)
           expect(task.error).toContain('测试作业课表读取异常')
           expect(task.result).toBeNull()
+          expect(
+            await testDb.query.tasks.findFirst({
+              where: and(
+                eq(tasks.userId, account.userId),
+                eq(tasks.externalId, 'elearning|30|900004|9999999'),
+              ),
+            }),
+          ).toMatchObject({ missingFromSource: false })
         } else {
           const actual = outcome === 'partial' ? '测试作业课表读取异常' : '测试教务响应异常'
           expect(task.result?.tools[0]).toMatchObject({
@@ -330,17 +495,39 @@ describe.skipIf(!hasDatabase)('网页助手的复旦同步', () => {
               error: expect.stringContaining('不能重复'),
             })
         }
-        const results = await testDb
-          .select()
-          .from(jobRuns)
-          .where(eq(jobRuns.userId, account.userId))
+        if (manualRequest) {
+          const response = await manualRequest
+          expect(response.status).toBe(200)
+          const body = triggerSyncResponseSchema.parse(await response.json())
+          expect(body).toMatchObject({ status: 'running', alreadyRunning: false })
+          expect(body.jobRunId).not.toBe(run?.id)
+          await flushBackground()
+        }
+        // 两次运行可能在同一毫秒内创建，按已观察到的运行 ID 识别第一条。
+        const rows = await testDb.select().from(jobRuns).where(eq(jobRuns.userId, account.userId))
+        const first = rows.find((row) => row.id === run?.id)
+        expect(first).toBeDefined()
+        const results = [first!, ...rows.filter((row) => row.id !== run?.id)]
         expect(results.map(({ status }) => status)).toEqual([
-          outcome === 'stopped' ? 'success' : outcome,
+          initiallyLight && outcome === 'partial'
+            ? 'failed'
+            : outcome === 'stopped'
+              ? 'success'
+              : outcome === 'academic-partial'
+                ? 'partial'
+                : outcome,
+          ...(reverse || manualRequest ? [outcome] : []),
         ])
-        expect(fetchCount).toBe(1)
+        expect(results.map(({ detail }) => detail)).toMatchObject([
+          { scope: initiallyLight ? 'elearning' : 'full' },
+          ...(reverse || manualRequest ? [{ scope: 'full' }] : []),
+        ])
+        expect(fetchCount).toBe(!initiallyLight || reverse || manualRequest ? 1 : 0)
+        expect(elearningCount).toBe(outcome === 'failed' ? 0 : reverse || manualRequest ? 2 : 1)
         expect(JSON.stringify(task)).not.toContain(TEST_PASSWORD)
       } finally {
         finishFetch()
+        if (manualRequest) await Promise.allSettled([manualRequest])
         await flushBackground()
         await deleteTestActor(account)
       }
@@ -447,6 +634,7 @@ function resultOf(overrides: Partial<FudanFetchResult> = {}): FudanFetchResult {
     currentSemesterId: SEMESTER_A.id,
     courses: [],
     exams: [],
+    papers: [],
     unscheduledExams: [],
     periods: [],
     ...overrides,
@@ -557,6 +745,22 @@ describe('抓取落库的纯函数', () => {
     expect(createRedactor([TEST_PASSWORD])(null)).toBeNull()
     expect(createRedactor(['', TEST_PASSWORD])('abc')).toBe('abc')
   })
+
+  it('学校请求失败时保留连接错误码，不复制底层的认证或下载地址', () => {
+    const detail = failureOf(
+      new FudanFetchError('认证第 1 步：请求失败（fetch failed）', {
+        cause: new TypeError('fetch failed', {
+          cause: Object.assign(new Error('https://example.com/file?signature=private'), {
+            code: 'UND_ERR_CONNECT_TIMEOUT',
+          }),
+        }),
+      }),
+      { source: 'fudan_elearning', itemRef: null },
+    )
+    expect(detail.source).toBe('fudan_elearning')
+    expect(detail.message).toBe('认证第 1 步：请求失败（fetch failed） [UND_ERR_CONNECT_TIMEOUT]')
+    expect(JSON.stringify(detail)).not.toContain('signature=')
+  })
 })
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -625,6 +829,78 @@ describe.skipIf(!hasDatabase)('抓取落库（真实数据库 + 真 fixture，�
 
   // ── 全链路 ───────────────────────────────────────────────────────────────
 
+  it('教务通过读取检查后被接管，旧学期、课表和失败记录均不能覆盖新结果', async () => {
+    await putCredentials()
+    const deps = makeTestDeps(testDb, { elearningFetch: elearningHandler })
+    const jobs = new JobsService(deps)
+    const old = await jobs.acquire(actor.userId, 'daily_sync', 'manual')
+    const save = SemestersService.prototype.save
+    let enter!: () => void
+    let release!: () => void
+    const entered = new Promise<void>((resolve) => {
+      enter = resolve
+    })
+    const released = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const gate = vi
+      .spyOn(SemestersService.prototype, 'save')
+      .mockImplementationOnce(async function (
+        this: SemestersService,
+        ...args: Parameters<typeof save>
+      ) {
+        enter()
+        await released
+        return save.apply(this, args)
+      })
+    const first = new FudanSyncService(deps, async () => fixtureResult()).run(
+      actor.userId,
+      old.run.id,
+    )
+    try {
+      await Promise.race([
+        entered,
+        first.then(() => {
+          throw new Error('旧同步未到达学期写入步骤')
+        }),
+      ])
+      await testDb
+        .update(jobRuns)
+        .set({ startedAt: new Date(Date.now() - LEASE_MS - 1000) })
+        .where(eq(jobRuns.id, old.run.id))
+      const next = await jobs.acquire(actor.userId, 'daily_sync', 'manual')
+      const fresh = fixtureResult()
+      fresh.unscheduledExams = []
+      fresh.semesters = fresh.semesters.map((semester) =>
+        semester.id === fresh.currentSemesterId
+          ? { ...semester, name: '更新后的学期名称' }
+          : semester,
+      )
+      fresh.courses[0]!.courseName = '更新后的课名'
+      const latest = await new FudanSyncService(deps, async () => fresh).run(
+        actor.userId,
+        next.run.id,
+      )
+      expect(latest.status).toBe('success')
+      const expected = await fudanRows()
+      expect(expected.some(({ title }) => title === '更新后的课名')).toBe(true)
+      release()
+      expect(await first).toMatchObject({
+        status: 'failed',
+        errorSummary: expect.stringContaining('租约'),
+      })
+      expect(await new SemestersService(deps).get(actor.userId)).toMatchObject({
+        name: '更新后的学期名称',
+      })
+      expect(await fudanRows()).toEqual(expected)
+      expect(await failureRows(old.run.id)).toEqual([])
+    } finally {
+      release()
+      await first
+      gate.mockRestore()
+    }
+  })
+
   it('全链路：5 条课程时间槽 + 3 场考试落库，字段逐个对上', async () => {
     await putCredentials()
     const runId = await triggerSync()
@@ -674,7 +950,7 @@ describe.skipIf(!hasDatabase)('抓取落库（真实数据库 + 真 fixture，�
     expect(dataStructure?.location).toBe('H逸夫楼204 / H逸夫楼205')
 
     const exam = rows.find((row) => row.title === '高等数学 A 考试')
-    expect(exam?.externalId).toBe(`${SEMESTER_ID}|exam|高等数学 A 考试|2026-12-30T00:30:00.000Z`)
+    expect(exam?.externalId).toBe(`${SEMESTER_ID}|exam|lesson:9000014`)
     expect(exam?.startAt?.toISOString()).toBe('2026-12-30T00:30:00.000Z')
     expect(exam?.durationMin).toBe(120)
     expect(exam?.rrule).toBeNull()
@@ -701,7 +977,7 @@ describe.skipIf(!hasDatabase)('抓取落库（真实数据库 + 真 fixture，�
     expect(occurrences.map((i) => i.startAt)).toContain('2026-12-01T10:30:00.000Z') // 第 13 周周二
   })
 
-  it('重复抓取是 upsert：行数不变、还是同一批行', async () => {
+  it('重复抓取保留课程与考试的编辑版本，只写入真实变动', async () => {
     await putCredentials()
     await triggerSync()
     const before = await fudanRows()
@@ -715,9 +991,34 @@ describe.skipIf(!hasDatabase)('抓取落库（真实数据库 + 真 fixture，�
     for (const row of after) {
       const old = beforeById.get(row.externalId)
       expect(old, `第二次抓取多出了 externalId=${String(row.externalId)} 的行`).toBeDefined()
-      expect(row.id).toBe(old?.id)
+      expect(row).toEqual(old)
     }
-    expect((await syncStatus()).lastRun?.status).toBe('success')
+    expect((await syncStatus()).lastRun).toMatchObject({
+      status: 'success',
+      stats: { courseEvents: 0, examEvents: 0 },
+    })
+
+    handler = async () => {
+      const base = fixtureResult()
+      return {
+        ...base,
+        unscheduledExams: [],
+        exams: base.exams.map((exam) =>
+          exam.title === '高等数学 A 考试' ? { ...exam, location: '改到新教室' } : exam,
+        ),
+      }
+    }
+    await triggerSync()
+    for (const row of await fudanRows()) {
+      const old = beforeById.get(row.externalId)!
+      if (row.title === '高等数学 A 考试') {
+        expect(row).toMatchObject({ id: old.id, location: '改到新教室' })
+        expect(row.updatedAt.getTime()).toBeGreaterThan(old.updatedAt.getTime())
+      } else {
+        expect(row).toEqual(old)
+      }
+    }
+    expect((await syncStatus()).lastRun?.stats).toMatchObject({ courseEvents: 0, examEvents: 1 })
   })
 
   it('★ 同步会把「当前学期」写下来 —— 今天页的「第 N 教学周」靠它', async () => {
@@ -749,11 +1050,179 @@ describe.skipIf(!hasDatabase)('抓取落库（真实数据库 + 真 fixture，�
     expect(body.semester?.endDate).toBe('2027-01-09')
     expect(body.semester?.weekCount).toBe(18)
 
-    // 再同步一次：**覆盖同一行**，不是插第二行（`uq_semesters_user` + onConflictDoUpdate）
+    // 再同步一次：同账号同学期只保留一行。
     await triggerSync()
     const rows = await testDb.select().from(semesters).where(eq(semesters.userId, actor.userId))
     expect(rows).toHaveLength(1)
     expect(rows[0]?.externalId).toBe(SEMESTER_ID)
+  })
+
+  it('学期初版、改期、改回各汇报一次，旧版考试和手动修改保持同一条日程', async () => {
+    await putCredentials()
+    const base = fixtureResult()
+    const exam = base.exams.find((item) => item.lessonId === '9000014')!
+    const legacyId = examExternalId(SEMESTER_ID, { title: exam.title, startAt: exam.startAt })
+    const [legacy] = await testDb
+      .insert(events)
+      .values({
+        userId: actor.userId,
+        source: 'fudan',
+        externalId: legacyId,
+        type: 'exam',
+        title: exam.title,
+        startAt: exam.startAt,
+        durationMin: exam.durationMin,
+        tzid: 'Asia/Shanghai',
+      })
+      .returning()
+    const schoolNotices = () =>
+      testDb
+        .select()
+        .from(agentTasks)
+        .innerJoin(agentConversations, eq(agentTasks.conversationId, agentConversations.id))
+        .where(and(eq(agentTasks.userId, actor.userId), eq(agentConversations.isMain, true)))
+        .orderBy(asc(agentTasks.createdAt))
+    handler = async () => base
+    await triggerSync()
+    await triggerSync()
+    let reports = await schoolNotices()
+    expect(reports).toHaveLength(1)
+    expect(reports[0]?.agent_tasks.messages[0]?.text).toMatch(/首份教务安排.*3 场考试/s)
+    expect(reports[0]?.agent_tasks.messages[0]?.text).toContain('请核对缺失时间')
+    const changed = new Date(exam.startAt.getTime() + 3_600_000)
+    handler = async () => ({
+      ...base,
+      exams: base.exams.map((item) => (item === exam ? { ...exam, startAt: changed } : item)),
+    })
+    await triggerSync()
+    const updated = (await fudanRows()).filter((row) => row.title === exam.title)
+    expect(updated.map(({ id, startAt }) => [id, startAt])).toEqual([[legacy!.id, changed]])
+    await testDb
+      .update(events)
+      .set({ userModified: true, location: '自己记的地点' })
+      .where(eq(events.id, legacy!.id))
+    handler = async () => base
+    await triggerSync()
+    await triggerSync()
+    reports = await schoolNotices()
+    expect(reports).toHaveLength(3)
+    expect(reports[1]?.agent_tasks.messages[0]?.text).toContain(`${exam.title}有变动`)
+    expect(reports[2]?.agent_tasks.messages[0]?.text).toContain('保留你的手动修改')
+    expect((await fudanRows()).find((row) => row.id === legacy!.id)).toMatchObject({
+      startAt: changed,
+      location: '自己记的地点',
+      missingFromSource: false,
+    })
+  })
+
+  it('考核获取失败时照常汇报课表变化，提前导入下一学期保留当前学期', async () => {
+    await putCredentials()
+    const base = fixtureResult()
+    const before = base.courses[0]!
+    const upcoming = {
+      id: '528',
+      name: '下学期',
+      startDate: '2027-02-21',
+      endDate: '2027-07-07',
+      weekCount: 18,
+    }
+    handler = async () => base
+    await triggerSync()
+    const savedExams = (await fudanRows()).filter((row) => row.type === 'exam')
+    handler = async () => ({
+      ...base,
+      exams: [],
+      papers: [],
+      unscheduledExams: [],
+      courses: [
+        {
+          ...before,
+          activities: before.activities.map((item) => ({
+            ...item,
+            rooms: ['改到新教室'],
+          })),
+        },
+        ...base.courses.slice(1),
+      ],
+      sourceErrors: { assessments: { cause: new FudanFetchError('考试接口测试失败', {}) } },
+    })
+    await triggerSync()
+    const retainedExams = (await fudanRows()).filter((row) => row.type === 'exam')
+    expect(retainedExams).toHaveLength(savedExams.length)
+    expect(retainedExams).toEqual(expect.arrayContaining(savedExams))
+    const termSnapshot = await new SemestersService(makeTestDeps()).schoolSnapshot(
+      actor.userId,
+      SEMESTER_ID,
+    )
+    expect(termSnapshot.assessments?.filter((row) => row.kind === 'exam')).toHaveLength(3)
+    expect((await syncStatus()).failures[0]).toMatchObject({
+      source: 'fudan_exam',
+      message: '考试接口测试失败',
+    })
+    handler = async () => ({
+      ...base,
+      semesters: [...base.semesters, upcoming],
+      currentSemesterId: upcoming.id,
+    })
+    await triggerSync()
+    const decemberApp = createApp(
+      makeTestDeps(testDb, {
+        tz: { ...testTz, businessDate: (at = new Date('2026-12-02')) => testTz.businessDate(at) },
+      }),
+    )
+    const response = await decemberApp.request('/api/v1/semester/current', {
+      headers: actor.headers,
+    })
+    expect(await response.json()).toMatchObject({ semester: { externalId: SEMESTER_ID } })
+    const notices = await testDb
+      .select()
+      .from(agentTasks)
+      .where(eq(agentTasks.userId, actor.userId))
+    expect(notices).toHaveLength(3)
+    expect(notices.some((row) => row.messages[0]?.text.includes('改到新教室'))).toBe(true)
+    expect(notices.some((row) => row.messages[0]?.text.includes('下学期的首份教务安排'))).toBe(true)
+    expect(notices.some((row) => row.messages[0]?.text.includes('本次未列出'))).toBe(false)
+  })
+
+  it('教务通知写入中断时快照一并回滚，下轮只补发一次', async () => {
+    await putCredentials()
+    await triggerSync()
+    const deps = makeTestDeps()
+    const semesterService = new SemestersService(deps)
+    const previous = await semesterService.schoolSnapshot(actor.userId, SEMESTER_ID)
+    const base = fixtureResult()
+    const term = base.semesters.find(({ id }) => id === SEMESTER_ID)!
+    const lease = await new JobsService(deps).acquire(actor.userId, 'daily_sync', 'manual')
+    const readNotices = () =>
+      testDb.select().from(agentTasks).where(eq(agentTasks.userId, actor.userId))
+    const initial = await readNotices()
+
+    const realBatch = testDb.batch.bind(testDb)
+    const failure = vi
+      .spyOn(testDb, 'batch')
+      .mockImplementationOnce((statements) =>
+        realBatch([...statements, testDb.execute(sql`select 1 / 0`)]),
+      )
+    try {
+      await expect(
+        publishSchoolSnapshot(
+          testDb, actor.userId, lease.run.id, term, previous, { courses: [] }, term.startDate,
+        ),
+      ).rejects.toThrow()
+    } finally {
+      failure.mockRestore()
+    }
+    expect(await semesterService.schoolSnapshot(actor.userId, SEMESTER_ID)).toEqual(previous)
+    expect(await readNotices()).toEqual(initial)
+    await new JobsService(deps).finish(lease.run.id, 'failed')
+
+    handler = async () => ({ ...base, courses: [], unscheduledExams: [] })
+    await triggerSync()
+    await triggerSync()
+    const reports = await readNotices()
+    expect(reports.filter((row) => row.messages[0]?.text.includes('教务本次未列出'))).toHaveLength(
+      1,
+    )
   })
 
   // ── 用户改过 / 删过 ──────────────────────────────────────────────────────
@@ -784,12 +1253,12 @@ describe.skipIf(!hasDatabase)('抓取落库（真实数据库 + 真 fixture，�
 
     const status = await syncStatus()
     expect(status.lastRun?.status).toBe('partial')
-    expect(status.lastRun?.stats).toMatchObject({ conflicts: 1, courseEvents: COURSE_ROWS - 1 })
+    expect(status.lastRun?.stats).toMatchObject({ conflicts: 1, courseEvents: 0 })
     const conflict = status.failures.find((failure) => failure.message.includes('被你改过'))
     expect(conflict?.itemRef).toBe('高等数学 A')
   })
 
-  it('用户删掉过的抓取记录：下一次同步**不复活**它，但会记一条「没有复活」', async () => {
+  it('保留用户删除日程的结果，跳过计数且同步成功', async () => {
     await putCredentials()
     await triggerSync()
 
@@ -823,10 +1292,9 @@ describe.skipIf(!hasDatabase)('抓取落库（真实数据库 + 真 fixture，�
     expect(body.instances.filter((i) => i.title === '数据结构').length).toBeGreaterThan(0)
 
     const status = await syncStatus()
-    expect(status.lastRun?.status).toBe('partial')
-    expect(status.lastRun?.stats).toMatchObject({ skippedDeleted: 1 })
-    const note = status.failures.find((failure) => failure.message.includes('已被你删除'))
-    expect(note?.itemRef).toBe('高等数学 A')
+    expect(status.lastRun?.status).toBe('success')
+    expect(status.lastRun?.stats).toMatchObject({ skippedDeleted: 1, failures: 0 })
+    expect(status.failures).toHaveLength(0)
   })
 
   it('教务侧消失的记录：标 missingFromSource 而不是删除；再出现时撤销标记', async () => {
@@ -875,7 +1343,79 @@ describe.skipIf(!hasDatabase)('抓取落库（真实数据库 + 真 fixture，�
     expect(status.lastRun?.status).toBe('partial')
   })
 
+  it('考试时间不完整时保留尚无法核对的既有考试，完整同步后恢复标记', async () => {
+    await putCredentials()
+    await triggerSync()
+    const base = fixtureResult()
+    const [unseenExam, ...exams] = base.exams
+    const before = await fudanRows()
+    const exam = before.find((row) => row.externalId === examExternalId(SEMESTER_ID, unseenExam!))!
+    const course = before.find((row) => row.title === '大学英语')!
+    const courses = base.courses.filter((row) => row.courseName !== course.title)
+
+    handler = async () => ({ ...base, courses, exams })
+    const runId = await triggerSync()
+    const partial = await fudanRows()
+    expect(partial.find((row) => row.id === exam.id)).toEqual(exam)
+    expect(partial.find((row) => row.id === course.id)?.missingFromSource).toBe(true)
+    expect((await syncStatus()).lastRun?.status).toBe('partial')
+    expect(await failureRows(runId)).toEqual([
+      expect.objectContaining({ source: 'fudan_exam', itemRef: '大学英语' }),
+    ])
+
+    handler = async () => ({ ...base, courses, exams, unscheduledExams: [] })
+    await triggerSync()
+    const completed = await fudanRows()
+    expect(completed.find((row) => row.id === exam.id)?.missingFromSource).toBe(true)
+    expect((await syncStatus()).lastRun).toMatchObject({
+      status: 'success',
+      stats: { markedMissing: 1 },
+    })
+  })
+
   // ── 失败路径 ─────────────────────────────────────────────────────────────
+
+  it('教务仍返回的课节缺时间时保留已有日程，同轮确实消失的课节照常标记', async () => {
+    await putCredentials()
+    await triggerSync()
+    const rowsBefore = await fudanRows()
+    const kept = rowsBefore.find((row) => row.title === '大学英语')!
+    const removed = rowsBefore.find((row) => row.title === '高等数学 A')!
+
+    handler = async () => {
+      const base = fixtureResult()
+      return {
+        ...base,
+        unscheduledExams: [],
+        courses: base.courses
+          .filter((course) => course.courseName !== removed.title)
+          .map((course) =>
+            course.courseName === kept.title
+              ? {
+                  ...course,
+                  activities: course.activities.map((activity) => ({
+                    ...activity,
+                    endWallClock: null,
+                  })),
+                }
+              : course,
+          ),
+      }
+    }
+    const runId = await triggerSync()
+    const rowsAfter = await fudanRows()
+    expect((await syncStatus()).lastRun?.status).toBe('partial')
+    expect(await failureRows(runId)).toEqual([
+      expect.objectContaining({ source: 'fudan_course', itemRef: kept.title }),
+    ])
+    expect(rowsAfter.find((row) => row.id === kept.id)).toEqual(kept)
+    expect(rowsAfter.find((row) => row.id === removed.id)?.missingFromSource).toBe(true)
+
+    handler = fixtureHandlerWithoutUnscheduled()
+    await triggerSync()
+    expect((await fudanRows()).find((row) => row.id === kept.id)?.missingFromSource).toBe(false)
+    expect((await syncStatus()).lastRun?.status).toBe('success')
+  })
 
   it('单条算不出时刻：**整条不落库**、记失败条目、其余照常落库，运行是 partial', async () => {
     await putCredentials()
@@ -1064,6 +1604,178 @@ describe.skipIf(!hasDatabase)('eLearning 落库（真实数据库 + 真 fixture�
 
   const ASSIGNMENT_COUNT = 4 // 数据结构 2 条 + 概率论 2 条
 
+  const inventories = (userId: string) =>
+    testDb.select().from(agentSchoolInventories).where(eq(agentSchoolInventories.userId, userId))
+
+  it('教务按类别等待确认，初版合并，改期使旧确认失效且保留手动修改和删除', async () => {
+    await putCredentials()
+    await testDb.update(users).set({ schoolIntake: [
+      { kind: 'exam', mode: 'confirm', revision: 1 },
+      { kind: 'paper', mode: 'confirm', revision: 1 },
+    ] }).where(eq(users.id, actor.userId))
+    const paper = {
+      lessonId: '1046001',
+      courseName: '形势与政策',
+      deadline: new Date('2026-12-14T07:00:00Z'),
+      remark: '期末论文',
+    }
+    let examOffset = 0
+    let includePaper = true
+    handler = async () => {
+      const result = fixtureResult()
+      return {
+        ...result,
+        unscheduledExams: [],
+        papers: includePaper ? [paper] : [],
+        exams: result.exams.map((exam, index) => index && examOffset < 7_200_000 ? exam : {
+          ...exam, startAt: new Date(exam.startAt.getTime() + examOffset),
+        }),
+      }
+    }
+    const rows = () => testDb.select().from(tasks).where(and(eq(tasks.userId, actor.userId), eq(tasks.source, 'fudan')))
+    const cards = async () => (await testDb.select().from(agentTasks)
+      .where(eq(agentTasks.userId, actor.userId))).flatMap(
+      ({ schoolIntake }) => schoolIntake?.type === 'review' ? [schoolIntake] : [],
+    )
+    const confirm = (id: string, headers = actor.headers) => app.request(`/api/v1/agent/tasks/${id}/school-intake/confirm`, {
+      method: 'POST', headers, body: JSON.stringify({ cardId: id }),
+    })
+
+    await triggerSync()
+    const first = await cards()
+    expect(first).toHaveLength(2)
+    const examCard = first.find(({ kind }) => kind === 'exam')!
+    const paperCard = first.find(({ kind }) => kind === 'paper')!
+    expect(examCard.entries.length).toBeGreaterThan(1)
+    expect((await fudanRows()).every(({ type }) => type === 'class')).toBe(true)
+    expect(await rows()).toHaveLength(0)
+    await triggerSync()
+    expect(await cards()).toEqual(first)
+
+    examOffset = 3_600_000
+    await triggerSync()
+    const currentExam = (await cards()).find(({ kind, expired }) => kind === 'exam' && !expired)!
+    expect(currentExam.entries).toHaveLength(examCard.entries.length)
+    expect(currentExam.id).not.toBe(examCard.id)
+    expect((await confirm(examCard.id)).status).toBe(409)
+    const receipts = await Promise.all([confirm(currentExam.id), confirm(currentExam.id)])
+    expect(receipts.map(({ status }) => status)).toEqual([200, 200])
+    const exams = (await fudanRows()).filter(({ type }) => type === 'exam')
+    expect(exams).toHaveLength(examCard.entries.length)
+    expect(exams.map(({ startAt }) => startAt?.getTime())).toContain(fixtureResult().exams[0]!.startAt.getTime() + examOffset)
+
+    const [edited, deleted] = exams
+    await testDb.update(events).set({ title: '个人修改', userModified: true }).where(eq(events.id, edited!.id))
+    await testDb.update(events).set({ deletedAt: new Date() }).where(eq(events.id, deleted!.id))
+    examOffset = 7_200_000
+    const paperResponse = await confirm(paperCard.id)
+    expect(paperResponse.status).toBe(200)
+    expect(agentTaskResponseSchema.parse(await paperResponse.json()).task.schoolIntake?.appliedAt).toBeTruthy()
+    const [savedPaper] = await rows()
+    expect(savedPaper).toMatchObject({ externalId: `${SEMESTER_ID}|paper|${paper.lessonId}`, source: 'fudan' })
+    includePaper = false
+    await triggerSync()
+    expect((await rows())[0]?.missingFromSource).toBe(false)
+    const removal = (await cards()).find(({ entries }) => entries.some(({ removed }) => removed))!
+    expect((await confirm(removal.id)).status).toBe(200)
+    const updates = (await cards()).filter(({ kind, expired, appliedAt }) => kind === 'exam' && !expired && !appliedAt)
+    expect(updates).toHaveLength(exams.length)
+    for (const update of updates) expect((await confirm(update.id)).status).toBe(200)
+    expect((await rows())[0]?.missingFromSource).toBe(true)
+    expect((await fudanRows()).find(({ id }) => id === edited!.id)?.title).toBe('个人修改')
+    expect((await fudanRows()).find(({ id }) => id === deleted!.id)?.deletedAt).toBeInstanceOf(Date)
+  })
+
+  it('论文同步为按学期去重的待办，改期更新同一条，手动完成或删除后不复原', async () => {
+    await putCredentials()
+    const paper = {
+      lessonId: '1046001',
+      courseName: '强国之路：形势、政策与使命Ⅲ',
+      deadline: new Date('2026-12-14T07:00:00Z'),
+      remark: '二维材料层厚的图像识别',
+    }
+    let currentDeadline = paper.deadline
+    let hasPaper = true
+    handler = async () => ({
+      ...fixtureResult(),
+      unscheduledExams: [],
+      papers: hasPaper ? [{ ...paper, deadline: currentDeadline }] : [],
+    })
+    const paperRows = () =>
+      testDb
+        .select()
+        .from(tasks)
+        .where(and(eq(tasks.userId, actor.userId), eq(tasks.source, 'fudan')))
+    const reports = () =>
+      testDb.select().from(agentTasks).where(eq(agentTasks.userId, actor.userId))
+    await triggerSync()
+    const [row] = await paperRows()
+    expect(row).toMatchObject({
+      externalId: `${SEMESTER_ID}|paper|${paper.lessonId}`,
+      title: `${paper.courseName} · 论文`,
+      deadline: paper.deadline,
+      description: paper.remark,
+      status: 'todo',
+    })
+    expect(
+      (await fudanRows()).some(
+        (event) => event.title.includes(paper.courseName) && event.type === 'exam',
+      ),
+    ).toBe(false)
+    expect((await syncStatus()).failures).toEqual([])
+    const firstReports = await reports()
+    expect(firstReports).toHaveLength(1)
+    expect(firstReports[0]?.messages[0]?.text).toContain('1 项论文待办')
+    expect(firstReports[0]?.messages[0]?.text).toContain(
+      `${paper.courseName}论文，截止 2026-12-14 15:00`,
+    )
+
+    await triggerSync()
+    expect(await paperRows()).toEqual([row])
+    expect(await reports()).toEqual(firstReports)
+    expect((await syncStatus()).lastRun?.stats).toMatchObject({ taskRows: 0 })
+
+    currentDeadline = new Date('2026-12-16T07:00:00Z')
+    await triggerSync()
+    expect(await paperRows()).toEqual([
+      expect.objectContaining({ id: row!.id, deadline: currentDeadline }),
+    ])
+
+    const paperId = eq(tasks.id, row!.id)
+    await testDb.update(tasks).set({ status: 'done', userModified: true }).where(paperId)
+    await triggerSync()
+    expect((await paperRows())[0]?.status).toBe('done')
+    expect((await syncStatus()).failures).toEqual([])
+
+    hasPaper = false
+    await triggerSync()
+    expect((await paperRows())[0]?.missingFromSource).toBe(true)
+    hasPaper = true
+    await triggerSync()
+    expect((await paperRows())[0]).toMatchObject({ status: 'done', missingFromSource: false })
+
+    await testDb.update(tasks).set({ deletedAt: new Date() }).where(paperId)
+    await triggerSync()
+    expect(await paperRows()).toEqual([
+      expect.objectContaining({ id: row!.id, deletedAt: expect.any(Date) }),
+    ])
+  })
+
+  it('教务考试缺开始时间时，全量同步仍发布完整 eLearning 清单', async () => {
+    await putCredentials()
+    handler = async () => fixtureResult()
+    const runId = await triggerSync()
+
+    const status = await syncStatus()
+    expect(status.lastRun?.status).toBe('partial')
+    expect(status.failures.map((failure) => failure.source)).toEqual(['fudan_exam'])
+    const [run] = await testDb.select().from(jobRuns).where(eq(jobRuns.id, runId))
+    expect(run?.detail).toEqual({ scope: 'full', sources: { elearning: { status: 'success' } } })
+    const snapshots = await inventories(actor.userId)
+    expect(snapshots).toHaveLength(1)
+    expect(snapshots[0]?.assignments).toHaveLength(ASSIGNMENT_COUNT)
+  })
+
   it('★ 作业落成待办：标题带课程名、截止时间 due ?? lock、完成状态映射', async () => {
     await putCredentials()
     await triggerSync()
@@ -1116,7 +1828,7 @@ describe.skipIf(!hasDatabase)('eLearning 落库（真实数据库 + 真 fixture�
     expect(fromApi.map((task) => task.title)).toContain('数据结构 · Lab 2')
   })
 
-  it('重复同步是 upsert：待办不重复、还是同一批行', async () => {
+  it('重复同步保留未变化作业的编辑版本，只更新教务实际变动的行', async () => {
     await putCredentials()
     await triggerSync()
     const before = await taskRows()
@@ -1126,11 +1838,31 @@ describe.skipIf(!hasDatabase)('eLearning 落库（真实数据库 + 真 fixture�
     const after = await taskRows()
     expect(after).toHaveLength(ASSIGNMENT_COUNT)
 
-    const beforeById = new Map(before.map((row) => [row.externalId, row.id]))
-    for (const row of after) expect(row.id).toBe(beforeById.get(row.externalId))
+    const beforeById = new Map(before.map((row) => [row.id, row]))
+    for (const row of after) expect(row).toEqual(beforeById.get(row.id))
+    expect((await syncStatus()).lastRun?.stats).toMatchObject({ taskRows: 0, failures: 0 })
+
+    const target = before.find((row) => row.title.endsWith('Lab 2'))!
+    const deadline = new Date('2026-09-24T15:59:59Z')
+    elearningHandler = async () => {
+      const base = elearningResult()
+      return {
+        ...base,
+        assignments: base.assignments.map((row) =>
+          row.title === 'Lab 2' ? { ...row, deadline, completed: true } : row,
+        ),
+      }
+    }
+    await triggerSync()
+    const updated = await taskRows()
+    expect(updated.find((row) => row.id === target.id)).toMatchObject({ deadline, status: 'done' })
+    for (const row of updated.filter((item) => item.id !== target.id)) {
+      expect(row).toEqual(beforeById.get(row.id))
+    }
+    expect((await syncStatus()).lastRun?.stats).toMatchObject({ taskRows: 1, failures: 0 })
   })
 
-  it('用户改过的待办：不覆盖，改记一条冲突', async () => {
+  it('用户改过的待办保留原样并记录冲突，完整学校清单仍发布', async () => {
     await putCredentials()
     await triggerSync()
 
@@ -1147,17 +1879,36 @@ describe.skipIf(!hasDatabase)('eLearning 落库（真实数据库 + 真 fixture�
     })
     expect(patch.status).toBe(200)
 
-    await triggerSync()
+    const edited = (await taskRows()).find((row) => row.id === target!.id)
+    elearningHandler = async () => {
+      const result = elearningResult()
+      const assignments = result.assignments.map((item) =>
+        item.title === 'Lab 1' ? { ...item, id: '9999998', title: 'Lab 3' } : item,
+      )
+      return { ...result, assignments }
+    }
+    const runId = await triggerSync()
 
-    const kept = (await taskRows()).find((row) => row.id === target!.id)
-    expect(kept?.title).toBe('我自己改的作业名')
-    expect(kept?.userModified).toBe(true)
+    const rows = await taskRows()
+    const kept = rows.find((row) => row.id === target!.id)
+    expect(kept).toEqual(edited)
+    expect(kept).toMatchObject({ title: '我自己改的作业名', userModified: true })
+    expect(rows.find((row) => row.title.endsWith('Lab 1'))?.missingFromSource).toBe(true)
+    expect(rows.find((row) => row.title.endsWith('Lab 3'))?.missingFromSource).toBe(false)
+    const snapshots = await inventories(actor.userId)
+    expect(snapshots).toHaveLength(2)
+    expect(snapshots.flatMap(({ assignments }) => assignments)).toContainEqual(
+      expect.objectContaining({ assignmentId: '9999998', title: 'Lab 3' }),
+    )
+    const [run] = await testDb.select().from(jobRuns).where(eq(jobRuns.id, runId))
+    expect(run?.detail).toMatchObject({ sources: { elearning: { status: 'success' } } })
 
     const status = await syncStatus()
+    expect(status.lastRun).toMatchObject({ status: 'partial', stats: { conflicts: 1 } })
     expect(status.failures.some((f) => f.message.includes('被你改过'))).toBe(true)
   })
 
-  it('用户删掉的待办：不复活，但记一条「没有复活」', async () => {
+  it('保留用户删除作业的结果，跳过计数且同步成功', async () => {
     await putCredentials()
     await triggerSync()
 
@@ -1176,7 +1927,9 @@ describe.skipIf(!hasDatabase)('eLearning 落库（真实数据库 + 真 fixture�
     const after = (await taskRows()).find((row) => row.id === target!.id)
     expect(after?.deletedAt).not.toBeNull()
     const status = await syncStatus()
-    expect(status.failures.some((f) => f.message.includes('已被你删除'))).toBe(true)
+    expect(status.lastRun?.status).toBe('success')
+    expect(status.lastRun?.stats).toMatchObject({ skippedDeleted: 1, failures: 0 })
+    expect(status.failures).toHaveLength(0)
   })
 
   it('eLearning 侧消失的作业：标 missingFromSource 而不是删除', async () => {
@@ -1213,6 +1966,82 @@ describe.skipIf(!hasDatabase)('eLearning 落库（真实数据库 + 真 fixture�
     const status = await syncStatus()
     expect(status.lastRun?.status).toBe('partial')
     expect(status.failures.some((f) => f.source === 'fudan_elearning')).toBe(true)
+  })
+
+  it.each([
+    { name: '教务请求失败', continueElearning: true },
+    { name: '学期判定失败', continueElearning: true },
+    { name: '上一学期已结束', continueElearning: false },
+    { name: '统一认证被拒绝', continueElearning: false },
+    { name: '两个来源都失败', continueElearning: true },
+  ])('$name 时只使用仍有效的教务学期同步作业', async ({ name, continueElearning }) => {
+    await putCredentials()
+    await triggerSync()
+    const beforeEvents = await fudanRows()
+    const beforeTasks = await taskRows()
+    const beforeInventory = await testDb
+      .select({ id: agentSchoolInventories.id })
+      .from(agentSchoolInventories)
+      .where(eq(agentSchoolInventories.userId, actor.userId))
+    expect(beforeInventory).toHaveLength(1)
+    const elearningFetch = vi.fn<ElearningFetchFn>(async () => {
+      if (name === '两个来源都失败') throw new FudanFetchError('作业来源超时', {})
+      const base = elearningResult()
+      return {
+        ...base,
+        assignments: base.assignments.map((assignment, index) =>
+          index === 0 ? { ...assignment, title: '改名后的作业' } : assignment,
+        ),
+      }
+    })
+    const deps = makeTestDeps(testDb, {
+      tz: {
+        ...testTz,
+        businessDate: (at = new Date(name === '上一学期已结束' ? '2027-02-01' : '2026-12-01')) =>
+          testTz.businessDate(at),
+      },
+      fudanFetch: async () => {
+        if (name === '学期判定失败')
+          return { ...fixtureResult(), semesters: [], currentSemesterId: null }
+        if (name === '统一认证被拒绝') throw new FudanAuthError('统一身份认证拒绝凭据')
+        throw new FudanFetchError('教务课表页超时', {})
+      },
+      elearningFetch,
+    })
+    const semesterService = new SemestersService(deps)
+    const beforeSemester = await semesterService.get(actor.userId)
+    const lease = await new FudanSyncService(deps).start(actor.userId, 'manual')
+    await flushBackground()
+
+    const succeeded = continueElearning && name !== '两个来源都失败'
+    expect(await new JobsService(deps).readSyncRun(actor.userId, lease.run.id)).toMatchObject({
+      status: succeeded ? 'partial' : 'failed',
+      elearningSucceeded: succeeded,
+    })
+    expect(elearningFetch).toHaveBeenCalledTimes(continueElearning ? 1 : 0)
+    if (continueElearning)
+      expect(elearningFetch).toHaveBeenCalledWith(
+        expect.objectContaining({
+          semester: { startDate: beforeSemester?.startDate, endDate: beforeSemester?.endDate },
+        }),
+      )
+    const status = await syncStatus()
+    expect(status.failures.map(({ source }) => source).sort()).toEqual(
+      name === '两个来源都失败' ? ['fudan_course', 'fudan_elearning'] : ['fudan_course'],
+    )
+    expect(await semesterService.get(actor.userId)).toEqual(beforeSemester)
+    const afterEvents = await fudanRows()
+    expect(afterEvents).toEqual(expect.arrayContaining(beforeEvents))
+    expect(afterEvents).toHaveLength(beforeEvents.length)
+    const afterTasks = await taskRows()
+    if (succeeded) expect(afterTasks.some(({ title }) => title.endsWith('改名后的作业'))).toBe(true)
+    else expect(afterTasks).toEqual(beforeTasks)
+    const afterInventory = await testDb
+      .select({ id: agentSchoolInventories.id })
+      .from(agentSchoolInventories)
+      .where(eq(agentSchoolInventories.userId, actor.userId))
+    expect(afterInventory).toHaveLength(succeeded ? 2 : 1)
+    expect(afterInventory).toEqual(expect.arrayContaining(beforeInventory))
   })
 
   it('eLearning 里没有与当前学期相交的学期 → 记一条失败条目，不建任何待办', async () => {

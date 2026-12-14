@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { MockLanguageModelV4 } from 'ai/test'
 import { and, eq, sql } from 'drizzle-orm'
 import { agentQueryResponseSchema, reviseAgentAutomationDraftSchema } from '@tm/shared/contracts'
@@ -16,11 +16,13 @@ import {
   agentDevices,
   agentExecutions,
   agentTasks,
+  agentWorkItems,
 } from '../src/db/schema.js'
 import { AgentAutomationsService } from '../src/services/agent/automations.js'
 import { AgentDevicesService } from '../src/services/agent/devices.js'
 import { AgentExecutionsService } from '../src/services/agent/executions.js'
 import { AgentTasksService } from '../src/services/agent/tasks.js'
+import { AgentUploadsService } from '../src/services/agent/uploads.js'
 import { CredentialsService } from '../src/services/credentials.js'
 import { createReadTools } from '../src/services/agent/readTools.js'
 import { AgentMemoryService } from '../src/services/agent/memory.js'
@@ -210,7 +212,52 @@ describe.skipIf(!hasDatabase)('对话自动规则草稿', () => {
       mode: 'preview',
       executionTarget: null,
     })
-    expect(JSON.stringify(f.requests.at(-1)!.prompt)).toContain(draft.id)
+    const prompt = JSON.stringify(f.requests.at(-1)!.prompt)
+    expect(prompt).toContain(JSON.stringify(`"draftId":"${draft.id}"`).slice(1, -1))
+    expect(prompt).toContain(JSON.stringify(`"ruleId":"${draft.id}"`).slice(1, -1))
+  })
+
+  it('在新回复显示已有规则，用户从该处撤销并刷新看到回执', async () => {
+    let ruleId: string
+    let step = 0
+    const f = await setup(async () =>
+      step++ === 0
+        ? response(
+            [
+              {
+                type: 'tool-call',
+                toolCallId: randomUUID(),
+                toolName: 'show_automation_controls',
+                input: JSON.stringify({ ruleId }),
+              },
+            ],
+            'tool-calls',
+          )
+        : final(),
+    )
+    const input = f.input({ startAt: new Date(Date.now() + 3_600_000).toISOString() })
+    ruleId = input.id
+    await f.automations.create(f.actor.userId, input)
+    const task = await f.tasks.start(f.actor.userId, {
+      requestId: randomUUID(),
+      message: '以后不用自动写那份报告了。',
+      mode: 'preview',
+    })
+    expect(task.error).toBeNull()
+    expect(task.automation?.saved?.rule).toMatchObject({ id: ruleId, revokedAt: null })
+    expect((await f.automations.list(f.actor.userId)).rules).toHaveLength(1)
+    expect((await f.tasks.get(f.actor.userId, task.id)).automation?.draft.id).toBe(ruleId)
+    const app = createApp(f.deps)
+    const revoke = () => app.request(`/api/v1/agent/automations/${ruleId}/revoke`, {
+      method: 'POST',
+      headers: f.actor.headers,
+    })
+    expect((await revoke()).status).toBe(200)
+    expect((await revoke()).status).toBe(200)
+    const refreshed = await f.tasks.get(f.actor.userId, task.id)
+    expect(refreshed.automation?.saved?.rule.revokedAt).toEqual(expect.any(String))
+    expect(refreshed.automation?.saved?.runs[0]?.status).toBe('revoked')
+    expect(f.requests).toHaveLength(2)
   })
 
   it('原位修改幂等，旧草稿不能开启，来源原话与设备不能伪造', async () => {
@@ -254,7 +301,7 @@ describe.skipIf(!hasDatabase)('对话自动规则草稿', () => {
     await f.drafts.revise(f.actor.userId, f.task.id, {
       id,
       clientUpdatedAt: current.updatedAt,
-      definition: { ...draft.definition, modelSteps: 64 },
+      definition: { ...draft.definition, outputPath: draft.definition.outputPath!, modelSteps: 64 },
     })
     expect((await f.automations.get(f.actor.userId, draft.id)).rule.revokedAt).toBeNull()
     await f.drafts.confirm(f.actor.userId, f.task.id, id)
@@ -337,7 +384,9 @@ describe.skipIf(!hasDatabase)('对话自动规则草稿', () => {
 })
 
 it('自动执行不能递归生成新规则草稿', () => {
-  expect(automaticTools({ set_automation_draft: {}, local_tool: {} })).toEqual({ local_tool: {} })
+  expect(
+    automaticTools({ set_automation_draft: {}, show_automation_controls: {}, local_tool: {} }),
+  ).toEqual({ local_tool: {} })
 })
 
 /** 约定通过独立对话保存，模拟另一入口的修改，不直接改写记忆表。 */
@@ -590,7 +639,15 @@ describe.skipIf(!hasDatabase)('自动规则：真实数据库，模型与设备�
       )
       const task = await f.tasks.get(f.actor.userId, saved.runs[0]!.id)
       expect(task.status).toBe('needs_input')
-      expect(task.messages[0]!.text).toBe(
+      expect(task.messages).toEqual([
+        expect.objectContaining({ role: 'assistant', text: '本轮读取结束，需要用户补充下一步要求。' }),
+      ])
+      const history = await f.tasks.conversation(f.actor.userId, {
+        conversationId: saved.rule.conversationId,
+      })
+      expect(history.tasks[0]!.messages).toEqual(task.messages)
+      const [stored] = await testDb.select().from(agentTasks).where(eq(agentTasks.id, task.id))
+      expect(stored?.messages[0]?.text).toBe(
         input.definition.instruction + (outputPath ? `\n输出位置：${outputPath}` : ''),
       )
       if (outputPath) expect(JSON.stringify(f.requests[0]!.prompt)).toContain(outputPath)
@@ -603,6 +660,9 @@ describe.skipIf(!hasDatabase)('自动规则：真实数据库，模型与设备�
         'forget_memory',
         'set_event_plan',
         'delete_assignment_material',
+        'get_feishu_settings',
+        'list_feishu_groups',
+        'prepare_feishu_subscription',
       ])
         expect(toolNames).not.toContain(name)
     },
@@ -799,6 +859,53 @@ describe.skipIf(!hasDatabase)('自动规则：真实数据库，模型与设备�
     expect(task.result).toBeNull()
     expect(JSON.stringify(task.messages)).not.toContain('不应发布的迟到回答')
     expect((await f.automations.get(f.actor.userId, saved.rule.id)).runs[0]!.status).toBe('revoked')
+    expect(f.requests).toHaveLength(1)
+  }, 60_000)
+
+  it('开工检查后、写入对话前撤销规则，迟到的开工请求不留下任务或事项', async () => {
+    const f = await setup()
+    const saved = await f.automations.create(f.actor.userId, f.input())
+    const run = saved.runs[0]!
+    const entered = gate()
+    const release = gate()
+    const attachments = vi
+      .spyOn(AgentUploadsService.prototype, 'attachments')
+      .mockImplementationOnce(async () => {
+        entered.resolve()
+        await release.promise
+        return []
+      })
+    const pending = f.automations.tick({ userId: f.actor.userId })
+    try {
+      await entered.promise
+      await f.automations.revoke(f.actor.userId, saved.rule.id)
+    } finally {
+      release.resolve()
+      attachments.mockRestore()
+    }
+    await expect(pending).resolves.toEqual({ checked: 1 })
+    await flushBackground()
+    expect((await f.automations.get(f.actor.userId, saved.rule.id)).runs[0]?.status).toBe('revoked')
+    expect(await testDb.select().from(agentTasks).where(eq(agentTasks.id, run.id))).toEqual([])
+    expect(await testDb.select().from(agentWorkItems).where(eq(agentWorkItems.id, run.id))).toEqual(
+      [],
+    )
+    expect(f.requests).toHaveLength(0)
+  }, 60_000)
+
+  it('旧版只登记了工作事项就中断，恢复调度后复用原事项', async () => {
+    const f = await setup()
+    const saved = await f.automations.create(f.actor.userId, f.input())
+    const run = saved.runs[0]!
+    await testDb.insert(agentWorkItems).values({
+      id: run.id,
+      userId: f.actor.userId,
+      conversationId: saved.rule.conversationId,
+      goal: saved.rule.definition.instruction,
+    })
+    await f.tick()
+    const [task] = await testDb.select().from(agentTasks).where(eq(agentTasks.id, run.id))
+    expect(task).toMatchObject({ workItemId: run.id, conversationId: saved.rule.conversationId })
     expect(f.requests).toHaveLength(1)
   }, 60_000)
 

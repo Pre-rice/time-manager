@@ -3,6 +3,7 @@ import { homedir, hostname } from 'node:os'
 import { createHash, randomUUID } from 'node:crypto'
 import { join, resolve } from 'node:path'
 import { setTimeout } from 'node:timers/promises'
+import { fileURLToPath } from 'node:url'
 import { z } from 'zod'
 import { agentDeviceSchema, agentToolPolicySchema } from '@tm/shared/contracts'
 import { RunnerClient, RunnerRequestError, runnerServiceUrl } from '../src/runner/client.js'
@@ -58,56 +59,62 @@ async function main() {
     const capabilities = await inspectRunnerEnvironment(workspaces, tools)
     const unavailable = capabilities.workspaces.find((workspace) => !workspace.available)
     if (unavailable) throw new Error(`工作区不可用：${unavailable.reason}`)
-    const binding = await new RunnerClient(server, sessionToken).request(
-      'POST',
-      '/agent/devices',
-      z.object({
-        userId: z.uuid(),
-        device: agentDeviceSchema,
-        token: z.string().regex(/^tm_runner_[0-9a-f]{64}$/),
-      }),
-      { name: values.name ?? hostname(), kind: 'local', capabilities },
-    )
-    const configPath = join(
-      home,
-      'accounts',
-      createHash('sha256').update(server).digest('hex').slice(0, 24),
-      binding.userId,
-      'devices',
-      binding.device.id,
-      'runner.json',
-    )
+    const client = new RunnerClient(server, sessionToken)
     try {
-      const config = runnerConfigSchema.parse({
-        version: 1,
-        server,
-        userId: binding.userId,
-        deviceId: binding.device.id,
-        protectedCredential: await protectRunnerCredential(binding.token, 'protect'),
-        workspaces: capabilities.workspaces.map(({ id, path }) => ({ id, path })),
-        tools,
-        skillRoots: [
-          join(home, 'skills'),
-          ...workspaces.map(({ path }) => join(path, '.agents', 'skills')),
-          ...(values['skill-root'] ?? []).map((path) => resolve(path)),
-        ],
-      })
-      await saveRunnerState(configPath, config)
-    } catch (cause) {
-      // 只撤销本次新建的绑定，不能留下用户无法取回的有效凭据。
-      const response = await fetch(`${server}/api/v1/agent/devices/${binding.device.id}/revoke`, {
-        method: 'POST',
-        redirect: 'error',
-        signal: AbortSignal.timeout(10_000),
-        headers: { Authorization: `Bearer ${sessionToken}` },
-      })
-      if (!response.ok)
-        throw new Error(
-          `本机绑定保存失败，且新设备撤销失败HTTP${response.status}；设备${binding.device.id}须撤销。原始错误：${cause instanceof Error ? cause.message : String(cause)}`,
-        )
-      throw cause
+      const binding = await client.request(
+        'POST',
+        '/agent/devices',
+        z.object({
+          userId: z.uuid(),
+          device: agentDeviceSchema,
+          token: z.string().regex(/^tm_runner_[0-9a-f]{64}$/),
+        }),
+        { name: values.name ?? hostname(), kind: 'local', capabilities },
+      )
+      const configPath = join(
+        home,
+        'accounts',
+        createHash('sha256').update(server).digest('hex').slice(0, 24),
+        binding.userId,
+        'devices',
+        binding.device.id,
+        'runner.json',
+      )
+      try {
+        const config = runnerConfigSchema.parse({
+          version: 1,
+          server,
+          userId: binding.userId,
+          deviceId: binding.device.id,
+          protectedCredential: await protectRunnerCredential(binding.token, 'protect'),
+          workspaces: capabilities.workspaces.map(({ id, path }) => ({ id, path })),
+          tools,
+          skillRoots: [
+            join(home, 'skills'),
+            ...workspaces.map(({ path }) => join(path, '.agents', 'skills')),
+            ...(values['skill-root'] ?? []).map((path) => resolve(path)),
+          ],
+        })
+        await saveRunnerState(configPath, config)
+      } catch (cause) {
+        // 只撤销本次新建的绑定，不能留下用户无法取回的有效凭据。
+        try {
+          await client.request(
+            'POST',
+            `/agent/devices/${binding.device.id}/revoke`,
+            z.object({ revoked: z.literal(true) }),
+          )
+        } catch (revokeCause) {
+          throw new Error(
+            `本机绑定保存失败，且新设备撤销失败；设备${binding.device.id}须撤销。撤销错误：${revokeCause instanceof Error ? revokeCause.message : String(revokeCause)}。原始错误：${cause instanceof Error ? cause.message : String(cause)}`,
+          )
+        }
+        throw cause
+      }
+      console.log(JSON.stringify({ bound: true, configPath }))
+    } finally {
+      await client.close()
     }
-    console.log(JSON.stringify({ bound: true, configPath }))
     return
   }
   if (positionals[0] === 'run') {
@@ -121,7 +128,10 @@ async function main() {
 
 async function run(configPath: string, once = false) {
   if (values.managed && !process.connected) throw new Error('托管执行器须由本机服务启动')
-  const runner = await LocalAgentRunner.open(configPath)
+  const runner = await LocalAgentRunner.open(
+    configPath,
+    fileURLToPath(new URL('../skills', import.meta.url)),
+  )
   const lock = await acquireRunnerLock(runner.bindingKey)
   const lockLost = () => {
     console.error('runner 互斥量失效，立即退出；未完成步骤由服务端核对，不自动重跑')
@@ -146,12 +156,18 @@ async function run(configPath: string, once = false) {
   }
   try {
     let disconnected: string | null = null
+    let fastPollUntil = 0
     do {
       try {
         const result = await runner.cycle(abort.signal, onHeartbeat)
         if (disconnected !== null) console.log(JSON.stringify({ state: 'reconnected' }))
         disconnected = null
         if (once || result.state !== 'idle') console.log(JSON.stringify(result))
+        if (result.state !== 'idle') {
+          // 模型拿到回执后可能很快派发下一步。只在近期有回执时加快检查。
+          fastPollUntil = result.accepted ? performance.now() + 8_000 : 0
+          if (!once && result.accepted) continue
+        }
       } catch (cause) {
         if (abort.signal.aborted && cause === abort.signal.reason) break
         if (!ready || once || !(cause instanceof RunnerRequestError) || !cause.retryable)
@@ -159,9 +175,13 @@ async function run(configPath: string, once = false) {
         if (disconnected !== cause.message)
           console.error(JSON.stringify({ state: 'disconnected', error: cause.message }))
         disconnected = cause.message
+        fastPollUntil = 0
       }
       if (once || abort.signal.aborted) break
-      await setTimeout(5_000, undefined, { signal: abort.signal }).catch((cause: unknown) => {
+      const wait = disconnected !== null ? 5_000 : performance.now() < fastPollUntil ? 1_000 : 2_000
+      await setTimeout(wait, undefined, {
+        signal: abort.signal,
+      }).catch((cause: unknown) => {
         if (!abort.signal.aborted) throw cause
       })
     } while (!abort.signal.aborted)
@@ -170,7 +190,11 @@ async function run(configPath: string, once = false) {
     process.off('SIGTERM', stop)
     process.off('disconnect', stop)
     lock.lost.removeEventListener('abort', lockLost)
-    await lock.release()
+    try {
+      await runner.close()
+    } finally {
+      await lock.release()
+    }
   }
 }
 

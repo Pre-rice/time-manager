@@ -209,6 +209,7 @@ export interface RefreshOutcome {
 export interface QueryClient {
   /** 会话隔离后的助手接口；历史与过程只保存在服务端，不写业务缓存。 */
   assistant: DataSource['assistant']
+  feishu: DataSource['feishu']
   subscribe(listener: () => void): () => void
   getSnapshot(): AppSnapshot
 

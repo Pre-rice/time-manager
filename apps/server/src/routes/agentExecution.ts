@@ -11,13 +11,15 @@ import {
   agentExecutionOutputInputSchema,
   agentDeliveryInputSchema,
   setLocalWorkspacePolicySchema,
+  agentRunnerClaimInputSchema,
 } from '@tm/shared/contracts'
 import { requireAuth } from '../middleware/auth.js'
 import { AgentDevicesService } from '../services/agent/devices.js'
+import { reviewDeviceKey } from '../runner/reviewFiles.js'
 import { AgentExecutionsService } from '../services/agent/executions.js'
 import { checkValidation, currentUserId, handleServiceError, ok } from './_shared.js'
 import type { AppVariables } from '../types.js'
-import { UnauthorizedError } from '../lib/errors.js'
+import { UnauthorizedError, ValidationError } from '../lib/errors.js'
 import { AgentTasksService } from '../services/agent/tasks.js'
 import { runInBackground } from '../lib/background.js'
 import { AgentDeliveriesService } from '../services/agent/deliveries.js'
@@ -277,10 +279,13 @@ export const agentExecutionRoutes = new Hono<{ Variables: AppVariables }>()
     zValidator('json', createAgentExecutionSchema, checkValidation),
     async (c) => {
       try {
+        const input = c.req.valid('json')
+        if (input.spec.kind === 'local_tool' && input.spec.operation.type === 'open_review_file')
+          throw new ValidationError('请从学校提交草稿打开原件', null)
         return ok(c, {
           execution: await new AgentExecutionsService(c.get('deps')).create(
             currentUserId(c),
-            c.req.valid('json'),
+            input,
           ),
         })
       } catch (cause) {
@@ -348,7 +353,12 @@ export const agentExecutionRoutes = new Hono<{ Variables: AppVariables }>()
   )
   .get('/agent/runner/identity', requireRunner, (c) => {
     const identity = c.get('runnerIdentity')
-    return ok(c, { userId: identity.userId, deviceId: identity.id })
+    c.header('Cache-Control', 'no-store')
+    return ok(c, {
+      userId: identity.userId,
+      deviceId: identity.id,
+      localReviewKey: reviewDeviceKey(identity.credentialHash, c.get('deps').env.SESSION_SECRET),
+    })
   })
   .post(
     '/agent/runner/heartbeat',
@@ -376,13 +386,24 @@ export const agentExecutionRoutes = new Hono<{ Variables: AppVariables }>()
       }
     },
   )
-  .post('/agent/runner/claim', requireRunner, async (c) => {
-    try {
-      return ok(c, await new AgentExecutionsService(c.get('deps')).claim(c.get('runnerIdentity')))
-    } catch (cause) {
-      return handleServiceError(c, cause)
-    }
-  })
+  .post(
+    '/agent/runner/claim',
+    requireRunner,
+    zValidator('json', agentRunnerClaimInputSchema, checkValidation),
+    async (c) => {
+      try {
+        return ok(
+          c,
+          await new AgentExecutionsService(c.get('deps')).claim(
+            c.get('runnerIdentity'),
+            c.req.valid('json').temporaryExecutions,
+          ),
+        )
+      } catch (cause) {
+        return handleServiceError(c, cause)
+      }
+    },
+  )
   .get('/agent/runner/active', requireRunner, async (c) => {
     try {
       return ok(c, await new AgentExecutionsService(c.get('deps')).active(c.get('runnerIdentity')))

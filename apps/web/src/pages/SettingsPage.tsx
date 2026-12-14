@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react'
+import { useState } from 'react'
 import { useAppSnapshot, useRuntime } from '../app/runtime.js'
 import {
   FudanCredentialForm,
@@ -7,10 +7,11 @@ import {
 } from '../components/FudanCredentialForm.js'
 import { SyncStatusLine } from '../components/SyncStatusLine.js'
 import { AiCredentialForm } from '../components/AiCredentialForm.js'
+import { FeishuSettings } from './FeishuSettings.js'
+import { SettingsRow as Row, SettingsSection as Section } from './SettingsLayout.js'
 import { readStoredTheme, storeTheme, type Theme } from '../theme.js'
 import styles from './SettingsPage.module.css'
 
-/** 六组单页设置；布局取自用户批准的 2026-10-27 综合 RC。 */
 export function SettingsPage() {
   const { clock, client, sourceKind, storage } = useRuntime()
   const snapshot = useAppSnapshot()
@@ -116,6 +117,10 @@ export function SettingsPage() {
         </Row>
       </Section>
 
+      {snapshot.session.kind === 'ready' && snapshot.session.data && (
+        <FeishuSettings key={snapshot.session.data.id} />
+      )}
+
       {/* ── 提醒 ──────────────────────────────────────────────────────── */}
       <Section title="提醒">
         <Row label="早安与日程">
@@ -169,24 +174,6 @@ export function SettingsPage() {
           <p className={styles.meta}>保存在服务端的日程和待办会保留。</p>
         </Row>
       </Section>
-    </div>
-  )
-}
-
-function Section({ title, children }: { title: string; children: ReactNode }) {
-  return (
-    <section className={styles.section} aria-label={title}>
-      <h2 className={`section-title ${styles.sectionTitle}`}>{title}</h2>
-      <div className={styles.rows}>{children}</div>
-    </section>
-  )
-}
-
-function Row({ label, children }: { label: string; children: ReactNode }) {
-  return (
-    <div className={styles.row}>
-      <span className={styles.rowLabel}>{label}</span>
-      <div className={styles.rowValue}>{children}</div>
     </div>
   )
 }

@@ -270,6 +270,7 @@ export class MaterialFileStore {
     userId: string,
     id: string,
     expected: { size: number; sha256: string },
+    destination?: Buffer,
   ) {
     let file
     try {
@@ -291,9 +292,15 @@ export class MaterialFileStore {
       while (true) {
         const { bytesRead } = await file.read(buffer, 0, buffer.length, size)
         if (!bytesRead) break
-        hash.update(buffer.subarray(0, bytesRead))
-        size += bytesRead
-        if (size > expected.size) break
+        const nextSize = size + bytesRead
+        if (nextSize > expected.size) {
+          size = nextSize
+          break
+        }
+        const chunk = buffer.subarray(0, bytesRead)
+        hash.update(chunk)
+        destination?.set(chunk, size)
+        size = nextSize
       }
       const after = await file.stat()
       if (
@@ -314,6 +321,13 @@ export class MaterialFileStore {
 
   async verify(userId: string, id: string, expected: { size: number; sha256: string }) {
     await (await this.checkedFile(userId, id, expected)).close()
+  }
+
+  /** 返回本次实际参与校验的字节，供需要固定快照的调用方直接使用。 */
+  async readBytes(userId: string, id: string, expected: { size: number; sha256: string }) {
+    const bytes = Buffer.allocUnsafe(expected.size)
+    await (await this.checkedFile(userId, id, expected, bytes)).close()
+    return bytes
   }
 
   async read(userId: string, id: string, expected: { size: number; sha256: string }) {

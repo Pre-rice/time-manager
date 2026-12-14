@@ -2,20 +2,30 @@ import { access, realpath, stat } from 'node:fs/promises'
 import { constants } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { randomUUID } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
 import {
+  AGENT_RUNNER_TEMPORARY_IMPORT_VERSION,
   agentDeviceCapabilitiesSchema,
   agentExecutionClaimSchema,
+  agentRunnerClaimResponseSchema,
   agentRunnerControlSchema,
   agentToolPolicySchema,
   agentDeliveryInputSchema,
   type AgentDeviceCapabilities,
   type AgentExecutionResult,
+  type AgentExecutionClaim,
 } from '@tm/shared/contracts'
 import { RunnerClient, RunnerRequestError, runnerServiceUrl } from './client.js'
 import { protectRunnerCredential, readRunnerState } from './storage.js'
-import { executeLocalTool, describeToolError, LocalToolError } from './tools.js'
+import {
+  createCommandSandbox,
+  executeLocalTool,
+  describeToolError,
+  LocalToolError,
+} from './tools.js'
 import { RunnerJournal } from './output.js'
+import { listenForReviewFiles } from './reviewFiles.js'
 import { setTimeout as delay } from 'node:timers/promises'
 
 export const runnerConfigSchema = z.strictObject({
@@ -32,6 +42,7 @@ export type RunnerConfig = z.infer<typeof runnerConfigSchema>
 const claimResponse = z.object({ claim: agentExecutionClaimSchema.nullable() })
 const receivedResponse = z.object({ received: z.literal(true) })
 const resultResponse = receivedResponse.extend({ accepted: z.boolean() })
+const HEARTBEAT_INTERVAL_MS = 5_000
 
 /** 只核验明确登记目录；不列目录、读文件内容或调用外部程序。 */
 export async function inspectRunnerEnvironment(
@@ -59,7 +70,8 @@ export async function inspectRunnerEnvironment(
   return agentDeviceCapabilitiesSchema.parse({
     protocolVersion: 1,
     platform,
-    runnerVersion: '0.0.0',
+    runnerVersion: AGENT_RUNNER_TEMPORARY_IMPORT_VERSION,
+    ...(platform === 'win32' && policy ? { opensReviewFiles: true } : {}),
     ...(policy
       ? {
           tools: {
@@ -77,21 +89,30 @@ export async function inspectRunnerEnvironment(
 export class LocalAgentRunner {
   private readonly client: RunnerClient
   private readonly journalPath: string
+  private bindingVerified = false
+  private needsRecovery = true
+  private stopReview?: () => void
+  private lastHeartbeat?: { capabilities: AgentDeviceCapabilities; sentAt: number }
+  private readonly temporary = new Map<
+    string,
+    { executionId: string; sandbox: Awaited<ReturnType<typeof createCommandSandbox>> }
+  >()
   constructor(
     private readonly config: RunnerConfig,
     token: string,
     configPath: string,
     private readonly readPolicy = async () => config.tools,
+    private readonly bundledSkillRoot?: string,
   ) {
     this.client = new RunnerClient(config.server, token)
     this.journalPath = join(dirname(configPath), 'execution.json')
   }
 
-  static async open(configPath: string) {
+  static async open(configPath: string, bundledSkillRoot?: string) {
     const config = runnerConfigSchema.parse(await readRunnerState(configPath))
     const token = await protectRunnerCredential(config.protectedCredential, 'unprotect')
     if (!/^tm_runner_[0-9a-f]{64}$/.test(token)) throw new Error('解密后的设备凭据格式无效')
-    return new LocalAgentRunner(config, token, configPath, async () => {
+    const readPolicy = async () => {
       const saved = runnerConfigSchema.parse(await readRunnerState(configPath))
       if (
         saved.userId !== config.userId ||
@@ -100,7 +121,8 @@ export class LocalAgentRunner {
       )
         throw new Error('本机执行器绑定已变更，请重新连接工作目录')
       return saved.tools
-    })
+    }
+    return new LocalAgentRunner(config, token, configPath, readPolicy, bundledSkillRoot)
   }
 
   get bindingKey() {
@@ -109,6 +131,44 @@ export class LocalAgentRunner {
       this.config.userId.toLowerCase(),
       this.config.deviceId.toLowerCase(),
     ])
+  }
+
+  private async sandboxFor(execution: AgentExecutionClaim['execution']) {
+    const workspace = execution.spec.workspace!
+    const key = JSON.stringify([
+      execution.workItemId,
+      execution.workRevision,
+      workspace.id,
+      workspace.path,
+    ])
+    let scope = this.temporary.get(key)
+    if (!scope) {
+      scope = {
+        executionId: execution.id,
+        sandbox: await createCommandSandbox(workspace.path, 'workspace-write', randomUUID()),
+      }
+      this.temporary.set(key, scope)
+    }
+    scope.executionId = execution.id
+    return scope.sandbox
+  }
+
+  async dispose(retainTemporaryExecutions: string[] = []) {
+    const retained = new Set(retainTemporaryExecutions)
+    for (const [key, scope] of this.temporary) {
+      if (retained.has(scope.executionId)) continue
+      this.temporary.delete(key)
+      await scope.sandbox.dispose()
+    }
+  }
+
+  async close() {
+    this.stopReview?.()
+    try {
+      await this.dispose()
+    } finally {
+      await this.client.close()
+    }
   }
 
   private async sendResult(
@@ -164,6 +224,7 @@ export class LocalAgentRunner {
     )
     journal.value.acknowledged = true
     await journal.save()
+    if (receipt.accepted && journal.value.output.pending === null) this.needsRecovery = false
     return receipt
   }
 
@@ -278,27 +339,96 @@ export class LocalAgentRunner {
 
   async cycle(hostSignal?: AbortSignal, onHeartbeat?: () => void) {
     hostSignal?.throwIfAborted()
-    await this.client.request(
-      'GET',
-      '/agent/runner/identity',
-      z.object({
-        userId: z.literal(this.config.userId),
-        deviceId: z.literal(this.config.deviceId),
-      }),
-    )
+    if (!this.bindingVerified) {
+      // 只比对一次固定配置与凭据所属身份，后续请求仍由服务端逐个鉴权。
+      const identity = await this.client.request(
+        'GET',
+        '/agent/runner/identity',
+        z.object({
+          userId: z.literal(this.config.userId),
+          deviceId: z.literal(this.config.deviceId),
+          localReviewKey: z
+            .string()
+            .regex(/^[a-f0-9]{64}$/)
+            .optional(),
+        }),
+      )
+      if (identity.localReviewKey && process.platform === 'win32') {
+        const origin = new URL(this.config.server).origin
+        const localWeb = process.env['TIME_MANAGER_LOCAL_WEB_ORIGIN']
+        const origins =
+          localWeb && new URL(origin).protocol === 'http:' ? [origin, localWeb] : [origin]
+        try {
+          this.stopReview = await listenForReviewFiles(
+            this.config.deviceId,
+            origins,
+            identity.localReviewKey,
+            async ({ workspace, path, size, sha256 }) => {
+              const policy = await this.readPolicy()
+              const bound = this.config.workspaces.find(({ id }) => id === workspace.id)
+              if (!policy || !bound || (await realpath(bound.path)) !== workspace.path)
+                throw new Error('发布这份 PDF 的本机工作区已变化')
+              await executeLocalTool(
+                {
+                  policy,
+                  workspace: workspace.path,
+                  stateDirectory: dirname(this.journalPath),
+                  skillRoots: [],
+                },
+                {
+                  kind: 'local_tool',
+                  workspace,
+                  policy,
+                  requiredPrograms: [],
+                  operation: { type: 'open_review_file', path, size, sha256 },
+                },
+                hostSignal ?? new AbortController().signal,
+              )
+            },
+          )
+        } catch (cause) {
+          console.error(`本机 PDF 入口启动失败：${describeToolError(cause)}`)
+        }
+      }
+      this.bindingVerified = true
+    }
     hostSignal?.throwIfAborted()
-    const recovery = await this.recover(hostSignal)
-    if (recovery) return { state: 'recovered' as const, ...recovery }
+    if (this.needsRecovery) {
+      const recovery = await this.recover(hostSignal)
+      if (recovery) return { state: 'recovered' as const, ...recovery }
+      this.needsRecovery = false
+    }
     const capabilities = await inspectRunnerEnvironment(
       this.config.workspaces,
       await this.readPolicy(),
     )
     hostSignal?.throwIfAborted()
-    await this.client.request('POST', '/agent/runner/heartbeat', receivedResponse, capabilities)
-    onHeartbeat?.()
+    const now = performance.now()
+    if (
+      !this.lastHeartbeat ||
+      now - this.lastHeartbeat.sentAt >= HEARTBEAT_INTERVAL_MS ||
+      !isDeepStrictEqual(this.lastHeartbeat.capabilities, capabilities)
+    ) {
+      await this.client.request('POST', '/agent/runner/heartbeat', receivedResponse, capabilities)
+      this.lastHeartbeat = { capabilities, sentAt: now }
+      onHeartbeat?.()
+    }
     hostSignal?.throwIfAborted()
-    const { claim } = await this.client.request('POST', '/agent/runner/claim', claimResponse)
-    if (!claim) return { state: 'idle' as const }
+    // 领取可能在服务端成功但未收到响应。收到空领取或完成回执之前保留核对资格。
+    this.needsRecovery = true
+    const { claim, retainTemporaryExecutions } = await this.client.request(
+      'POST',
+      '/agent/runner/claim',
+      agentRunnerClaimResponseSchema,
+      capabilities.tools?.fileAccess === 'workspace-write'
+        ? { temporaryExecutions: Array.from(this.temporary.values(), (scope) => scope.executionId) }
+        : undefined,
+    )
+    await this.dispose(retainTemporaryExecutions)
+    if (!claim) {
+      this.needsRecovery = false
+      return { state: 'idle' as const }
+    }
     const journal = new RunnerJournal(this.journalPath, {
       executionId: claim.execution.id,
       attemptId: claim.attemptId,
@@ -430,6 +560,10 @@ export class LocalAgentRunner {
             workspace: spec.workspace.path,
             stateDirectory,
             skillRoots: this.config.skillRoots ?? [],
+            ...(this.bundledSkillRoot ? { bundledSkillRoot: this.bundledSkillRoot } : {}),
+            ...(retainTemporaryExecutions === undefined
+              ? {}
+              : { commandSandbox: () => this.sandboxFor(claim.execution) }),
             receiveArtifact: (requestSignal) =>
               this.client.downloadArtifact(claim.execution.id, claim.attemptId, requestSignal),
           },

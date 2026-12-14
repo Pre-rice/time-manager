@@ -1,6 +1,6 @@
 import { FudanParseError } from '../errors.js'
 import { wallClockToUtc } from '../time.js'
-import type { FudanExam, FudanUnscheduledExam } from '../types.js'
+import type { FudanExam, FudanPaper, FudanUnscheduledExam } from '../types.js'
 
 /**
  * `getLesson` 解析器 —— 考试的事实源。
@@ -17,13 +17,8 @@ import type { FudanExam, FudanUnscheduledExam } from '../types.js'
  */
 export interface ParsedLessons {
   exams: FudanExam[]
-  /**
-   * 「教务给了考试相关时间，但不足以建成一条日程」的条目。
-   *
-   * 实测真实数据里确实存在：体育课与慕课只给了 `examEndDate`（论文/作业提交截止），
-   * 没给 `examStartDate`。**不替它编一个开始时刻**，但也不能静默丢掉 ——
-   * 由调用方写成失败条目，让用户在同步状态里看得见。
-   */
+  papers: FudanPaper[]
+  /** 定时考试缺失开始或结束时间，由调用方记录失败。 */
   unscheduled: FudanUnscheduledExam[]
   /** `lessonId` → 学分与教师，供课程侧补全（`print-data` 不提供学分） */
   enrichments: Map<string, { credits: string | null; teachers: string[] }>
@@ -43,6 +38,7 @@ export function parseLessons(raw: string): ParsedLessons {
   const teacherMap = asOptionalRecord(root['teacherMap'])
 
   const exams: FudanExam[] = []
+  const papers: FudanPaper[] = []
   const unscheduled: FudanUnscheduledExam[] = []
   const enrichments = new Map<string, { credits: string | null; teachers: string[] }>()
 
@@ -57,12 +53,37 @@ export function parseLessons(raw: string): ParsedLessons {
 
     const teacher = optionalText(teacherMap[lessonId])
     const teachers = teacher === null ? [] : [teacher]
+    if (enrichments.has(lessonId))
+      throw new FudanParseError('考试来源返回了重复的教学班记录', {
+        expected: '同一学期内每个教学班标识唯一',
+        actual: lessonId,
+        itemRef: courseName,
+      })
     enrichments.set(lessonId, { credits, teachers })
 
     const startRaw = optionalText(lesson['examStartDate'])
     const endRaw = optionalText(lesson['examEndDate'])
     const examMode = optionalNestedText(lesson['examMode'], 'nameZh')
     const remark = optionalText(lesson['remark'])
+
+    if (examMode === '论文') {
+      const field = `${where}.examEndDate`
+      const original = lesson['examEndDate']
+      if (original != null && typeof original !== 'string') {
+        throw new FudanParseError(`${field} 不是论文截止时间字符串`, {
+          expected: 'YYYY-MM-DD HH:MM:SS 或空值',
+          actual: JSON.stringify(original),
+          itemRef: courseName,
+        })
+      }
+      let deadline: Date | null = null
+      if (endRaw !== null) {
+        const { dateIso, wallClock } = splitDateTime(endRaw, field, courseName)
+        deadline = wallClockToUtc(dateIso, wallClock, field)
+      }
+      papers.push({ lessonId, courseName, deadline, remark })
+      continue
+    }
 
     const evidence = JSON.stringify({
       examStartDate: lesson['examStartDate'] ?? null,
@@ -97,6 +118,8 @@ export function parseLessons(raw: string): ParsedLessons {
       unscheduled.push({
         lessonId,
         courseName,
+        startRaw,
+        endRaw,
         reason:
           `教务只给了结束时间（${endRaw}）、没给开始时间，而考试方式是「${examMode ?? '未给'}」` +
           `（不是「其他」）。把它建成一条「某时刻开始的日程」等于替教务编一个开始时刻，所以这一条没有建，` +
@@ -110,6 +133,8 @@ export function parseLessons(raw: string): ParsedLessons {
       unscheduled.push({
         lessonId,
         courseName,
+        startRaw,
+        endRaw,
         reason: `教务只给了考试开始时间（${startRaw}），没给结束时间 —— 算不出时长，这一条没有建。`,
         actual: evidence,
       })
@@ -132,6 +157,7 @@ export function parseLessons(raw: string): ParsedLessons {
     }
 
     exams.push({
+      lessonId,
       title: `${courseName} 考试`,
       startAt,
       durationMin,
@@ -144,7 +170,7 @@ export function parseLessons(raw: string): ParsedLessons {
     })
   }
 
-  return { exams, unscheduled, enrichments }
+  return { exams, papers, unscheduled, enrichments }
 }
 
 /** `2027-01-05 13:00:00` → 日期与墙钟时刻 */

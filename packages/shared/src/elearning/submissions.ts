@@ -76,6 +76,7 @@ export function parseSchoolAssignment(raw: unknown, courseId: string, assignment
       course_id: id,
       name: z.string().min(1),
       submission_types: z.array(z.string()),
+      // Canvas 仅在配置了文件扩展名限制时返回该字段。
       allowed_extensions: z.array(z.string()).nullable().optional(),
       allowed_attempts: z.number().int().min(-1),
       published: z.boolean(),
@@ -105,8 +106,6 @@ export function assertSchoolSubmissionAllowed(
     throw new Error('学校作业未开放或已锁定，未提交')
   if (!assignment.submission_types.includes('online_upload'))
     throw new Error('本批只支持学校原生文件提交 online_upload')
-  if (assignment.allowed_extensions === undefined)
-    throw new Error('学校未返回允许的文件扩展名条件，需核对后再提交')
   if (submission.state !== 'unsubmitted' && !resubmit)
     throw new Error('学校已有提交，须明确批准重交当前成果版本')
   if (

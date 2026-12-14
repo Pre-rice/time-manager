@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type { AgentConversation, AgentConversationCreate } from '@tm/shared/contracts'
 import { useRuntime } from '../../app/runtime.js'
 import { FormError } from '../Dialog.js'
+import { AssistantChevron } from './AssistantEnvironment.js'
 import styles from '../../pages/AssistantPage.module.css'
 
 const messageOf = (cause: unknown) => (cause instanceof Error ? cause.message : String(cause))
@@ -183,7 +184,7 @@ export function AssistantConversations({
         onClick={() => setOpen(!open)}
       >
         <span>{current?.title ?? (state.loading ? '正在读取…' : '选择对话')}</span>
-        <span aria-hidden="true">⌄</span>
+        <AssistantChevron direction="down" />
       </button>
       {open && (
         <div

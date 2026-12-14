@@ -1,9 +1,31 @@
 import { randomUUID } from 'node:crypto'
-import { and, desc, eq, getTableColumns, sql } from 'drizzle-orm'
-import type { AgentMemoryScope, AgentTaskRequest } from '@tm/shared/contracts'
+import { and, desc, eq, getTableColumns, sql, type SQL } from 'drizzle-orm'
+import type {
+  AgentAssignmentSource,
+  AgentMemoryScope,
+  AgentTaskRequest,
+} from '@tm/shared/contracts'
 import { agentConversations, agentTasks, agentWorkItems } from '../../db/schema.js'
-import { NotFoundError, StateConflictError, ValidationError } from '../../lib/errors.js'
+import { NotFoundError, StateConflictError } from '../../lib/errors.js'
 import type { AppDeps } from '../../types.js'
+import { executionTransaction } from './devices.js'
+import { hasStaleMemoryVersions } from './memory.js'
+
+/** 将同一事务中的主动汇报写进主对话。查询每行提供 id、text、summary。 */
+export function mainConversationNotices(userId: string, notices: SQL, includesIntake = false) {
+  return sql`
+    with notices as materialized (${notices}), main as (
+      insert into agent_conversations(id,user_id,title,is_main)
+      select gen_random_uuid(),${userId}::uuid,'主对话',true where exists(select 1 from notices)
+      on conflict (user_id) where is_main=true do update set is_main=true returning id
+    )
+    insert into agent_tasks(id,user_id,conversation_id,status,mode,messages,summary,school_intake)
+    select notices.id,${userId}::uuid,main.id,'verified','preview',
+      jsonb_build_array(jsonb_build_object('requestId',notices.id::text,'role','assistant','text',notices.text)),
+      notices.summary,${includesIntake ? sql`notices.intake` : sql`null`}
+    from notices cross join main
+  `
+}
 
 export class AgentWorksService {
   constructor(private readonly deps: AppDeps) {}
@@ -100,7 +122,64 @@ export class AgentWorksService {
     return this.get(userId, input.requestId)
   }
 
-  async attach(userId: string, taskId: string, token: string, workId: string) {
+  /** 优先沿用唯一可靠的旧事项；一条旧事项处理过多份作业时保留其历史。 */
+  async archiveSchool(
+    userId: string,
+    taskId: string,
+    token: string,
+    source: AgentAssignmentSource,
+  ) {
+    const { courseId, assignmentId } = source
+    const [, result] = await executionTransaction(this.deps, userId, [
+      sql`
+      with current_work as materialized (
+        select t.work_item_id from agent_tasks t
+        where t.id = ${taskId}::uuid and t.user_id = ${userId}::uuid
+          and t.run_token = ${token}::uuid and t.status = 'running' and not t.superseded
+          and t.stop_requested_at is null and t.run_expires_at > now()
+          and not exists(select 1 from agent_school_work_items bound where bound.work_item_id = t.work_item_id
+            and (bound.course_id, bound.assignment_id) <> (${courseId}, ${assignmentId}))
+      ), archived as (
+        select work_item_id from agent_school_work_items
+        where user_id = ${userId}::uuid and course_id = ${courseId} and assignment_id = ${assignmentId}
+      ), observed as (
+        select t.work_item_id, m.detail->>'courseId' as course_id, m.detail->>'assignmentId' as assignment_id
+        from agent_materials m join agent_tasks t on t.id = m.task_id and t.user_id = m.user_id
+        where m.user_id = ${userId}::uuid and m.task_id <> ${taskId}::uuid
+          and exists(select 1 from agent_executions e join agent_artifacts a
+            on a.execution_id = e.id and a.user_id = e.user_id and a.run_token = e.attempt_id
+            where e.user_id = t.user_id and e.work_item_id = t.work_item_id and e.work_revision = t.work_revision
+              and e.status = 'succeeded' and e.spec->'operation'->>'type' = 'publish_file' and a.state = 'saved')
+          and not exists(select 1 from agent_automation_runs automatic where automatic.id = t.id and automatic.user_id = t.user_id)
+        union
+        select t.work_item_id, s.definition->'source'->>'courseId', s.definition->'source'->>'assignmentId'
+        from agent_school_submissions s join agent_tasks t on t.id = s.task_id and t.user_id = s.user_id
+        where s.user_id = ${userId}::uuid and s.task_id <> ${taskId}::uuid
+          and not exists(select 1 from agent_automation_runs automatic where automatic.id = t.id and automatic.user_id = t.user_id)
+      ), legacy as (
+        select observed.work_item_id from observed
+        where observed.work_item_id is not null and not exists(select 1 from archived)
+          and not exists(select 1 from agent_school_work_items s where s.work_item_id = observed.work_item_id)
+        group by observed.work_item_id
+        having count(*) = 1 and bool_and(observed.course_id = ${courseId} and observed.assignment_id = ${assignmentId})
+      ), inserted as (
+        insert into agent_school_work_items (user_id, course_id, assignment_id, work_item_id)
+        select ${userId}::uuid, ${courseId}, ${assignmentId},
+          coalesce((select (array_agg(work_item_id))[1] from legacy having count(*) = 1), current_work.work_item_id)
+        from current_work where not exists(select 1 from archived)
+        returning work_item_id
+      )
+      select work_item_id from inserted
+      union all
+      select work_item_id from archived where exists(select 1 from current_work)
+    `,
+    ])
+    const workId = result?.rows[0]?.['work_item_id'] as string | undefined
+    if (!workId) throw new StateConflictError('本轮执行已变化或已绑定另一份学校作业', {})
+    return workId
+  }
+
+  async attach(userId: string, taskId: string, token: string, workId: string, school = false) {
     const work = await this.get(userId, workId)
     const [, result] = await this.deps.db.batch([
       this.deps.db.execute(sql`select id from users where id = ${userId}::uuid for update`),
@@ -110,7 +189,10 @@ export class AgentWorksService {
         where id = ${taskId}::uuid and user_id = ${userId}::uuid and run_token = ${token}::uuid
           and status = 'running' and committed_at is null and stop_requested_at is null
           and run_expires_at > now() and work_item_id is distinct from ${workId}::uuid
-          and conversation_id = ${work.conversationId}::uuid
+          and (conversation_id = ${work.conversationId}::uuid or (${school}
+            and exists(select 1 from agent_school_work_items s where s.work_item_id = ${workId}::uuid and s.user_id = ${userId}::uuid)))
+          and (${school} or not exists(select 1 from agent_school_work_items s where s.work_item_id = ${workId}::uuid))
+          and not exists(select 1 from agent_school_work_items origin where origin.work_item_id = agent_tasks.work_item_id)
         for update
       ), bumped as (
         update agent_work_items set revision = revision + 1
@@ -163,14 +245,43 @@ export class AgentWorksService {
     return row
   }
 
-  async recent(userId: string, conversationId: string, workItemId?: string) {
+  async recent(userId: string, conversationId: string | null, workItemId?: string) {
     const rows = await this.deps.db
-      .select()
+      .select({
+        id: agentTasks.id,
+        conversationId: agentTasks.conversationId,
+        workItemId: agentTasks.workItemId,
+        workRevision: agentTasks.workRevision,
+        source: agentTasks.source,
+        status: agentTasks.status,
+        superseded: agentTasks.superseded,
+        committedAt: agentTasks.committedAt,
+        stopRequestedAt: agentTasks.stopRequestedAt,
+        messages: agentTasks.messages,
+        summary: agentTasks.summary,
+        memoryVersions: agentTasks.memoryVersions,
+        plan: sql<typeof agentTasks.$inferSelect.plan>`case when ${agentTasks.status} = 'preview'
+          then ${agentTasks.plan} end`,
+        changedEventIds: sql<
+          string[]
+        >`coalesce((select jsonb_agg(item.value->'after'->>'id' order by item.position)
+          from jsonb_array_elements(${agentTasks.changes}) with ordinality item(value, position)), '[]'::jsonb)`,
+        automationDraft: workItemId ? agentTasks.automationDraft : sql<null>`null`,
+        automationIndex: sql<{ draftId: string; ruleId: string | null } | null>`case
+          when ${agentTasks.automationDraft} is not null then jsonb_build_object(
+            'draftId', ${agentTasks.automationDraft}->>'id',
+            'ruleId', (select r.id from agent_automation_rules r where r.user_id = ${agentTasks.userId}
+              and r.id = (${agentTasks.automationDraft}->>'id')::uuid)) end`,
+        schoolAssignment: sql<AgentAssignmentSource | null>`(select jsonb_build_object(
+          'kind', 'elearning_assignment', 'courseId', s.course_id, 'assignmentId', s.assignment_id)
+          from agent_school_work_items s
+          where s.work_item_id = ${agentTasks.workItemId} and s.user_id = ${agentTasks.userId})`,
+      })
       .from(agentTasks)
       .where(
         and(
           eq(agentTasks.userId, userId),
-          eq(agentTasks.conversationId, conversationId),
+          conversationId ? eq(agentTasks.conversationId, conversationId) : undefined,
           workItemId ? eq(agentTasks.workItemId, workItemId) : undefined,
         ),
       )
@@ -179,38 +290,91 @@ export class AgentWorksService {
     return rows.map((row) => ({
       ...row,
       committedAt: row.committedAt?.toISOString() ?? null,
-      changedEventIds: row.changes?.map((change) => change.after.id) ?? [],
     }))
   }
 
   async history(userId: string, workItemId: string) {
-    const work = await this.get(userId, workItemId)
-    return this.recent(userId, work.conversationId, workItemId)
+    await this.get(userId, workItemId)
+    return this.recent(userId, null, workItemId)
   }
 
-  /** 关键用户要求不依赖摘要或最近若干条的裁剪。 */
-  async requirements(userId: string, workItemId: string) {
-    await this.get(userId, workItemId)
-    const rows = await this.deps.db
-      .select({ id: agentTasks.id, messages: agentTasks.messages })
-      .from(agentTasks)
-      .where(and(eq(agentTasks.userId, userId), eq(agentTasks.workItemId, workItemId)))
-      .orderBy(agentTasks.createdAt, agentTasks.id)
-    const seen = new Set<string>()
-    const requirements = rows.flatMap((row) =>
-      row.messages
-        .filter((message) => {
-          if (message.role !== 'user' || seen.has(message.requestId)) return false
-          seen.add(message.requestId)
-          return true
-        })
-        .map((message) => ({ taskId: row.id, requestId: message.requestId, text: message.text })),
-    )
-    if (JSON.stringify(requirements).length > 20_000)
-      throw new ValidationError(
-        '当前事项原始要求超过上下文预算，须拆分工作范围；未用摘要替代或截断',
-        { workItemId },
+  async schoolState(userId: string, workId: string, taskId: string, source: AgentAssignmentSource) {
+    const { courseId, assignmentId } = source
+    const result = await this.deps.db.execute(sql`
+      with previous as (
+        select id, work_revision from agent_tasks
+        where user_id = ${userId}::uuid and work_item_id = ${workId}::uuid and id <> ${taskId}::uuid
+      ), submissions as (
+        select s.* from agent_school_submissions s join previous t on t.id = s.task_id
+        where s.user_id = ${userId}::uuid and s.definition->'source'->>'courseId' = ${courseId}
+          and s.definition->'source'->>'assignmentId' = ${assignmentId}
+      ), files as (
+        select a.id, a.created_at, a.name, e.device_id, e.spec, e.work_revision
+        from agent_artifacts a join agent_executions e
+          on e.id = a.execution_id and e.user_id = a.user_id and e.attempt_id = a.run_token
+        where a.user_id = ${userId}::uuid and e.work_item_id = ${workId}::uuid and a.state = 'saved'
+          and e.status = 'succeeded' and e.spec->'operation'->>'type' = 'publish_file'
+          and e.work_revision in (select work_revision from previous)
+      ), processed_versions as (
+        select s.id, s.created_at, s.definition->'inputSnapshot'->>'version' as version from submissions s
+        union all
+        select m.id, m.created_at, m.detail->'inputSnapshot'->>'version'
+        from agent_materials m join previous t on t.id = m.task_id
+        where m.user_id = ${userId}::uuid and m.deleted_at is null
+          and m.detail->>'courseId' = ${courseId} and m.detail->>'assignmentId' = ${assignmentId}
+          and exists(select 1 from files f where f.work_revision = t.work_revision and f.created_at >= m.created_at)
       )
-    return requirements
+      select
+        (select version from processed_versions where version is not null
+          order by created_at desc, id desc limit 1) as "previousInputVersion",
+        (select jsonb_build_object('taskId', t.id, 'summary', t.summary, 'status', t.status)
+          from agent_tasks t join previous p on p.id = t.id
+          where t.status in ('verified', 'needs_input') and t.summary is not null
+            and not ${hasStaleMemoryVersions(sql`t.memory_versions`, sql`t.user_id`)}
+          order by t.created_at desc, t.id desc limit 1) as "priorResult",
+        (select jsonb_build_object('id', s.id, 'status', s.status, 'updatedAt', s.updated_at, 'inputVersion', s.definition->'inputSnapshot'->>'version', 'files', (
+          select jsonb_agg(f->>'name') from jsonb_array_elements(s.files) f
+        )) from submissions s
+          order by s.created_at desc, s.id desc limit 1) as "previousSubmission",
+        coalesce((select jsonb_agg(item order by created_at desc, id desc) from (
+          select f.created_at, f.id, jsonb_build_object('artifactId', f.id, 'name', f.name, 'path', f.spec->'operation'->>'path',
+            'workspace', f.spec->'workspace'->>'path', 'deviceId', f.device_id) as item
+          from files f order by f.created_at desc, f.id desc limit 3
+        ) recent_files), '[]'::jsonb) as "previousFiles"
+    `)
+    return result.rows[0]!
+  }
+
+  /** 最近要求优先，超出预算的原话可继续按页读取。 */
+  async requirements(userId: string, workItemId: string, offset: number, budget: number) {
+    type Requirement = { taskId: string; requestId: string; text: string }
+    const result = await this.deps.db.execute(sql`
+      select "taskId", "requestId", text from (
+        select distinct on (m.value->>'requestId') t.id as "taskId", m.value->>'requestId' as "requestId",
+          m.value->>'text' as text, t.created_at, m.ordinality
+        from agent_tasks t cross join lateral jsonb_array_elements(t.messages) with ordinality m
+        where t.user_id = ${userId}::uuid and t.work_item_id = ${workItemId}::uuid and m.value->>'role' = 'user'
+        order by m.value->>'requestId', t.created_at, t.id, m.ordinality
+      ) originals order by created_at desc, "taskId" desc, ordinality desc
+      limit 33 offset ${offset}
+    `)
+    const rows = result.rows as Requirement[]
+    const requirements: (Requirement | (Omit<Requirement, 'text'> & { detailsOmitted: true }))[] =
+      []
+    let remaining = budget - 2
+    for (const row of rows.slice(0, 32)) {
+      const { text, ...ids } = row
+      const entry =
+        JSON.stringify(row).length > 20_000 ? { ...ids, detailsOmitted: true as const } : row
+      const size = JSON.stringify(entry).length + 1
+      if (size > remaining) break
+      requirements.push(entry)
+      remaining -= size
+    }
+    return {
+      requirements: requirements.reverse(),
+      nextRequirementsOffset:
+        rows.length > requirements.length ? offset + requirements.length : null,
+    }
   }
 }

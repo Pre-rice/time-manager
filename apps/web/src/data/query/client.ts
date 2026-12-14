@@ -1090,11 +1090,26 @@ export function createQueryClient(options: CreateQueryClientOptions): QueryClien
   // ── 对外实现 ────────────────────────────────────────────────────────────
 
   const client: QueryClient = {
+    feishu: {
+      settings: (opts) => assistantCall(() => source.feishu.settings(opts)),
+      authorize: (opts) => assistantCall(() => source.feishu.authorize(opts)),
+      groups: (pageToken, opts) => assistantCall(() => source.feishu.groups(pageToken, opts)),
+      subscribe: (groupId, mode, opts) =>
+        assistantCall(() => source.feishu.subscribe(groupId, mode, opts)),
+      unsubscribe: (groupId, opts) => assistantCall(() => source.feishu.unsubscribe(groupId, opts)),
+      disconnect: (opts) => assistantCall(() => source.feishu.disconnect(opts)),
+    },
     assistant: {
+      confirmSchoolIntake: (id, cardId, opts) =>
+        assistantCall(() => source.assistant.confirmSchoolIntake(id, cardId, opts)),
+      confirmFeishuChange: (id, draftId, opts) =>
+        assistantCall(() => source.assistant.confirmFeishuChange(id, draftId, opts)),
       schoolInventory: (termId, inventoryId, offset, opts) =>
         assistantCall(() => source.assistant.schoolInventory(termId, inventoryId, offset, opts)),
-      schoolSubmission: (taskId, id, action, updatedAt, opts) =>
-        assistantCall(() => source.assistant.schoolSubmission(taskId, id, action, updatedAt, opts)),
+      schoolSubmission: (id, action, updatedAt, opts) =>
+        assistantCall(() => source.assistant.schoolSubmission(id, action, updatedAt, opts)),
+      openSchoolFile: (grant, opts) =>
+        assistantCall(() => source.assistant.openSchoolFile(grant, opts)),
       conversations: (opts) => assistantCall(() => source.assistant.conversations(opts)),
       createConversation: (input, opts) =>
         assistantCall(() => source.assistant.createConversation(input, opts)),
@@ -1119,6 +1134,8 @@ export function createQueryClient(options: CreateQueryClientOptions): QueryClien
       get: (id, opts) => assistantCall(() => source.assistant.get(id, opts)),
       revise: (id, input, opts) => assistantCall(() => source.assistant.revise(id, input, opts)),
       apply: (id, version, opts) => assistantCall(() => source.assistant.apply(id, version, opts)),
+      dismiss: (id, version, opts) =>
+        assistantCall(() => source.assistant.dismiss(id, version, opts)),
       edit: (id, input, opts) => assistantCall(() => source.assistant.edit(id, input, opts)),
       stop: (id, opts) => assistantCall(() => source.assistant.stop(id, opts)),
       undo: (id, opts) => assistantCall(() => source.assistant.undo(id, opts)),

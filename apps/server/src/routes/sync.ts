@@ -20,11 +20,10 @@ import type { AppVariables } from '../types.js'
  * `{ jobRunId, status, alreadyRunning }`，客户端据此立刻拿到一个 `jobRunId`，
  * 然后去轮询 `GET /sync/status` 看「上次什么时候、成没成、为什么没成」。
  *
- * 所以这个端点的 handler **不等抓取跑完**：
+ * 全量抓取在后台运行。若已有只查 eLearning 的运行，先等它释放同账号租约：
  *
  *   1. 照常抢锁（带租约的幂等锁，`JobsService.acquire`）；
- *   2. 已有同 kind 的运行在跑 → 原样告诉用户 `alreadyRunning: true`，
- *      **不静默排队、也不假装开始**（这条一直如此，本次没有改动）；
+ *   2. 已有全量同步在跑 → 返回 `alreadyRunning: true`；
  *   3. 抢到锁 → 把真实抓取丢进后台跑，立刻返回 `status: 'running'`。
  *
  * 为什么不等它跑完再返回：一次完整抓取是**几十秒**（6 步 CAS 认证 + 三个页面），

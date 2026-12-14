@@ -10,6 +10,7 @@ import {
   ValidationError,
   AgentExecutionError,
 } from '../lib/errors.js'
+import { FeishuApiError } from '../services/feishu/api.js'
 
 /**
  * 路由层共用的三件小事：校验失败的统一 400、领域错误的统一映射、取当前用户 id。
@@ -96,6 +97,15 @@ export type ServiceErrorResponse =
 export function handleServiceError(c: Context, cause: unknown): ServiceErrorResponse {
   const json = (body: ApiError, status: 400 | 401 | 404 | 409 | 502): ServiceErrorResponse =>
     c.json(body, status) as unknown as ServiceErrorResponse
+
+  if (cause instanceof FeishuApiError)
+    return json({
+      error: {
+        code: 'feishu_api_error',
+        message: cause.message,
+        details: { status: cause.status, code: cause.code, logId: cause.logId },
+      },
+    }, 502)
 
   if (cause instanceof ValidationError) {
     return json(

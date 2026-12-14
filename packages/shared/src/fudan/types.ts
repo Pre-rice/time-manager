@@ -128,6 +128,8 @@ export interface FudanSemester {
 
 /** 一场考试 */
 export interface FudanExam {
+  /** 教务接口的教学班记录 ID，用于追踪同一项考核的改期。 */
+  lessonId: string
   /** 考试名称，如 `高等数学 A 考试` */
   title: string
   /** 考试开始的 UTC 时刻 */
@@ -145,18 +147,20 @@ export interface FudanExam {
   timeRangeRaw: string
 }
 
-/**
- * 「教务给了考试相关时间，但不足以建成一条日程」的条目。
- *
- * 真实数据里确实存在：体育课与慕课**只给了论文/作业提交截止时间**、
- * 没给考试开始时间（`examStartDate` 为 `null`、`examEndDate` 有值）。
- * 把它建成「某时刻开始的一条日程」就是我们**编**了一个开始时间 ——
- * 铁律禁止。所以这类条目**不生成日程**，但**必须显式报出去**，
- * 由服务端写进 `ingest_failures`（可见），而不是静默丢掉。
- */
+/** 教务明确标注为「论文」的课程考核。 */
+export interface FudanPaper {
+  lessonId: string
+  courseName: string
+  deadline: Date | null
+  remark: string | null
+}
+
+/** 有考试相关时间，但缺少建日程所需时间的考试，由服务端记录失败。 */
 export interface FudanUnscheduledExam {
   lessonId: string
   courseName: string
+  startRaw?: string | null
+  endRaw?: string | null
   /** 为什么不建：给人看的一句话 */
   reason: string
   /** 原始字段内容 —— 铁律要求把原文交出来 */

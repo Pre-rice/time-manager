@@ -245,7 +245,7 @@ describe.skipIf(!hasDatabase)('网页原件的真实HTTP、配额与消息绑定
     })
     const input = {
       requestId: randomUUID(),
-      message: '请处理附件',
+      message: '把这周概率论作业做了，我审核后自己交。',
       mode: 'execute' as const,
       executionTarget: null,
       attachments: [file.id],

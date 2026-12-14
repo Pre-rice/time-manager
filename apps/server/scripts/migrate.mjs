@@ -13,16 +13,26 @@
  *   不支持会话级特性，DDL 在其下可能失败。
  * - **运行时查询用 pooler**（`DATABASE_URL`）：见 src/db/client.ts。
  *
- * 用法：node --env-file=../../.env scripts/migrate.mjs
+ * `pnpm db:migrate` 在未指定数据库时读取仓库根目录 `.env`。
+ * 如已在进程环境指定数据库，迁移地址也必须来自该环境，不能混用仓库配置。
  */
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import pg from 'pg'
+import { loadEnvFile } from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { dirname, resolve } from 'node:path'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const migrationsFolder = resolve(here, '..', 'src', 'db', 'migrations')
+
+if (
+  process.argv.includes('--local-env') &&
+  process.env.DATABASE_URL === undefined &&
+  process.env.DATABASE_URL_MIGRATE === undefined
+) {
+  loadEnvFile(resolve(here, '..', '..', '..', '.env'))
+}
 
 const url = process.env.DATABASE_URL_MIGRATE
 if (!url) {
@@ -30,10 +40,10 @@ if (!url) {
   process.exit(1)
 }
 
-const host = new URL(url).hostname
+const target = new URL(url)
 console.log(`迁移目录：${migrationsFolder}`)
-console.log(`目标主机：${host}`)
-if (host.includes('-pooler')) {
+console.log(`目标数据库：${target.host}${target.pathname}`)
+if (target.hostname.includes('-pooler')) {
   console.error('⚠️ 连接串带 -pooler：迁移应当用直连串（PgBouncer 事务池不支持会话级特性）')
   process.exit(1)
 }

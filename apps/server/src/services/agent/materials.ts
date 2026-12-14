@@ -1,14 +1,24 @@
 import { randomUUID } from 'node:crypto'
-import { and, eq, isNull, sql, type SQL } from 'drizzle-orm'
+import { isDeepStrictEqual } from 'node:util'
+import { and, eq, isNull, like, or, sql, type SQL } from 'drizzle-orm'
 import { tool } from 'ai'
 import { z } from 'zod'
-import { agentArtifactSchema, type AgentArtifact } from '@tm/shared/contracts'
+import { formatBusinessDateTime } from '@tm/shared'
+import {
+  agentArtifactSchema,
+  type AgentArtifact,
+  type AgentAssignmentSource,
+} from '@tm/shared/contracts'
 import {
   ELEARNING_TARGET,
   fetchWithElearningSession,
   type FudanSession,
 } from '@tm/shared/elearning/fetch'
-import { parseAssignmentFile, parseAssignmentMaterial } from '@tm/shared/elearning/materials'
+import {
+  parseAssignmentFile,
+  parseAssignmentFileVersion,
+  parseAssignmentMaterial,
+} from '@tm/shared/elearning/materials'
 import { agentArtifacts, agentMaterials, agentTasks, tasks } from '../../db/schema.js'
 import { NotFoundError, StateConflictError, ValidationError } from '../../lib/errors.js'
 import { SemestersService } from '../semesters.js'
@@ -23,7 +33,8 @@ import type { AppDeps } from '../../types.js'
 import { executionTransaction } from './devices.js'
 import { withSchoolSession } from './school.js'
 import { automationGuard } from './automationPolicy.js'
-import { AgentAutomationSources } from './automationSources.js'
+import { AgentAutomationSources, readAssignmentSnapshot } from './automationSources.js'
+import type { AgentContext } from './context.js'
 
 type Run = {
   taskId: string
@@ -111,6 +122,48 @@ export class AgentMaterialsService {
     return row
   }
 
+  async submissionSource(userId: string, taskId: string, materialId: string) {
+    return (await this.schoolReference(userId, taskId, materialId)).source
+  }
+
+  async schoolReference(userId: string, taskId: string, materialId: string) {
+    const material = await this.material(userId, materialId)
+    if (material.taskId !== taskId) throw new NotFoundError('本轮作业资料', materialId)
+    return {
+      source: {
+        kind: 'elearning_assignment' as const,
+        courseId: material.detail.courseId,
+        assignmentId: material.detail.assignmentId,
+      },
+      version: material.detail.inputSnapshot?.version ?? null,
+    }
+  }
+
+  async submissionVersion(userId: string, taskId: string, source: AgentAssignmentSource) {
+    const rows = await this.deps.db
+      .select({ detail: agentMaterials.detail, deletedAt: agentMaterials.deletedAt })
+      .from(agentMaterials)
+      .where(
+        and(
+          eq(agentMaterials.userId, userId),
+          eq(agentMaterials.taskId, taskId),
+          sql`${agentMaterials.detail}->>'courseId' = ${source.courseId}`,
+          sql`${agentMaterials.detail}->>'assignmentId' = ${source.assignmentId}`,
+        ),
+      )
+    if (!rows.length) return null
+    const version = rows[0]?.detail.inputSnapshot?.version
+    if (
+      !version ||
+      rows.some((row) => row.deletedAt || row.detail.inputSnapshot?.version !== version)
+    )
+      throw new StateConflictError(
+        '本轮作业资料缺少有效的版本记录，请保留已有成果并在新一轮重新获取原件',
+        {},
+      )
+    return version
+  }
+
   private async reconcile(userId: string) {
     if (this.reconciledUsers.has(userId)) return
     const abandoned = await this.deps.db
@@ -150,7 +203,7 @@ export class AgentMaterialsService {
   async read(userId: string, id: string, offset = 0) {
     const row = await this.material(userId, id)
     await this.reconcile(userId)
-    const { text, files, unresolved, ...detail } = row.detail
+    const { text, files, unresolved, inputSnapshot: _snapshot, ...detail } = row.detail
     const artifacts = await this.deps.db
       .select()
       .from(agentArtifacts)
@@ -192,7 +245,7 @@ export class AgentMaterialsService {
   async references(userId: string, id: string, offset: number) {
     const row = await this.material(userId, id)
     await this.reconcile(userId)
-    const { text: _text, ...manifest } = row.detail
+    const { text: _text, inputSnapshot: _snapshot, ...manifest } = row.detail
     const artifacts = await this.deps.db
       .select()
       .from(agentArtifacts)
@@ -209,7 +262,7 @@ export class AgentMaterialsService {
 
   async acquire(userId: string, target: string, run: Run) {
     await this.active(userId, run)
-    await new AgentAutomationSources(this.deps).checkTask(userId, run.taskId, run.signal)
+    const sources = new AgentAutomationSources(this.deps)
     let courseId: string | undefined
     let assignmentId: string | undefined
     if (target.startsWith('https://')) {
@@ -221,17 +274,23 @@ export class AgentMaterialsService {
       if (!match) throw new ValidationError('请提供 eLearning 作业原链接', null)
       ;[, courseId, assignmentId] = match
     }
-    const owned = await this.deps.db
-      .select({ id: tasks.id, externalId: tasks.externalId })
+    const [owned] = await this.deps.db
+      .select({ externalId: tasks.externalId })
       .from(tasks)
-      .where(and(eq(tasks.userId, userId), eq(tasks.source, 'elearning'), isNull(tasks.deletedAt)))
-    const match = owned.find(
-      (row) =>
-        row.id === target ||
-        row.externalId === target ||
-        (courseId && row.externalId?.endsWith(`|${courseId}|${assignmentId}`)),
-    )
-    let sourceId = match?.externalId
+      .where(
+        and(
+          eq(tasks.userId, userId),
+          eq(tasks.source, 'elearning'),
+          isNull(tasks.deletedAt),
+          or(
+            eq(tasks.externalId, target),
+            sql`${tasks.id}::text = ${target}`,
+            courseId ? like(tasks.externalId, `%|${courseId}|${assignmentId}`) : undefined,
+          ),
+        ),
+      )
+      .limit(1)
+    let sourceId = owned?.externalId
     if (sourceId) {
       const parts = /^elearning\|(\d+)\|(\d+)\|(\d+)$/.exec(sourceId)
       if (!parts) throw new ValidationError('同步作业来源标识格式异常', { sourceId })
@@ -248,7 +307,10 @@ export class AgentMaterialsService {
             isNull(agentMaterials.deletedAt),
           ),
         )
-      if (existing) return this.read(userId, existing.id)
+      if (existing) {
+        await sources.checkTask(userId, run.taskId, run.signal)
+        return this.read(userId, existing.id)
+      }
     }
     if (!courseId || !assignmentId)
       throw new ValidationError('未找到指定作业，请先查询同步待办或提供原链接', null)
@@ -270,12 +332,18 @@ export class AgentMaterialsService {
         `${session.target.baseUrl}/api/v1/courses/${courseId}/assignments/${assignmentId}?include[]=submission`,
         '读取教师作业正文',
       )
-      await new AgentAutomationSources(this.deps).checkMaterial(userId, run.taskId, session, raw)
-      const parsed = parseAssignmentMaterial(raw, {
+      const source = {
+        kind: 'elearning_assignment' as const,
         courseId: courseId!,
         assignmentId: assignmentId!,
-        baseUrl: session.target.baseUrl,
-      })
+      }
+      const parsed = parseAssignmentMaterial(raw, { ...source, baseUrl: session.target.baseUrl })
+      const automationSnapshot = await sources.checkMaterial(userId, run.taskId, session, raw)
+      const inputSnapshot =
+        automationSnapshot ??
+        (parsed.detail.submissionTypes.includes('online_upload')
+          ? (await readAssignmentSnapshot(session, source, raw)).snapshot
+          : undefined)
       // 在分页前脱敏，避免凭据恰好跨页时泄露。
       parsed.detail.text = scrub(parsed.detail.text)
       parsed.detail.title = scrub(parsed.detail.title)
@@ -292,9 +360,9 @@ export class AgentMaterialsService {
               userId: sql<string>`${userId}::uuid`.as('user_id'),
               taskId: sql<string>`${run.taskId}::uuid`.as('task_id'),
               sourceId: sql<string>`${sourceId}`.as('source_id'),
-              detail: sql<typeof parsed.detail>`${JSON.stringify(parsed.detail)}::jsonb`.as(
-                'detail',
-              ),
+              detail: sql<
+                typeof agentMaterials.$inferSelect.detail
+              >`${JSON.stringify({ ...parsed.detail, inputSnapshot })}::jsonb`.as('detail'),
               createdAt: sql<Date>`now()`.as('created_at'),
               deletedAt: sql<Date | null>`null::timestamptz`.as('deleted_at'),
             })
@@ -452,7 +520,24 @@ export class AgentMaterialsService {
         )
       const raw = await readMetadata()
       const sources = new AgentAutomationSources(this.deps)
-      await sources.checkFile(userId, run.taskId, fileId, async () => raw, run.signal)
+      const checkVersion = async (read: () => Promise<unknown>) => {
+        const snapshot = material.detail.inputSnapshot
+        if (!snapshot) return sources.checkFile(userId, run.taskId, fileId, read, run.signal)
+        const current = await read()
+        if (
+          !isDeepStrictEqual(
+            snapshot.fileVersions.find((file) => file.id === fileId),
+            parseAssignmentFileVersion(current, fileId),
+          )
+        ) {
+          await sources.checkFile(userId, run.taskId, fileId, async () => current, run.signal)
+          throw new StateConflictError(
+            '作业要求或附件版本已变化，请保留已有成果并在新一轮核对新版',
+            {},
+          )
+        }
+      }
+      await checkVersion(async () => raw)
       const metadata = parseAssignmentFile(raw, fileId)
       return this.save(
         userId,
@@ -472,7 +557,7 @@ export class AgentMaterialsService {
             consume,
             this.deps.materialExternalFetch,
           )
-          await sources.checkFile(userId, run.taskId, fileId, readMetadata, run.signal)
+          await checkVersion(readMetadata)
           return result
         },
       )
@@ -527,8 +612,18 @@ export class AgentMaterialsService {
   }
 }
 
-export function createMaterialTools(deps: AppDeps, userId: string, run: Run) {
+export function createMaterialTools(
+  deps: AppDeps,
+  userId: string,
+  run: Run,
+  schoolWork?: (
+    source: AgentAssignmentSource,
+    version: string | null,
+  ) => ReturnType<AgentContext['schoolWork']>,
+) {
   const service = new AgentMaterialsService(deps)
+  const localTime = (value: string | null) =>
+    value === null ? null : formatBusinessDateTime(deps.tz.toBusinessDateTime(new Date(value)))
   const execute = async <T>(work: () => Promise<T>) => {
     run.assertActive()
     const value = await work()
@@ -540,9 +635,37 @@ export function createMaterialTools(deps: AppDeps, userId: string, run: Run) {
   return {
     get_assignment: tool({
       description:
-        '获取指定 eLearning 作业的教师正文快照、直接附件与未获取引用。target 为真实同步待办id、externalId或作业原链接；同轮重复调用复用快照。附件尚未读内容。正文nextOffset非空须续读；manifestOmitted须分页读取引用。',
-      inputSchema: z.strictObject({ target: z.string().min(1).max(500) }),
-      execute: ({ target }) => execute(() => service.acquire(userId, target, run)),
+        '获取指定 eLearning 作业的教师正文快照、直接附件与未获取引用。target 为真实同步待办id、externalId或作业原链接。报告截止与锁定时间时直接使用业务时区中的 dueAtLocal 与 lockAtLocal。手动开始、继续完成、修改或准备提交一份作业时传 work=true，按精确学校标识关联原事项并返回原要求、成果及审核状态；纯查询或自动规则不传。priorResult是该事项的旧结果摘要，可按taskId回看，文件和提交以真实状态为准。inputChanged=true 时，仅在本条明确授权按新版继续才处理，否则报告变化并保留旧成果。返回的materialId可用于下载和准备提交；正文nextOffset非空须续读；manifestOmitted须分页读取引用。',
+      inputSchema: z.strictObject({
+        target: z.string().min(1).max(500),
+        ...(schoolWork ? { work: z.boolean().optional() } : {}),
+      }),
+      execute: ({ target, work }) =>
+        execute(async () => {
+          const material = await service.acquire(userId, target, run)
+          const result = {
+            ...material,
+            materialId: material.id,
+            dueAtLocal: localTime(material.dueAt),
+            lockAtLocal: localTime(material.lockAt),
+            timezone: deps.tz.tzid,
+          }
+          if (!work || !schoolWork) return result
+          const { source, version } = await service.schoolReference(userId, run.taskId, material.id)
+          const { context, ...state } = await schoolWork(source, version)
+          if (
+            JSON.stringify({ ...result, schoolWork: state, workContext: context }).length <= 24_000
+          )
+            return { ...result, schoolWork: state, workContext: context }
+          return {
+            ...result,
+            ...(JSON.stringify({ ...result, schoolWork: state }).length <= 23_500
+              ? {}
+              : { text: '', nextOffset: 0 }),
+            schoolWork: state,
+            workContextOmitted: true,
+          }
+        }),
     }),
     read_assignment: tool({
       description:
@@ -561,7 +684,7 @@ export function createMaterialTools(deps: AppDeps, userId: string, run: Run) {
     }),
     download_assignment_file: tool({
       description:
-        '持久下载作业正文直接引用的指定Canvas附件，独立等待并核验后续接，返回本应用鉴权下载链接；每个文件单独调用，只保存原件，不读取附件内部。失败文件不能当作保存成功。',
+        '持久下载作业正文直接引用的指定Canvas附件，每个文件单独调用。成功返回原件artifactId和鉴权downloadUrl；调用import_artifact时直接使用返回的artifactId。下载只保存原件，不读取附件内部。',
       inputSchema: downloadAssignmentFileSchema,
       outputSchema: z.unknown(),
     }),

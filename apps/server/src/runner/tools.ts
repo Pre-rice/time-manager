@@ -1,8 +1,22 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { createReadStream, openSync, closeSync } from 'node:fs'
-import { mkdir, open, readdir, realpath, stat, rename, rm, link } from 'node:fs/promises'
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { execFile } from 'node:child_process'
+import { createReadStream, openSync, closeSync, existsSync } from 'node:fs'
+import {
+  mkdir,
+  mkdtemp,
+  open,
+  readFile,
+  readdir,
+  realpath,
+  stat,
+  rename,
+  rm,
+  link,
+} from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
+import { promisify } from 'node:util'
 import type { AgentExecutionSpec, AgentToolPolicy } from '@tm/shared/contracts'
 
 type LocalSpec = Extract<AgentExecutionSpec, { kind: 'local_tool' }>
@@ -11,10 +25,12 @@ export type ToolEnvironment = {
   workspace: string
   stateDirectory: string
   skillRoots: string[]
+  bundledSkillRoot?: string
   receiveArtifact?: (
     signal: AbortSignal,
   ) => Promise<{ stream: ReadableStream<Uint8Array>; size: number; sha256: string }>
   approvedPath?: string
+  commandSandbox?: () => ReturnType<typeof createCommandSandbox>
 }
 
 const errorText = (cause: unknown) => (cause instanceof Error ? cause.message : String(cause))
@@ -52,7 +68,9 @@ export async function toolPath(environment: ToolEnvironment, value: string, writ
     (/(^\\\\[?.]\\|(^|[\\/])(?:con|prn|aux|nul|com\d|lpt\d)(?:\.|$))/i.test(value) ||
       value.replace(/^[a-z]:[\\/]/i, '').includes(':'))
   )
-    throw new LocalToolError('拒绝设备路径、保留文件名和备用数据流', 'permission')
+    throw new Error(
+      '文件路径格式无效：请使用正常绝对路径或工作区相对路径，不能使用设备路径、保留文件名或备用数据流',
+    )
   const target = await canonical(resolve(environment.workspace, value))
   if (write && environment.policy.fileAccess === 'read-only' && environment.approvedPath !== target)
     throw new LocalToolError('当前授权只读，不能写入文件', 'permission', true, target)
@@ -130,7 +148,9 @@ export async function readToolFile(
 
 async function skills(environment: ToolEnvironment, signal: AbortSignal) {
   const found: { name: string; path: string; source: string }[] = []
-  for (const root of environment.skillRoots) {
+  const { skillRoots, bundledSkillRoot } = environment
+  const roots = bundledSkillRoot ? [...skillRoots, bundledSkillRoot] : skillRoots
+  for (const [index, root] of roots.entries()) {
     signal.throwIfAborted()
     let entries
     try {
@@ -142,6 +162,8 @@ async function skills(environment: ToolEnvironment, signal: AbortSignal) {
     for (const entry of entries) {
       signal.throwIfAborted()
       if (!entry.isDirectory()) continue
+      // 自定义技能沿用原有发现规则，同名时不附加内置版本。
+      if (index >= skillRoots.length && found.some(({ name }) => name === entry.name)) continue
       const path = join(root, entry.name, 'SKILL.md')
       try {
         if ((await stat(path)).isFile()) found.push({ name: entry.name, path, source: root })
@@ -154,16 +176,59 @@ async function skills(environment: ToolEnvironment, signal: AbortSignal) {
   return found.sort((a, b) => a.name.localeCompare(b.name) || a.source.localeCompare(b.source))
 }
 
+/** 在指定工作区复用 DSH 的授权和私有临时目录；调用方负责销毁。 */
+export async function createCommandSandbox(
+  workspaceRoot: string,
+  mode: 'read-only' | 'workspace-write',
+  sessionId?: string,
+) {
+  const [{ Context }, { LocalSandboxProvider }] = await Promise.all([
+    import('@deepseek-ai/cordis'),
+    import('@deepseek-ai/dsh-sandbox-local'),
+  ])
+  const ctx = new Context()
+  const policy = {
+    mode,
+    workspaceRoot,
+    ...(sessionId === undefined
+      ? {}
+      : {
+          sessionId: sessionId as NonNullable<
+            Parameters<typeof ctx.sandbox.confine>[1]['sessionId']
+          >,
+        }),
+  }
+  ctx.provide('sandboxPolicy', { defaultMode: mode, resolve: () => policy })
+  try {
+    await ctx.plugin(LocalSandboxProvider, {})
+  } catch (cause) {
+    await ctx.fiber.dispose()
+    throw cause
+  }
+  return {
+    confine: (argv: string[]) => ctx.sandbox.confine(argv, policy),
+    async temporaryDirectory() {
+      // DSH 的 Windows 启动参数携带这次会话的私有目录和独立写入能力。
+      const { argv } = ctx.sandbox.confine([], policy)
+      const flags = argv.slice(0, argv.indexOf('--'))
+      const path = flags[flags.indexOf('--temp') + 1]
+      if (!flags.includes('--temp') || !flags.includes('--temp-write-sid') || !path)
+        throw new Error('本次设备执行没有可复用的私有临时目录')
+      const [directory, root] = await Promise.all([realpath(path), realpath(tmpdir())])
+      if (!within(root, directory) || relative(root, directory) === '')
+        throw new Error('DSH 临时目录没有位于系统临时目录的独立子目录中')
+      return directory
+    },
+    dispose: () => ctx.fiber.dispose(),
+  }
+}
+
 /** 只在runner动态加载原生模块，API与共享包不加载Windows依赖。 */
 async function command(environment: ToolEnvironment, spec: LocalSpec, signal: AbortSignal) {
   if (spec.operation.type !== 'run_command') throw new Error('命令参数类型错误')
   if (process.platform !== 'win32')
     throw new Error('此平台尚无通过验收的完整进程范围适配，不降级执行')
-  const [native, { Context }, { LocalSandboxProvider }] = await Promise.all([
-    import('@deepseek-ai/dsh-win32-process'),
-    import('@deepseek-ai/cordis'),
-    import('@deepseek-ai/dsh-sandbox-local'),
-  ])
+  const native = await import('@deepseek-ai/dsh-win32-process')
   const api = native.loadWin32ProcessBindings()
   native.probeCurrentTokenJobSupport(api)
   const cwd = await toolPath(environment, spec.operation.cwd ?? '.')
@@ -171,27 +236,32 @@ async function command(environment: ToolEnvironment, spec: LocalSpec, signal: Ab
   const fullAccess =
     environment.policy.fileAccess === 'full-access' ||
     spec.approval?.scope === 'command:full-access'
-  if (!fullAccess && !within(environment.workspace, cwd))
+  if (!fullAccess && !within(environment.workspace, cwd)) {
+    // 免审批模式下不能扩大范围。命令尚未启动，允许模型修正参数后在原授权内继续。
+    if (environment.policy.approval === 'never')
+      throw new Error('工作目录超出已授权工作区。命令未启动，请省略cwd或选择工作区内的子目录。')
     throw new LocalToolError(
       '命令工作目录超出指定工作区，不能通过cwd扩大授权',
       'permission',
       true,
       'command:full-access',
     )
-  const ctx = new Context()
-  const policy = {
-    mode:
-      environment.policy.fileAccess === 'read-only'
-        ? ('read-only' as const)
-        : ('workspace-write' as const),
-    workspaceRoot: environment.workspace,
   }
-  ctx.provide('sandboxPolicy', { defaultMode: policy.mode, resolve: () => policy })
+  const shared =
+    !fullAccess && environment.policy.fileAccess === 'workspace-write'
+      ? environment.commandSandbox
+      : undefined
+  let sandbox: Awaited<ReturnType<typeof createCommandSandbox>> | undefined
   let job: ReturnType<typeof native.spawnCurrentTokenJobProcess> | undefined
   let processClosed = false
   let ended = false
   try {
-    await ctx.plugin(LocalSandboxProvider, {})
+    if (!fullAccess)
+      sandbox = await (shared?.() ??
+        createCommandSandbox(
+          environment.workspace,
+          environment.policy.fileAccess === 'read-only' ? 'read-only' : 'workspace-write',
+        ))
     const shell = join(
       process.env['SystemRoot'] ?? 'C:\\Windows',
       'System32',
@@ -214,9 +284,7 @@ async function command(environment: ToolEnvironment, spec: LocalSpec, signal: Ab
       '-Command',
       script,
     ]
-    const confined = fullAccess
-      ? { argv, enforcement: 'unrestricted' }
-      : ctx.sandbox.confine(argv, policy)
+    const confined = fullAccess ? { argv, enforcement: 'unrestricted' } : sandbox!.confine(argv)
     // 与文件工具使用同一工作区、模式。DSH私有临时目录仅供运行时，文件工具不额外放开整个系统temp。
     await mkdir(environment.stateDirectory, { recursive: true })
     const descriptors: number[] = []
@@ -286,7 +354,12 @@ async function command(environment: ToolEnvironment, spec: LocalSpec, signal: Ab
       if (timedOut)
         throw new Error(`命令达到用户指定时限${spec.operation.timeoutMs}ms，已确认整个Job结束`)
       signal.throwIfAborted()
-      return { exitCode, enforcement: confined.enforcement, logStreams: ['stdout', 'stderr'] }
+      return {
+        exitCode,
+        enforcement: confined.enforcement,
+        logStreams: ['stdout', 'stderr'],
+        ...(shared ? { temporaryDirectoryScope: 'run' as const } : {}),
+      }
     } finally {
       signal.removeEventListener('abort', stop)
     }
@@ -317,7 +390,7 @@ async function command(environment: ToolEnvironment, spec: LocalSpec, signal: Ab
         }
     }
     try {
-      await ctx.fiber.dispose()
+      if (!shared) await sandbox?.dispose()
     } catch (cause) {
       cleanupError ??= cause
     }
@@ -339,6 +412,8 @@ export async function executeLocalTool(
     throw new LocalToolError('设备本机授权与固定步骤授权不一致，拒绝执行', 'permission')
   signal.throwIfAborted()
   const operation = spec.operation
+  if (operation.type === 'import_artifact' && operation.temporary && spec.approval)
+    throw new Error('临时原件不能附加文件写入授权')
   // 一次范围来自该固定执行的网页批准，基础策略仍须完全一致。
   if (spec.approval && (operation.type === 'write_file' || operation.type === 'import_artifact')) {
     const path = await toolPath(environment, operation.path)
@@ -354,6 +429,49 @@ export async function executeLocalTool(
       `command:${environment.policy.fileAccess}`,
     )
   switch (operation.type) {
+    case 'open_review_file': {
+      const path = await toolPath(environment, operation.path)
+      const workspace = await realpath(environment.workspace)
+      if (!within(workspace, path) || extname(path).toLowerCase() !== '.pdf')
+        throw new Error('只能打开原工作区内的 PDF')
+      const source = await open(path, 'r')
+      try {
+        const before = await source.stat()
+        if (!before.isFile() || before.size !== operation.size)
+          throw new Error('本机 PDF 已变化，请重新生成待审核版本')
+        const header = Buffer.alloc(5)
+        await source.read(header, 0, header.length, 0)
+        if (header.toString('ascii') !== '%PDF-') throw new Error('原件不是有效的 PDF')
+        const hash = createHash('sha256')
+        for await (const chunk of source.createReadStream({ start: 0, autoClose: false, signal })) {
+          hash.update(chunk)
+        }
+        const after = await stat(path)
+        if (
+          hash.digest('hex') !== operation.sha256 ||
+          before.ino !== after.ino ||
+          before.size !== after.size ||
+          before.mtimeMs !== after.mtimeMs ||
+          before.ctimeMs !== after.ctimeMs
+        )
+          throw new Error('本机 PDF 已变化，请重新生成待审核版本')
+        signal.throwIfAborted()
+        await promisify(execFile)(
+          'powershell.exe',
+          [
+            '-NoLogo',
+            '-NoProfile',
+            '-NonInteractive',
+            '-Command',
+            "$ErrorActionPreference = 'Stop'; Start-Process -FilePath $env:TM_REVIEW_PATH",
+          ],
+          { env: { ...process.env, TM_REVIEW_PATH: path }, windowsHide: true, signal },
+        )
+        return { type: operation.type, value: { opened: true } }
+      } finally {
+        await source.close()
+      }
+    }
     case 'run_command':
       return { type: operation.type, value: await command(environment, spec, signal) }
     case 'read_file':
@@ -485,7 +603,33 @@ export async function executeLocalTool(
       }
     }
     case 'import_artifact': {
-      const path = await toolPath(environment, operation.path, true)
+      let path: string
+      if (operation.temporary) {
+        if (environment.policy.fileAccess !== 'workspace-write' || !environment.commandSandbox)
+          throw new Error('当前设备没有支持暂存原件的工作区权限，请重新核对执行环境')
+        if (operation.expectedSha256 !== null || /[\\/:*?"<>|\x00-\x1f]|[. ]$/.test(operation.path))
+          throw new Error('临时原件须使用单独文件名且 expectedSha256 为 null')
+        const sandbox = await environment.commandSandbox()
+        const root = await sandbox.temporaryDirectory()
+        const directory = await mkdtemp(join(root, 'input-'))
+        path = await toolPath(environment, join(directory, operation.path))
+        if (!within(directory, path)) throw new Error('临时原件路径超出暂存目录')
+      } else path = await toolPath(environment, operation.path, true)
+      let inspectPdfCommand: string | undefined
+      if (
+        operation.temporary &&
+        extname(path).toLowerCase() === '.pdf' &&
+        environment.bundledSkillRoot &&
+        !environment.skillRoots.some((root) =>
+          existsSync(join(root, 'markdown-to-pdf', 'SKILL.md')),
+        )
+      ) {
+        const inspector = join(environment.bundledSkillRoot, 'markdown-to-pdf', 'inspect.ps1')
+        // PowerShell 把弯引号也识别为字符串边界。
+        const quote = (value: string) => `'${value.replace(/['‘’]/g, '$&$&')}'`
+        if (existsSync(inspector))
+          inspectPdfCommand = `$ErrorActionPreference = 'Stop'; & ${quote(inspector)} -Pdf ${quote(path)}; exit $LASTEXITCODE`
+      }
       const checkDestination = async () => {
         try {
           const info = await stat(path)
@@ -539,7 +683,14 @@ export async function executeLocalTool(
         published = true
         return {
           type: operation.type,
-          value: { artifactId: operation.artifactId, path, size, sha256: digest },
+          value: {
+            artifactId: operation.artifactId,
+            path,
+            size,
+            sha256: digest,
+            ...(operation.temporary ? { temporaryDirectoryScope: 'run' } : {}),
+            ...(inspectPdfCommand ? { inspectPdfCommand } : {}),
+          },
         }
       } finally {
         try {
@@ -600,7 +751,8 @@ export async function executeLocalTool(
         let image: { width: number; height: number; contentType: string } | undefined
         if (operation.type === 'read_image') {
           const { inspectImage } = await import('../lib/images.js')
-          image = await inspectImage(temporary)
+          // 按字节解码快照，避免 Sharp 持有 Windows 文件句柄阻止原子重命名。
+          image = await inspectImage(await readFile(temporary, { signal }))
           signal.throwIfAborted()
         }
         await rename(temporary, join(environment.stateDirectory, 'artifact'))

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { and, desc, eq, inArray, sql } from 'drizzle-orm'
+import { and, desc, eq, inArray, sql, type SQLWrapper } from 'drizzle-orm'
 import { tool } from 'ai'
 import {
   agentMemorySchema,
@@ -13,12 +13,30 @@ import { NotFoundError, StateConflictError, ValidationError } from '../../lib/er
 import type { AppDeps } from '../../types.js'
 
 export type MemorySource = { taskId: string; requestId: string; token: string; message: string }
+export class AgentMemoryContextLimitError extends ValidationError {}
 export const memoryScopeKey = (scope: AgentMemoryScope) => JSON.stringify([scope.kind, scope.key])
+
+export const hasStaleMemoryVersions = (versions: SQLWrapper, userId: SQLWrapper) => sql`exists (
+  select 1 from jsonb_array_elements(${versions}) v
+  left join agent_memories m on m.id = (v->>'id')::uuid and m.user_id = ${userId}
+  where m.id is null or m.deleted or m.version <> (v->>'version')::int
+)`
+
 const publicMemory = (row: typeof agentMemories.$inferSelect) =>
   agentMemorySchema.parse({
     ...row,
     updatedAt: row.updatedAt.toISOString(),
   })
+
+function activeMemories(rows: (typeof agentMemories.$inferSelect)[]) {
+  const memories = rows.filter((row) => !row.deleted).map(publicMemory)
+  if (JSON.stringify(memories).length > 20_000)
+    throw new AgentMemoryContextLimitError(
+      '本次范围内的有效约定超过上下文预算，须缩小工作范围或整理约定；未截断',
+      { count: memories.length },
+    )
+  return memories
+}
 
 export class AgentMemoryService {
   constructor(private readonly deps: AppDeps) {}
@@ -76,57 +94,71 @@ export class AgentMemoryService {
     }
   }
 
-  async context(userId: string, scopes: AgentMemoryScope[]) {
+  private async scopedMemories(
+    userId: string,
+    scopes: AgentMemoryScope[],
+    includeForgotten: boolean,
+  ) {
     const keys = [...new Set(scopes.map(memoryScopeKey))]
     if (!keys.length) return []
-    const rows = await this.deps.db
+    return this.deps.db
       .select()
       .from(agentMemories)
       .where(
         and(
           eq(agentMemories.userId, userId),
-          eq(agentMemories.deleted, false),
-          sql`${agentMemories.scopeKey} in (${sql.join(
-            keys.map((key) => sql`${key}`),
-            sql`, `,
-          )})`,
+          includeForgotten ? undefined : eq(agentMemories.deleted, false),
+          inArray(agentMemories.scopeKey, keys),
         ),
       )
       .orderBy(agentMemories.scopeKey, agentMemories.topic)
-    const memories = rows.map(publicMemory)
-    if (JSON.stringify(memories).length > 20_000)
-      throw new ValidationError(
-        '本次范围内的有效约定超过上下文预算，须缩小工作范围或整理约定；未截断',
-        { count: memories.length },
+  }
+
+  async context(userId: string, scopes: AgentMemoryScope[]) {
+    return activeMemories(await this.scopedMemories(userId, scopes, false))
+  }
+
+  /** 只用本账号的已有名称匹配；课／课程是课程名称的可选称呼。 */
+  async namedScope(userId: string, message: string) {
+    const key = sql<string>`${agentMemories.scope}->>'key'`
+    const name = sql<string>`case when ${agentMemories.scope}->>'kind' = 'course'
+      then regexp_replace(${key}, '(课程|课)$', '') else ${key} end`
+    const scopes = await this.deps.db
+      .selectDistinct({ scope: agentMemories.scope, name })
+      .from(agentMemories)
+      .where(
+        and(
+          eq(agentMemories.userId, userId),
+          sql`${agentMemories.scope}->>'kind' in ('course', 'project')`,
+          sql`(strpos(${message}, ${key}) > 0 or strpos(${message}, ${name}) > 0)`,
+        ),
       )
-    return memories
+    const matchesName = (name: string) => {
+      if (name.length < 2 || !/\p{L}/u.test(name) || z.uuid().safeParse(name).success) return false
+      const literal = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      const left = /^\w/.test(name) ? '(?<!\\w)' : ''
+      const right = /\w$/.test(name) ? '(?!\\w)' : ''
+      return new RegExp(`${left}${literal}${right}`, 'u').test(message)
+    }
+    const matches = scopes.filter(({ scope, name }) => matchesName(scope.key) || matchesName(name))
+    return matches.length === 1 ? matches[0]!.scope : null
   }
 
   /** 遗忘依据只带主题与版本，不能把被遗忘内容重新注入为有效约定。 */
   async forModel(userId: string, scopes: AgentMemoryScope[]) {
-    const memories = await this.context(userId, scopes)
-    const keys = [...new Set(scopes.map(memoryScopeKey))]
-    const forgotten = keys.length
-      ? await this.deps.db
-          .select({
-            id: agentMemories.id,
-            scope: agentMemories.scope,
-            topic: agentMemories.topic,
-            version: agentMemories.version,
-          })
-          .from(agentMemories)
-          .where(
-            and(
-              eq(agentMemories.userId, userId),
-              eq(agentMemories.deleted, true),
-              inArray(agentMemories.scopeKey, keys),
-            ),
-          )
-          .orderBy(agentMemories.scopeKey, agentMemories.topic)
-      : []
-    const context = { memories, forgotten }
+    // 同一数据库快照读取现行约定与遗忘依据，避免并发遗忘或恢复时出现矛盾版本。
+    const rows = await this.scopedMemories(userId, scopes, true)
+    const context = {
+      memories: activeMemories(rows),
+      forgotten: rows
+        .filter((row) => row.deleted)
+        .map(({ id, scope, topic, version }) => ({ id, scope, topic, version })),
+    }
     if (JSON.stringify(context).length > 20_000)
-      throw new ValidationError('有效约定及遗忘依据超过上下文预算，须缩小范围；未截断', {})
+      throw new AgentMemoryContextLimitError(
+        '有效约定及遗忘依据超过上下文预算，须缩小范围；未截断',
+        {},
+      )
     return context
   }
 

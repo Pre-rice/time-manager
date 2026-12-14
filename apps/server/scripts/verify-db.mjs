@@ -8,12 +8,34 @@
  *      于是孤立准备日程能写进库。我们要证明新 schema 挡住了它。
  *   3. 验证部分唯一索引与结束时刻表达式可用
  *
- * 用真实的 Neon 连接（走 pooler，与运行时一致）。
+ * 使用 DATABASE_DRIVER 对应的数据库传输。
  * 用法：node --env-file=../../.env scripts/verify-db.mjs
  */
 import { neon } from '@neondatabase/serverless'
+import pg from 'pg'
 
-const sql = neon(process.env.DATABASE_URL)
+const { DATABASE_DRIVER, DATABASE_URL } = process.env
+if (!DATABASE_URL) throw new Error('缺少 DATABASE_URL')
+if (DATABASE_DRIVER !== undefined && DATABASE_DRIVER !== 'neon' && DATABASE_DRIVER !== 'postgres') {
+  throw new Error('DATABASE_DRIVER 必须为 neon 或 postgres')
+}
+const pool =
+  DATABASE_DRIVER === 'postgres'
+    ? new pg.Pool({
+        connectionString: DATABASE_URL,
+        connectionTimeoutMillis: 10_000,
+        allowExitOnIdle: true,
+      })
+    : undefined
+const sql = pool
+  ? async (strings, ...values) => {
+      const text = strings.reduce(
+        (query, part, index) => query + (index ? `$${index}` : '') + part,
+        '',
+      )
+      return (await pool.query(text, values)).rows
+    }
+  : neon(DATABASE_URL)
 
 function ok(msg) {
   console.log(`  ✔ ${msg}`)
@@ -58,6 +80,11 @@ const expected = [
   'agent_automation_runs',
   'agent_school_submissions',
   'agent_school_inventories',
+  'agent_school_work_items',
+  'feishu_authorizations',
+  'feishu_inbox',
+  'feishu_oauth_states',
+  'feishu_subscriptions',
 ]
 for (const t of expected) {
   if (names.includes(t)) ok(`表存在：${t}`)
@@ -372,3 +399,4 @@ if (left[0].n === 0) ok('级联删除生效：删用户后其日程也清掉了'
 else fail(`级联删除没生效，还剩 ${left[0].n} 条日程`)
 
 console.log('\n' + (process.exitCode === 1 ? '❌ 有校验未通过' : '✅ 全部校验通过'))
+await pool?.end()

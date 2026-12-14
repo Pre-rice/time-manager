@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { and, eq, inArray, sql } from 'drizzle-orm'
-import type { AgentUploadInput } from '@tm/shared/contracts'
-import { agentArtifacts, agentTasks } from '../../db/schema.js'
+import type { AgentArtifact, AgentUploadInput } from '@tm/shared/contracts'
+import { agentArtifacts, agentExecutions, agentTasks } from '../../db/schema.js'
 import type { AppDeps } from '../../types.js'
 import { NotFoundError, StateConflictError, ValidationError } from '../../lib/errors.js'
 import { executionTransaction } from './devices.js'
@@ -178,8 +178,15 @@ export class AgentUploadsService {
   }
 
   async artifacts(userId: string, taskId: string) {
+    return (await this.artifactsForTasks(userId, [taskId])).get(taskId) ?? []
+  }
+
+  async artifactsForTasks(userId: string, taskIds: string[]) {
+    const artifacts = new Map<string, (AgentArtifact & { version: number })[]>()
+    if (!taskIds.length) return artifacts
     const rows = await this.deps.db
       .select({
+        taskId: agentTasks.id,
         artifact: agentArtifacts,
         version: sql<number>`(
       select count(*)::int from agent_artifacts earlier join agent_executions previous on previous.id = earlier.execution_id
@@ -190,22 +197,34 @@ export class AgentUploadsService {
         and (earlier.created_at, earlier.id) <= (agent_artifacts.created_at, agent_artifacts.id))`,
       })
       .from(agentArtifacts)
+      .innerJoin(agentExecutions, eq(agentExecutions.id, agentArtifacts.executionId))
+      .innerJoin(
+        agentTasks,
+        and(
+          eq(agentTasks.workItemId, agentExecutions.workItemId),
+          eq(agentTasks.workRevision, agentExecutions.workRevision),
+          eq(agentTasks.userId, agentExecutions.userId),
+        ),
+      )
       .where(
         and(
           eq(agentArtifacts.userId, userId),
           eq(agentArtifacts.state, 'saved'),
-          sql`exists(select 1 from agent_executions e join ${agentTasks} t on t.work_item_id = e.work_item_id
-        and t.work_revision = e.work_revision and t.user_id = e.user_id where e.id = ${agentArtifacts.executionId}
-        and t.id = ${taskId}::uuid and t.user_id = ${userId}::uuid
-        and e.spec->'operation'->>'type' = 'publish_file'
-        and exists(select 1 from jsonb_array_elements(t.activity) entry
-          where entry->'details'->'output'->>'executionId' = e.id::text))`,
+          eq(agentTasks.userId, userId),
+          inArray(agentTasks.id, taskIds),
+          sql`${agentExecutions.spec}->'operation'->>'type' = 'publish_file'`,
+          sql`exists(select 1 from jsonb_array_elements(${agentTasks.activity}) entry
+          where entry->'details'->'output'->>'executionId' = ${agentExecutions.id}::text)`,
         ),
       )
       .orderBy(agentArtifacts.createdAt, agentArtifacts.id)
-    return rows.map((row) => ({
-      ...new AgentMaterialsService(this.deps).publicArtifact(row.artifact),
-      version: row.version,
-    }))
+    const materials = new AgentMaterialsService(this.deps)
+    for (const row of rows) {
+      const artifact = { ...materials.publicArtifact(row.artifact), version: row.version }
+      const previous = artifacts.get(row.taskId)
+      if (previous) previous.push(artifact)
+      else artifacts.set(row.taskId, [artifact])
+    }
+    return artifacts
   }
 }

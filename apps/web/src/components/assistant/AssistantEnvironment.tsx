@@ -94,14 +94,23 @@ export function useAssistantEnvironment(accountId: string) {
             setDevices(next.devices)
             setPolicies(next.localWorkspacePolicies ?? {})
             if (restoreExistingBinding) {
-              // 旧版没有存选择，只有一条当前电脑的有效绑定时可直接恢复。
-              const local = next.devices.filter(
-                (item) => !item.revokedAt && next.localWorkspacePolicies?.[item.id],
+              // 本机优先恢复原有绑定；正式站只在绑定唯一时自动选中。
+              const eligible = next.devices.filter(
+                (item) => !item.revokedAt && item.capabilities.tools,
               )
-              const [device] = local
+              const local = eligible.filter((item) => next.localWorkspacePolicies?.[item.id])
+              const [device] = local.length ? local : eligible
               const [workspace] = device?.capabilities.workspaces ?? []
-              if (local.length === 1 && device && workspace)
+              if (local.length === 1 && device && workspace) {
                 select({ deviceId: device.id, workspaceId: workspace.id })
+              } else if (
+                !local.length &&
+                eligible.length === 1 &&
+                device?.capabilities.workspaces.length === 1 &&
+                workspace
+              ) {
+                select({ deviceId: device.id, workspaceId: workspace.id })
+              }
             }
           }
           restoreExistingBinding = false
@@ -324,6 +333,31 @@ export function FileIcon() {
   )
 }
 
+export function AssistantChevron({
+  direction,
+  className,
+}: {
+  direction: 'up' | 'down'
+  className?: string | undefined
+}) {
+  return (
+    <svg
+      className={className}
+      viewBox="0 0 12 12"
+      width="12"
+      height="12"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.4"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d={direction === 'up' ? 'm3 7.5 3-3 3 3' : 'm3 4.5 3 3 3-3'} />
+    </svg>
+  )
+}
+
 export function DraftAttachments({
   environment,
 }: {
@@ -422,20 +456,7 @@ function ToolbarPicker({
       >
         <ToolIcon icon={icon} />
         <span>{value}</span>
-        <svg
-          className={styles.toolbarChevron}
-          viewBox="0 0 12 12"
-          width="12"
-          height="12"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="1.4"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          aria-hidden="true"
-        >
-          <path d="m3 7 3-3 3 3" />
-        </svg>
+        <AssistantChevron direction="up" className={styles.toolbarChevron} />
       </button>
       <div
         id={id}
