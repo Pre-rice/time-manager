@@ -6,7 +6,12 @@ import type { Snapshot } from './review'
 export type Watch = {
   matterId: string
   timeZone: string
-  rule: { mode: 'personal' | 'updates' | 'off'; original: string }
+  rule: {
+    mode: 'personal' | 'updates' | 'off'
+    original: string
+    // 本人明确指定一条通知。允许提前转达，最迟在 at 转达最新版，直到 until 前仍可补发。
+    relay?: { source: string; id: string; at: number; until: number }
+  }
   pause?: { until: number; original: string }
   clarification?: string
   membership?: string

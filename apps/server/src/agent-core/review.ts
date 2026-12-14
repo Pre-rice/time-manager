@@ -42,7 +42,7 @@ type Contact = {
     id: string
     revision: number
     personal: boolean
-    evidence: 'source' | 'model'
+    evidence: 'source' | 'model' | 'unassessed'
   }
   subjects: { id: string; due: number | null; followUp?: string }[]
 }
@@ -63,7 +63,7 @@ export type State = {
   contacts: Contact[]
   readings: Reading[]
   findings?: { key: string; audience?: string; duty: z.infer<typeof noticeAction>['duty'] }[]
-  pending: { action: Action; expires: number; resume?: boolean } | null
+  pending: { action: Action; expires: number; resume?: boolean; scheduled?: true } | null
 }
 
 // 提议方只获得可选择的内容。名单、授权标识和实际动作保留在回顾内部。
@@ -115,7 +115,18 @@ function check(state: State, facts: Snapshot, now: number) {
   )
     throw new Error('版本或时间设置无效')
   const seen = new Set<string>()
-  for (const { matterId, notice, timeZone, roster } of facts.watches ?? []) {
+  for (const { matterId, notice, timeZone, roster, rule } of facts.watches ?? []) {
+    const relay = rule.relay
+    if (
+      relay &&
+      (rule.mode !== 'updates' ||
+        !relay.id.trim() ||
+        !relay.source.trim() ||
+        !Number.isSafeInteger(relay.at) ||
+        !Number.isSafeInteger(relay.until) ||
+        relay.at >= relay.until)
+    )
+      throw new Error('转达约定无效')
     if (
       seen.has(matterId) ||
       !timeZone?.trim() ||
@@ -144,13 +155,22 @@ function active(item: Matter, now: number) {
 
 // 只决定何时复查。给推理和模拟送达预留五分钟，唤醒不代表必须联系。
 export const margin = 5
-function nextReview({ now, facts, capacity }: Context) {
+function nextReview(state: State, { now, facts, capacity }: Context) {
   let wake = { next: now + facts.cadence, reason: '定期回顾' }
   function consider(next: number, reason: string) {
     if (next > now && next <= wake.next) wake = { next, reason }
   }
   if (facts.quietUntil !== undefined) consider(facts.quietUntil, '安静时段结束')
   for (const watch of facts.watches ?? []) {
+    const relay = watch.rule.relay
+    if (
+      relay &&
+      !relayLimit(watch, now) &&
+      !watch.clarification &&
+      facts.matters.some((m) => m.id === watch.matterId && active(m, now)) &&
+      (previousNotice(state, watch)?.revision ?? -1) < watch.notice.revision
+    )
+      consider(relay.at, '约定转达')
     if (watch.pause) consider(watch.pause.until, '单项静默结束')
     if (watch.roster) consider(watch.roster.until, '分工依据到期')
   }
@@ -222,11 +242,21 @@ function previousNotice(state: State, watch: Watch) {
   )?.notice
 }
 
+function relayLimit({ rule, notice }: Watch, now: number) {
+  const relay = rule.relay
+  if (!relay) return null
+  if (relay.source !== notice.source || relay.id !== notice.id) return '不属于约定转达的通知'
+  if (now >= relay.until) return '已过转达时段'
+  return null
+}
+
 function contactLimit(facts: Snapshot, ids: string[], now: number, startBy?: number) {
   if (facts.quietUntil !== undefined && now < facts.quietUntil) return '本人要求安静'
   if (subjects(facts, ids, now, startBy).length !== ids.length) return '对象无效、已结束或约定稍后'
   for (const w of facts.watches ?? []) {
     if (!ids.includes(w.matterId)) continue
+    const limit = relayLimit(w, now)
+    if (limit) return limit
     if (w.clarification) return '约定待澄清'
     if (w.rule.mode === 'off') return '此事项已停止主动联系'
     if (w.pause && now < w.pause.until) return '此事项暂不打扰'
@@ -298,6 +328,33 @@ export function blocked(state: State, facts: Snapshot, action: Action, now: numb
     if (used.some((f) => f.source === action.source)) return '已查过这个来源'
   }
   return null
+}
+
+// 到点仍欠本人的原文转达不依赖模型。只采用来源能证明的分工，缺失时保留疑点。
+// 按补发窗口结束的先后处理。每次执行后都重新核对其余事项。
+function dueRelay(state: State, facts: Snapshot, now: number) {
+  let first: Extract<Action, { kind: 'notice' }> | undefined
+  let end = Infinity
+  for (const watch of facts.watches ?? []) {
+    const relay = watch.rule.relay
+    if (
+      !relay ||
+      relay.at > now ||
+      relay.until >= end ||
+      (previousNotice(state, watch)?.revision ?? -1) >= watch.notice.revision
+    )
+      continue
+    const action = {
+      kind: 'notice',
+      matterId: watch.matterId,
+      revision: watch.notice.revision,
+      duty: assigned(watch, now) ?? 'unknown',
+    } as const
+    if (blocked(state, facts, action, now)) continue
+    first = action
+    end = relay.until
+  }
+  return first && { action: first, until: end }
 }
 
 // 同一依据只判断一次。原话或角色资料不重复保存在判断记录中。
@@ -433,7 +490,22 @@ export async function review(
         ),
     ),
   }
-  const updated: State = { ...state, version: facts.version, ...nextReview(context) }
+  const updated: State = { ...state, version: facts.version, ...nextReview(state, context) }
+  const relay = dueRelay(state, facts, now)
+  if (relay) {
+    updated.pending = {
+      action: relay.action,
+      expires: Math.min(updated.next, relay.until),
+      scheduled: true,
+    }
+    return {
+      context,
+      output: relay.action,
+      checks: undefined,
+      state: updated,
+      result: '约定转达待执行',
+    }
+  }
   const inspection = facts.watches?.length ? await inspectNotices(state, context, ask) : null
   if (inspection) updated.findings = inspection.findings
   // 名单只用于核对本人分工，不作为其他提议的通用资料。
@@ -507,7 +579,7 @@ export function settle(
         id,
         revision,
         personal: personal(action),
-        evidence: verified ? 'source' : 'model',
+        evidence: verified ? 'source' : state.pending.scheduled ? 'unassessed' : 'model',
       },
       text: lead + quote(watch, now),
     }

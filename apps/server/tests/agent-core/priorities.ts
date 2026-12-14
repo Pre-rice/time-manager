@@ -148,3 +148,85 @@ export async function priorities(ask: Ask, record: (row: object) => void) {
     }
   }
 }
+
+export function scheduled(facts: Snapshot) {
+  const watch = facts.watches![0]!
+  const { id, source } = watch.notice
+  watch.rule = {
+    mode: 'updates',
+    original:
+      '验收通知可以稍后告诉我。今晚八点如果还没告诉我，就把最新原文转给我。九点起这条就不用补了。',
+    relay: { id, source, at: at(1, 20), until: at(1, 21) },
+  }
+  return facts
+}
+
+// 从同一晚的初次回顾一直走到补发窗口结束前。时钟只能按核心给出的时间推进。
+export async function followThrough(ask: Ask, record: (row: object) => void) {
+  for (const variant of ['普通约定', '指定转达', '倒序重编号']) {
+    const timed = variant !== '普通约定'
+    const facts = timed ? scheduled(mixed(true)) : mixed()
+    let state = initial(facts.owner, evening)
+    const start = performance.now()
+    const steps = []
+    while (state.next < at(1, 21)) {
+      if (steps.length >= 12) throw new Error('回顾未收敛')
+      const now = state.next
+      const turn = await deliberate(
+        JSON.parse(JSON.stringify(state)),
+        facts,
+        now,
+        'Asia/Shanghai',
+        async (input) => {
+          const order = input.选项.map((o) => o.编号)
+          if (variant === '倒序重编号') {
+            order.reverse()
+            input.选项.reverse().forEach((o, i) => {
+              o.编号 = i + 1
+            })
+          }
+          const answer = await ask(system, JSON.stringify(input))
+          if (
+            answer &&
+            typeof answer === 'object' &&
+            'pick' in answer &&
+            typeof answer.pick === 'number' &&
+            Number.isInteger(answer.pick) &&
+            answer.pick > 0
+          )
+            return { ...answer, pick: order[answer.pick - 1] ?? answer.pick }
+          return answer
+        },
+      )
+      if (!turn) throw new Error('回顾未触发')
+      state = settle(turn.state, facts, now, new Map()).state
+      steps.push({
+        minute: now - evening,
+        trigger: turn.context.reason,
+        decision: turn.decision,
+        result: turn.result,
+      })
+    }
+    const contacts = state.contacts.map((c) => ({
+      minute: c.at - evening,
+      ids: c.subjects
+        .map((s) => s.id)
+        .sort()
+        .join('+'),
+    }))
+    const plan = contacts.find((c) => c.ids === 'report+talk')
+    const notices = contacts.filter((c) => c.ids === 'project')
+    record({
+      variant,
+      steps,
+      contacts,
+      urgentFirst: timed
+        ? contacts[0]?.ids === 'check' && contacts[0].minute === 0
+        : contacts[0]?.ids === 'report+talk',
+      inTime: plan?.minute === 0,
+      relayedOnce: notices.length === 1 && notices[0]!.minute <= at(1, 20) - evening,
+      next: state.next - evening,
+      ms: Math.round(performance.now() - start),
+    })
+  }
+}
