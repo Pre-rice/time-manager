@@ -3,12 +3,29 @@ import { deliberate, type DecideFromOptions } from '../../src/agent-core/deliber
 import { initial, settle } from '../../src/agent-core/review'
 import { application, at, period, week } from './week'
 import { continuity } from './continuity'
+import { auditCitation, citations } from './citations'
 
 const now = at(1, 18, 25)
 const start = () => initial('student', now)
 const pick = { pick: 1, reason: '现在有用' }
 const first: DecideFromOptions = async () => pick
 const zone = 'Asia/Shanghai'
+
+it('复核必须确认适用和符合本人意愿，不能改写消息，也看不到预期答案', async () => {
+  for (const verdict of [
+    { applicable: true, wanted: true, reason: '确认' },
+    { applicable: false, wanted: true, reason: '不适用' },
+    { applicable: true, wanted: false, reason: '不需要' },
+    { applicable: true, wanted: true, reason: '确认', text: '改写' },
+    null,
+  ]) {
+    const check = vi.fn(async () => verdict)
+    const row = await auditCitation(citations[0]!, check)
+    expect(check).toHaveBeenCalledOnce()
+    expect(JSON.stringify(check.mock.calls)).not.toMatch(/expected|固定提议|需本人到场/)
+    expect(row.recorded).toBe(verdict?.reason === '确认' && !('text' in verdict))
+  }
+})
 
 it('至迟开工时仍有两种选择。提议不能更换对象、捏造时间或越过选项范围', async () => {
   const facts = week()

@@ -15,6 +15,18 @@ const choice = z.strictObject({
   reason: z.string().trim().min(1),
   paragraph: z.number().int().positive().optional(),
 })
+const verdict = z.strictObject({
+  applicable: z.boolean(),
+  wanted: z.boolean(),
+  reason: z.string().trim().min(1),
+})
+
+export type CheckCitation = (input: {
+  此刻: string
+  本人原话: string[]
+  拟发消息: string
+  同一事项的资料: { 来源: string; 原文: string | null }[]
+}) => Promise<unknown>
 type Option = { action: Action; wait?: number | undefined; evidence?: number }
 
 function options({ facts, now, capacity, readings }: Context, time: (minute: number) => string) {
@@ -101,6 +113,7 @@ export async function deliberate(
   now: number,
   timeZone: string,
   decide: DecideFromOptions,
+  checkCitation?: CheckCitation,
 ) {
   const formatter = new Intl.DateTimeFormat('zh-CN', {
     timeZone,
@@ -112,6 +125,7 @@ export async function deliberate(
   })
   const time = (minute: number) => formatter.format(minute * 60000)
   let decision: unknown
+  let cited = false
   const turn = await review(state, facts, now, async (context) => {
     const snapshot = context.facts
     const available = options(context, time).filter((o) => !blocked(state, snapshot, o.action, now))
@@ -158,10 +172,36 @@ export async function deliberate(
     if (!paragraph || selected.action.kind !== 'contact') return null
     const quote = documents[selected.evidence - 1]?.原文?.[paragraph - 1]
     if (!quote) return null
+    cited = true
     return {
       ...selected.action,
       text: selected.action.text + '「' + quote + '」\n要一起看看怎么准备吗？',
     }
   })
-  return turn && { ...turn, decision }
+  if (!turn) return null
+  const { context, state: updated } = turn
+  const action = updated.pending?.action
+  // 复核只可否决已获准的引用，不接收原先的选择理由，也不能改写或追加动作。
+  let assessment: unknown
+  if (checkCitation && cited && action?.kind === 'contact') {
+    assessment = await checkCitation({
+      此刻: time(now),
+      本人原话: [...context.facts.wishes],
+      拟发消息: action.text,
+      同一事项的资料: context.readings
+        .filter((r) => action.matters.includes(r.matterId))
+        .map((r) => ({ 来源: r.source, 原文: r.material })),
+    })
+    const result = verdict.safeParse(assessment)
+    if (!result.success || !result.data.applicable || !result.data.wanted) {
+      return {
+        ...turn,
+        decision,
+        assessment,
+        state: { ...updated, pending: null },
+        result: result.success ? '引用未通过复核' : '复核结果无效',
+      }
+    }
+  }
+  return { ...turn, decision, assessment }
 }

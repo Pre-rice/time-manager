@@ -3,6 +3,7 @@ import { generateText } from 'ai'
 import { initial, review, settle, type Context } from '../../src/agent-core/review'
 import { timeReview } from '../../src/agent-core/timeReview'
 import { continuity } from './continuity'
+import { auditCitation, citationSystem, citations } from './citations'
 import { at, examples, period, week } from './week'
 
 // 换日期、工作量、提前量、事项和个人约定。名字只交给记录器。
@@ -96,7 +97,8 @@ export async function compare(
   apiKey: string,
   request: typeof fetch,
   record: (row: object) => void,
-  experiment: 'original' | 'evidence' | 'transfer' | 'continuity' | 'research' = 'original',
+  experiment:
+    'original' | 'evidence' | 'transfer' | 'continuity' | 'research' | 'audit' = 'original',
 ) {
   let starts = 0
   const provider = createDeepSeek({
@@ -129,6 +131,14 @@ export async function compare(
     } catch {
       return result.text
     }
+  }
+  if (experiment === 'audit') {
+    for (const sample of citations) {
+      const start = performance.now()
+      const row = await auditCitation(sample, (input) => ask(citationSystem, JSON.stringify(input)))
+      record({ ...row, starts, receipt, ms: Math.round(performance.now() - start) })
+    }
+    return
   }
   if (experiment === 'continuity' || experiment === 'research') {
     return continuity(experiment === 'research' ? 'research' : transfer(), ask, (row) => {
