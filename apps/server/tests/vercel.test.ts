@@ -8,6 +8,7 @@ import {
   deleteTestActor,
   flushBackground,
   hasDatabase,
+  testEnv,
   type TestActor,
 } from './helpers.js'
 
@@ -21,6 +22,12 @@ describe.skipIf(!hasDatabase)('Vercel 入口的 Node HTTP 适配（本机运行�
   let actor: TestActor
 
   beforeAll(async () => {
+    // 入口会在导入时选取后端。只允许本机处理请求，使用与测试账号相同的库和密钥。
+    vi.stubEnv('TIME_MANAGER_ORIGIN_URL', undefined)
+    for (const key of ['FEISHU_APP_ID', 'FEISHU_APP_SECRET', 'CRON_SECRET', 'AI_MODEL']) {
+      vi.stubEnv(key, undefined)
+    }
+    for (const [key, value] of Object.entries(testEnv)) vi.stubEnv(key, value)
     actor = await createTestActor()
     const { default: handler } = await import('../api/index.js')
     server = createServer(handler)
@@ -33,6 +40,7 @@ describe.skipIf(!hasDatabase)('Vercel 入口的 Node HTTP 适配（本机运行�
   })
 
   afterAll(async () => {
+    vi.unstubAllEnvs()
     await flushBackground()
     if (server !== undefined)
       await new Promise<void>((resolve, reject) => {

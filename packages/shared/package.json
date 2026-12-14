@@ -19,8 +19,7 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "test:watch": "vitest",
-    "lint": "echo \"暂无 lint：仓库没装 eslint、也没有配置（见 docs/PROGRESS.md 的已知缺口）\""
+    "test:watch": "vitest"
   },
   "dependencies": {
     "parse5": "8.0.0",

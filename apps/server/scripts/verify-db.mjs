@@ -1,5 +1,5 @@
 /**
- * 数据库连通性自检 —— 用于验收 P0「迁移可从空库跑到最新」这一项。
+ * 在独立测试库验证空库迁移后的结构与写入约束。
  *
  * 它做三件事：
  *   1. 列出 public schema 下的表，确认迁移真的建出了表
@@ -8,16 +8,16 @@
  *      于是孤立准备日程能写进库。我们要证明新 schema 挡住了它。
  *   3. 验证部分唯一索引与结束时刻表达式可用
  *
- * 使用 DATABASE_DRIVER 对应的数据库传输。
- * 用法：node --env-file=../../.env scripts/verify-db.mjs
+ * 用法：配置 TEST_DATABASE_URL 后运行 pnpm --filter server db:verify。
  */
 import { neon } from '@neondatabase/serverless'
 import pg from 'pg'
 
-const { DATABASE_DRIVER, DATABASE_URL } = process.env
-if (!DATABASE_URL) throw new Error('缺少 DATABASE_URL')
-if (DATABASE_DRIVER !== undefined && DATABASE_DRIVER !== 'neon' && DATABASE_DRIVER !== 'postgres') {
-  throw new Error('DATABASE_DRIVER 必须为 neon 或 postgres')
+const { TEST_DATABASE_DRIVER: DATABASE_DRIVER = 'postgres', TEST_DATABASE_URL: DATABASE_URL } =
+  process.env
+if (!DATABASE_URL) throw new Error('缺少 TEST_DATABASE_URL')
+if (DATABASE_DRIVER !== 'neon' && DATABASE_DRIVER !== 'postgres') {
+  throw new Error('TEST_DATABASE_DRIVER 必须为 neon 或 postgres')
 }
 const pool =
   DATABASE_DRIVER === 'postgres'
@@ -114,7 +114,7 @@ console.log('\n=== 3. 关键约束验证（准备时段）===')
 // 先建一个用户，作为外键目标
 const userRows = await sql`
   insert into users (username, password_hash)
-  values ('__verify__', 'not-a-real-hash')
+  values (${'verify-' + crypto.randomUUID()}, 'not-a-real-hash')
   returning id
 `
 const userId = userRows[0].id

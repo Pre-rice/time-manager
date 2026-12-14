@@ -41,6 +41,20 @@ pnpm db:migrate
 
 在两个终端分别执行 `pnpm --filter server dev` 和 `pnpm --filter web dev`。打开[本机网页](http://localhost:5173/?source=http)，本机开发模式可以自助注册。Windows 上如需在本机网页选择目录，在 `.env` 加入 `TIME_MANAGER_LOCAL_WEB_ORIGIN=http://localhost:5173`，重启后端，再使用助理输入区的「选择工作目录」。
 
-运行 `pnpm verify` 检查代码和文档。涉及数据库的测试使用独立测试库，严格检查使用 `pnpm verify --strict`。进一步了解[项目架构](ARCHITECTURE.md)和[代码目录](docs/代码地图.md)。
+## 验证改动
+
+装好依赖后即可执行以下命令，无需配置应用的 `.env` 或学校、飞书、模型账号。
+
+| 命令                   | 检查范围                                                                            |
+| ---------------------- | ----------------------------------------------------------------------------------- |
+| `pnpm build`           | 构建 Web 和服务端                                                                   |
+| `pnpm verify`          | 检查文档链接、类型和测试，列出跳过数。未指定测试库时跳过数据库集成测试              |
+| `pnpm verify:isolated` | 创建临时 PostgreSQL，从空库执行迁移和约束校验，再做严格检查。结束后关闭并清理临时库 |
+
+完整验证请用 Windows，确保 `initdb` 和 `pg_ctl` 在 PATH 中，也可将 `PGBIN` 指向 PostgreSQL 的 `bin` 目录。严格检查要求零跳过，其他系统会跳过 Windows 执行器测试。
+
+如需复用测试库，在进程环境中设置 `TEST_DATABASE_URL`，指向已迁移、允许写入的专用测试库。`TEST_DATABASE_DRIVER` 默认为 `postgres`，使用 Neon HTTP 时设为 `neon`。运行 `pnpm verify --strict` 可直接严格检查。测试会写入账号和调度记录，切勿指定日常或生产库。
+
+进一步了解[项目架构](ARCHITECTURE.md)和[代码目录](docs/代码地图.md)。
 
 项目采用 [AGPLv3](LICENSE)。

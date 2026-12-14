@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { createTestDeps } from '../tests/testEnvironment.js'
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { serve } from '@hono/node-server'
@@ -17,7 +18,7 @@ import {
   agentConversationSchema,
   type AgentTask,
 } from '@tm/shared/contracts'
-import { createApp, createDepsFromEnv } from '../src/app.js'
+import { createApp } from '../src/app.js'
 import {
   agentTasks,
   agentConversations,
@@ -34,10 +35,9 @@ import { agentDateContext } from '../src/services/agent/readTools.js'
 import { businessValue } from '../src/services/events/plan.js'
 
 // 仅显式执行本脚本才消耗真实模型额度；密钥由调用进程临时传入，不从源码读取。
-process.loadEnvFile(new URL('../../../.env', import.meta.url))
 const apiKey = process.env['TIME_MANAGER_DEEPSEEK_KEY']
 assert(apiKey, '缺少临时环境变量 TIME_MANAGER_DEEPSEEK_KEY')
-const deps = createDepsFromEnv()
+const deps = createTestDeps()
 const secrets = [
   apiKey,
   deps.env.DATABASE_URL,

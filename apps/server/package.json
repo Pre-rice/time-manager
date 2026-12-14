@@ -19,11 +19,10 @@
     "agent:runner": "tsx scripts/agent-runner.ts",
     "agent:runner:start": "node dist/runner.js",
     "agent:runner:smoke": "tsx scripts/agent-runner-smoke.ts",
-    "lint": "echo \"暂无 lint：仓库没装 eslint、也没有配置（见 docs/PROGRESS.md 的已知缺口）\"",
     "db:generate": "node --env-file=../../.env scripts/db-cli.mjs generate",
     "db:migrate": "node scripts/migrate.mjs --local-env",
     "db:check": "node --env-file=../../.env scripts/db-cli.mjs check",
-    "db:verify": "node --env-file=../../.env scripts/verify-db.mjs",
+    "db:verify": "node scripts/verify-db.mjs",
     "db:studio": "node --env-file=../../.env scripts/db-cli.mjs studio"
   },
   "dependencies": {

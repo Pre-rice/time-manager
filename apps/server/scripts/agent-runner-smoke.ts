@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { createTestDeps } from '../tests/testEnvironment.js'
 import { execFile, spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises'
@@ -17,16 +18,15 @@ import {
   agentExecutionReceiptsSchema,
   loginResponseSchema,
 } from '@tm/shared/contracts'
-import { createApp, createDepsFromEnv } from '../src/app.js'
+import { createApp } from '../src/app.js'
 import { users, agentWorkItems } from '../src/db/schema.js'
 import { AgentWorksService } from '../src/services/agent/works.js'
 import { runnerConfigSchema } from '../src/runner/runtime.js'
 import { protectRunnerCredential, saveRunnerState, readRunnerState } from '../src/runner/storage.js'
 
 // 显式调用才运行；不消费模型额度，只创建并精确清理本脚本的独立账号和临时目录。
-process.loadEnvFile(new URL('../../../.env', import.meta.url))
 assert.equal(process.platform, 'win32', '本机安全存储与互斥量验收要求 Windows')
-const deps = createDepsFromEnv()
+const deps = createTestDeps()
 const root = await mkdtemp(join(tmpdir(), 'tm-runner-smoke-'))
 const cwd = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const secrets = [deps.env.DATABASE_URL, deps.env.SESSION_SECRET, deps.env.CREDENTIAL_MASTER_KEY]

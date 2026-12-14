@@ -2,29 +2,10 @@ packages:
   - 'apps/*'
   - 'packages/*'
 
-# Android 原生构建的路径长度对策（2026-09-18）
-#
-# 默认布局把依赖真实放在 `<项目>/node_modules/.pnpm/<包名>_<32位哈希>/node_modules/<包名>/`，
-# 这一段在本机有 70+ 字符。叠上项目自身的深层路径后，react-native codegen 生成的某个
-# C++ 源文件会到 295 字符，超过 Windows 的 MAX_PATH(260)，ninja 报：
-#   Stat(...): Filename longer than 260 characters
-#
-# 把虚拟存储挪到盘根，这一段从 72 字符降到 21 字符，项目目录本身不动。
-# （每条超长路径都实测过：295 → 244。)
-#
-# ⚠️ 这是本机绝对路径。换机器、或别人克隆本仓库时：
-#   改成本机存在的短路径；删掉这一行则退回默认布局，Android 原生构建会再次失败。
-virtualStoreDir: 'D:\.pnpm-vstore\p1'
+autoInstallPeers: true
+strictPeerDependencies: false
 
-# pnpm 10+ 默认阻止依赖的构建脚本。
-#
-# 注意两点（都是实测踩出来的）：
-#   1. pnpm 11 的键名是 allowBuilds（映射形式）；v10 的 onlyBuiltDependencies
-#      在 v11 上不生效，且不报「键名错误」，而是报 ERR_PNPM_IGNORED_BUILDS
-#      并直接中断后续命令——连 pnpm -r test 都会失败。
-#   2. 需要放行 esbuild 的多个版本：Vitest 用一个，drizzle-kit 用更旧的两个。
-#
-# 收紧原则：只列真正需要的包，不整体放开。
+# 仅允许需要原生构建的依赖执行安装脚本。
 allowBuilds:
   esbuild: true
   koffi: true

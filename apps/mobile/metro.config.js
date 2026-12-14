@@ -1,4 +1,4 @@
-// Metro 打包配置 —— **这一份是 P1-D 必须有的，不是可选优化**。
+// Metro 打包配置
 //
 // ## 为什么必须自定义 resolver
 //
@@ -42,16 +42,8 @@ config.resolver.nodeModulesPaths = [
 ]
 
 /**
- * ② pnpm 的虚拟存储**可能不在工作区里** —— 在就必须加进 watchFolders。
- *
- * `pnpm-workspace.yaml` 把 `virtualStoreDir` 指到了盘根（`D:\.pnpm-vstore\p1`），
- * 那是为了解决 Windows 的 260 字符路径限制（见 `docs/PROGRESS.md`「Android 终于编出 APK」）。
- * 代价是依赖的真实文件跑到了工作区**外**，而 **Metro 只肯读 watchFolders 范围内的文件**，
- * 于是 `index.ts` 的 `import 'expo'` 直接报：
- *
- *   Unable to resolve "expo" from "apps\mobile\index.ts"
- *
- * 位置**不写死** —— 写死会和 `pnpm-workspace.yaml` 漂移。
+ * ② Windows 原生构建遇到路径长度限制时，可在本机将 pnpm 虚拟存储放到工作区外的短路径。
+ * Metro 只读取 watchFolders 范围内的文件，因此也要包含这个目录。
  * 从任一软链反推即可：pnpm 的布局固定为
  * `<虚拟存储>/<包名>@<版本>/node_modules/<包名>`，所以真实路径**往上三级**就是虚拟存储根。
  * 默认布局下（虚拟存储就在 `node_modules/.pnpm`）反推出来落在工作区内，push 是幂等的。

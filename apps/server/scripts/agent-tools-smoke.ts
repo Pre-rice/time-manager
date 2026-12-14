@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { createTestDeps } from '../tests/testEnvironment.js'
 import { spawn, execFile } from 'node:child_process'
 import { once } from 'node:events'
 import { createHash, randomUUID } from 'node:crypto'
@@ -17,7 +18,7 @@ import {
   type AgentLocalOperation,
   type AgentTask,
 } from '@tm/shared/contracts'
-import { createApp, createDepsFromEnv } from '../src/app.js'
+import { createApp } from '../src/app.js'
 import { users, agentWorkItems, agentExecutions, agentExecutionReceipts } from '../src/db/schema.js'
 import { AgentWorksService } from '../src/services/agent/works.js'
 import { AgentDevicesService } from '../src/services/agent/devices.js'
@@ -27,8 +28,7 @@ import { CredentialsService } from '../src/services/credentials.js'
 import { runnerConfigSchema } from '../src/runner/runtime.js'
 import { protectRunnerCredential } from '../src/runner/storage.js'
 
-// 显式运行：模型为可控替身；HTTP、Neon、文件、编译runner和Windows Job均为真实实现。
-process.loadEnvFile(new URL('../../../.env', import.meta.url))
+// 显式运行：模型为可控替身；HTTP、测试数据库、文件、编译runner和Windows Job均为真实实现。
 const { values } = parseArgs({
   options: {
     runtime: { type: 'string' },
@@ -50,7 +50,7 @@ await mkdir(evidence, { recursive: true })
 const root = await mkdtemp(join(tmpdir(), 'tm-tools-smoke-'))
 const workspace = join(root, '用户指定目录')
 await mkdir(workspace)
-const deps = createDepsFromEnv()
+const deps = createTestDeps()
 deps.env = { ...deps.env, AGENT_STORAGE_ROOT: join(root, 'hosted') }
 const secrets = [deps.env.DATABASE_URL, deps.env.SESSION_SECRET, deps.env.CREDENTIAL_MASTER_KEY]
 const redact = (text: string) =>

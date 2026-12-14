@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { createTestDeps } from '../tests/testEnvironment.js'
 import { createHash, randomUUID } from 'node:crypto'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
@@ -12,7 +13,7 @@ import { serve } from '@hono/node-server'
 import { MockLanguageModelV4 } from 'ai/test'
 import { and, eq, sql } from 'drizzle-orm'
 import type { AgentLocalOperation } from '@tm/shared/contracts'
-import { createApp, createDepsFromEnv } from '../src/app.js'
+import { createApp } from '../src/app.js'
 import {
   agentAutomationRuns,
   agentDevices,
@@ -27,8 +28,7 @@ import { AgentTasksService } from '../src/services/agent/tasks.js'
 import { CredentialsService } from '../src/services/credentials.js'
 import { runnerConfigSchema } from '../src/runner/runtime.js'
 
-// 显式验收：真实HTTP、Neon、编译runner、用户指定文件及Windows Job；学校系统不参与。
-process.loadEnvFile(new URL('../../../.env', import.meta.url))
+// 显式验收：真实HTTP、测试数据库、编译runner、用户指定文件及Windows Job；学校系统不参与。
 const { values } = parseArgs({
   options: { evidence: { type: 'string' }, model: { type: 'boolean' } },
 })
@@ -39,7 +39,7 @@ await mkdir(evidence, { recursive: true })
 const root = await mkdtemp(join(tmpdir(), 'tm-automation-smoke-'))
 const workspace = join(root, '用户指定目录')
 await mkdir(workspace)
-const deps = createDepsFromEnv()
+const deps = createTestDeps()
 deps.env = { ...deps.env, AGENT_STORAGE_ROOT: join(root, 'hosted') }
 const apiKey = values.model ? process.env['TM_AGENT_SMOKE_KEY'] : 'automation-smoke-not-a-real-key'
 assert(apiKey, '--model 须通过临时环境变量提供验收key，不读取用户正式账号凭据')

@@ -24,18 +24,13 @@ const packages = globSync(['apps/*/package.json', 'packages/*/package.json']).ma
   path: dirname(file).replaceAll('\\', '/'),
   scripts: JSON.parse(readFileSync(file, 'utf8')).scripts ?? {},
 }))
-const hasLint = packages.some(({ scripts }) => scripts.lint && !scripts.lint.startsWith('echo '))
-const STEPS = [
-  { name: 'typecheck', args: ['-r', 'typecheck'] },
-  ...(hasLint ? [{ name: 'lint', args: ['-r', 'lint'] }] : []),
-  { name: 'test', args: ['-r', 'test'] },
-]
+const STEPS = ['typecheck', 'test']
 
-function run(args) {
+function run(command) {
   return new Promise((resolve) => {
-    const child = spawn('pnpm', args, {
-      // Windows 上 pnpm 是 .cmd，不套 shell 会 ENOENT
-      shell: process.platform === 'win32',
+    // Windows 的 pnpm 入口可能是 .cmd。命令仅取自上面的固定步骤。
+    const child = spawn(command, {
+      shell: true,
       stdio: ['ignore', 'pipe', 'pipe'],
     })
 
@@ -55,11 +50,16 @@ function run(args) {
 const strict = process.argv.includes('--strict')
 const problems = checkDocs()
 console.log(problems.length ? '文档入口存在问题' : '文档入口和本地文档链接检查通过')
-if (!hasLint) console.log('未配置 lint，不计入验证结果')
 
-for (const { name, args } of STEPS) {
-  console.log('\n───── pnpm ' + args.join(' ') + ' ─────')
-  const { code, output } = await run(args)
+if (!process.env.TEST_DATABASE_URL?.trim()) {
+  console.warn(
+    '未指定 TEST_DATABASE_URL，将跳过数据库集成测试。完整检查请运行 pnpm verify:isolated。',
+  )
+}
+for (const name of STEPS) {
+  const command = 'pnpm -r --reporter=append-only ' + name
+  console.log('\n───── ' + command + ' ─────')
+  const { code, output } = await run(command)
   if (code !== 0) problems.push(name + ' 退出码 ' + code)
   if (name !== 'test') continue
 
@@ -80,7 +80,7 @@ for (const { name, args } of STEPS) {
   }
   console.log('\n测试通过 ' + passed + '，跳过 ' + skipped)
   if (!passed || pending.size) problems.push('未读取到通过的测试统计 ' + [...pending].join('、'))
-  if (strict && skipped) problems.push('--strict 要求没有跳过的测试，请确认已配置独立测试库')
+  if (strict && skipped) problems.push('--strict 要求无跳过，请核对 TEST_DATABASE_URL 与运行平台')
 }
 
 if (problems.length) {
