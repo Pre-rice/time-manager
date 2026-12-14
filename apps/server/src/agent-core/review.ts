@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { z } from 'zod'
 import { assess, type Calendar, type Matter } from './availability'
-import { noticeAction, responsibility, type Watch, type Ask } from './agreements'
+import { noticeAction, quote, responsibility, type Watch, type Ask } from './agreements'
 
 // 版本由事实提供方递增，包括授权、偏好及日历的改变。模型无权写入。
 export type Snapshot = Calendar & {
@@ -24,7 +24,12 @@ const proposal = z.discriminatedUnion('kind', [
     matters: z.array(z.string()).min(1),
     text: z.string().trim().min(1),
   }),
-  z.strictObject({ kind: z.literal('read'), grant: z.string(), source: z.string() }),
+  z.strictObject({
+    kind: z.literal('read'),
+    purpose: z.literal('identity').optional(),
+    grant: z.string(),
+    source: z.string(),
+  }),
 ])
 type Proposal = z.infer<typeof proposal>
 export type Action = Exclude<Proposal, { kind: 'quiet' }>
@@ -40,6 +45,7 @@ type Reading = {
   matterId: string
   source: string
   material: string | null
+  purpose?: 'identity'
 }
 
 export type State = {
@@ -49,7 +55,7 @@ export type State = {
   reason: string
   contacts: Contact[]
   readings: Reading[]
-  findings?: { key: string; duty: z.infer<typeof noticeAction>['duty'] }[]
+  findings?: { key: string; audience?: string; duty: z.infer<typeof noticeAction>['duty'] }[]
   pending: { action: Action; expires: number } | null
 }
 
@@ -75,7 +81,7 @@ export function initial(owner: string, now: number): State {
   }
 }
 
-function check(state: State, facts: Snapshot) {
+function check(state: State, facts: Snapshot, now: number) {
   if (state.owner !== facts.owner || facts.version < state.version)
     throw new Error('账号不符或快照已过时')
   if (
@@ -88,9 +94,12 @@ function check(state: State, facts: Snapshot) {
   )
     throw new Error('版本或时间设置无效')
   const seen = new Set<string>()
-  for (const { matterId, notice } of facts.watches ?? []) {
+  for (const { matterId, notice, timeZone } of facts.watches ?? []) {
     if (
       seen.has(matterId) ||
+      !timeZone?.trim() ||
+      !Number.isSafeInteger(notice.publishedAt) ||
+      notice.publishedAt > now ||
       !notice.source.trim() ||
       !notice.id.trim() ||
       !Number.isSafeInteger(notice.revision) ||
@@ -213,6 +222,17 @@ export function blocked(state: State, facts: Snapshot, action: Action, now: numb
       !facts.matters.some((m) => m.id === grant.matterId && active(m, now))
     )
       return '缺少有效的查证授权'
+    const watch = facts.watches?.find((w) => w.lookup?.grant === grant.id)
+    if (action.purpose === 'identity') {
+      if (
+        !watch ||
+        watch.matterId !== grant.matterId ||
+        watch.lookup?.source !== action.source ||
+        watch.rule.mode !== 'personal' ||
+        contactLimit(facts, [watch.matterId], now)
+      )
+        return '查证身份的约定无效'
+    } else if (watch) return '身份查证授权不能用于一般查阅'
     const used = state.readings.filter((f) => f.grant === grant.id)
     if (!Number.isSafeInteger(grant.reads) || used.length >= grant.reads) return '读取预算耗尽'
     if (used.some((f) => f.source === action.source)) return '已查过这个来源'
@@ -235,19 +255,24 @@ async function inspectNotices(state: State, context: Context, ask: Ask) {
     const reading =
       lookup &&
       readings.find(
-        (r) => r.grant === lookup.grant && r.source === lookup.source && r.matterId === matterId,
+        (r) =>
+          r.purpose === 'identity' &&
+          r.grant === lookup.grant &&
+          r.source === lookup.source &&
+          r.matterId === matterId,
       )
     const identity = watch.identity ?? reading?.material ?? undefined
     const key = createHash('sha256')
       .update(JSON.stringify([matterId, notice, identity]))
       .digest('hex')
     const cached = state.findings?.find((f) => f.key === key)
-    const duty = cached?.duty ?? (await responsibility(watch, identity, ask))
-    if (!duty) {
+    const finding = cached ?? (await responsibility(watch, identity, ask))
+    if (!finding) {
       checks.push({ matterId, result: '未取得有效的责任判断' })
       continue
     }
-    findings.push({ key, duty })
+    const { duty, audience } = finding
+    findings.push({ key, ...finding })
     if (
       duty === 'unknown' &&
       watch.rule.mode === 'personal' &&
@@ -256,15 +281,20 @@ async function inspectNotices(state: State, context: Context, ask: Ask) {
       !reading &&
       facts.grants.some((g) => g.id === lookup.grant && g.matterId === matterId)
     ) {
-      const read = { kind: 'read', grant: lookup.grant, source: lookup.source } as const
+      const read = {
+        kind: 'read',
+        purpose: 'identity',
+        grant: lookup.grant,
+        source: lookup.source,
+      } as const
       if (!blocked(state, facts, read, now)) {
-        checks.push({ matterId, duty, result: '先核对身份' })
+        checks.push({ matterId, duty, audience, result: '先核对身份' })
         return { action: read, checks, findings }
       }
     }
     const action = { kind: 'notice', matterId, revision: notice.revision, duty } as const
     const reason = blocked(state, facts, action, now)
-    checks.push({ matterId, duty, result: reason ?? '拟联系' })
+    checks.push({ matterId, duty, audience, result: reason ?? '拟联系' })
     if (!reason) return { action, checks, findings }
   }
   return { action: null, checks, findings }
@@ -277,7 +307,7 @@ export async function review(
   decide: Decide,
   ask?: Ask,
 ) {
-  check(state, current)
+  check(state, current, now)
   if (state.pending) throw new Error('先核对上一次待执行的动作')
   if (current.version === state.version && now < state.next) return null
   const facts = structuredClone(current)
@@ -302,10 +332,24 @@ export async function review(
   const updated: State = { ...state, version: facts.version, ...nextReview(context) }
   const inspection = ask && facts.watches?.length ? await inspectNotices(state, context, ask) : null
   if (inspection) updated.findings = inspection.findings
-  const output = inspection?.action ?? (await decide(structuredClone(context)))
+  // 名单只用于核对本人分工，不作为其他提议的通用资料。
+  const ordinary = async () => {
+    const input = structuredClone(context)
+    input.readings = input.readings.filter((r) => !r.purpose)
+    input.facts.grants = input.facts.grants.filter(
+      (g) => !facts.watches?.some((w) => w.lookup?.grant === g.id),
+    )
+    delete input.facts.watches
+    return decide(input)
+  }
+  const output = inspection?.action ?? (await ordinary())
   const parsed = proposal.safeParse(output)
   const trace = { context, output, checks: inspection?.checks }
-  if (!parsed.success || (parsed.data.kind === 'notice' && !inspection?.action))
+  if (
+    !parsed.success ||
+    (!inspection?.action &&
+      (parsed.data.kind === 'notice' || (parsed.data.kind === 'read' && parsed.data.purpose)))
+  )
     return { ...trace, state: updated, result: '拒绝未知或格式错误的提议' }
   const action = parsed.data
   if (action.kind === 'quiet') return { ...trace, state: updated, result: '主动静默' }
@@ -322,7 +366,7 @@ export function settle(
   now: number,
   sources: ReadonlyMap<string, string>,
 ) {
-  check(state, facts)
+  check(state, facts, now)
   if (!state.pending) return { state, result: '无待执行动作' }
   const { action, expires } = state.pending
   const updated = { ...state, pending: null, version: facts.version }
@@ -335,7 +379,7 @@ export function settle(
   if (reason) return { state: updated, result: reason }
   if (action.kind === 'notice') {
     const watch = facts.watches!.find((w) => w.matterId === action.matterId)!
-    const { source, id, revision, text } = watch.notice
+    const { source, id, revision } = watch.notice
     const prior = previousNotice(state, watch)
     const lead = personal(action)
       ? '这次有你的任务。'
@@ -348,7 +392,7 @@ export function settle(
       at: now,
       subjects: subjects(facts, [action.matterId], now),
       notice: { source, id, revision, personal: personal(action) },
-      text: lead + source + '「' + text + '」',
+      text: lead + quote(watch, now),
     }
     updated.contacts = [...state.contacts, contact]
     updated.next = now
@@ -369,6 +413,7 @@ export function settle(
     matterId: grant.matterId,
     source: action.source,
     material,
+    ...(action.purpose && { purpose: action.purpose }),
   }
   updated.readings = [...state.readings, reading]
   updated.next = now

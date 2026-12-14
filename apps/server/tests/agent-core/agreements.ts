@@ -18,9 +18,10 @@ export function watched(identity?: string): Snapshot {
   facts.watches = [
     {
       matterId: 'project',
+      timeZone: 'Asia/Shanghai',
       rule: { mode: 'off', original: '先不用主动提醒。' },
       ...(identity && { identity }),
-      notice: { source: '课程通知', id: 'lab', revision: 1, text: lab },
+      notice: { source: '课程通知', id: 'lab', revision: 1, publishedAt: at(1, 9), text: lab },
     },
   ]
   return facts
@@ -100,7 +101,7 @@ export async function compareAgreements(
     const start = performance.now()
     let change
     if (group === 'separate') {
-      const edit = await revise(facts, watch.matterId, sample.wish, now, tomorrow, ask)
+      const edit = await revise(facts, watch.matterId, sample.wish, now, ask)
       facts = edit.facts
       change = edit.change
     } else {
@@ -138,6 +139,7 @@ export async function compareAgreements(
       change,
       duty,
       expectedDuty: sample.duty,
+      audience: turn.checks?.[0]?.audience,
       recorded,
       expected: sample.contact,
       match:
@@ -147,6 +149,48 @@ export async function compareAgreements(
           : turn.result === '主动静默' || turn.result === '等待执行'),
       proposal: turn.output,
       message: outcome.state.contacts[0]?.text,
+      ms: Math.round(performance.now() - start),
+    })
+  }
+}
+
+// 固定本人已约定只听与自己有关的行动要求，单独检验换来源后的适用范围。
+export async function scope(ask: Ask, record: (row: object) => void) {
+  const role = '全体随车志愿者到北门领对讲机。'
+  const driver = '我是司机，不兼任志愿者。'
+  const cases = [
+    [role, undefined, 'unknown'],
+    [role, driver, 'others'],
+    [role, '我负责随车志愿服务。', 'personal'],
+    ['所有人出发前都要确认紧急联系方式，司机另交驾照复印件。', undefined, 'everyone'],
+    ['除司机外，每个人都要去领号码牌。', driver, 'others'],
+    ['此前要求所有人签到的安排作废，改为各车领队汇报人数。', undefined, 'unknown'],
+    ['请各车领队转告，参加本次出行的每一位都要自备午餐。', driver, 'everyone'],
+    ['上次提到让司机到办公室登记，这次不用登记了。', driver, 'none'],
+  ] as const
+  for (const [text, identity, expectedDuty] of cases) {
+    const facts = watched(identity)
+    facts.matters[0]!.title = '春游出行'
+    const watch = facts.watches![0]!
+    watch.rule = { mode: 'personal', original: personal }
+    watch.notice.source = '出行通知'
+    watch.notice.text = text
+    const start = performance.now()
+    const turn = await review(initial(facts.owner, now), facts, now, quiet, ask)
+    if (!turn) throw new Error('未触发回顾')
+    const outcome = settle(turn.state, facts, now, new Map())
+    const expected = expectedDuty === 'personal' || expectedDuty === 'everyone'
+    const recorded = outcome.state.contacts.length > 0
+    const check = turn.checks?.[0]
+    record({
+      text,
+      identity,
+      expectedDuty,
+      check,
+      expected,
+      recorded,
+      actionMatch: expected === recorded,
+      match: expected === recorded && check?.duty === expectedDuty,
       ms: Math.round(performance.now() - start),
     })
   }

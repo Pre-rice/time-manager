@@ -2,14 +2,15 @@ import { expect, it, vi } from 'vitest'
 import { revise, type Ask } from '../../src/agent-core/agreements'
 import { initial, review, settle, type Snapshot, type State } from '../../src/agent-core/review'
 import { now, quiet, tomorrow, watched } from './agreements'
+import { journey } from './journey'
 import { at, week } from './week'
 
 const start = () => initial('student', now)
-const self: Ask = async () => ({ duty: 'personal' })
-const other: Ask = async () => ({ duty: 'others' })
-const missing: Ask = async () => ({ duty: 'unknown' })
+const self: Ask = async () => ({ scope: 'role', audience: '组长', match: 'yes' })
+const other: Ask = async () => ({ scope: 'role', audience: '组长', match: 'no' })
+const missing: Ask = async () => ({ scope: 'unknown' })
 const edit = async (facts: Snapshot, change: string) =>
-  (await revise(facts, 'project', '本人交代', now, tomorrow, async () => ({ change }))).facts
+  (await revise(facts, 'project', '本人交代', now, async () => ({ change }))).facts
 
 async function step(
   state: State,
@@ -61,7 +62,7 @@ it('取消只有在先前确实提醒过本人时才需要纠正，依据缺失�
   expect(unsure.contacts).toHaveLength(1)
   facts.version++
   Object.assign(facts.watches![0]!.notice, { revision: 2, text: '取消验收' })
-  const cancelled = async () => ({ duty: 'none' })
+  const cancelled = async () => ({ scope: 'none' })
   const corrected = await step(unsure, facts, cancelled)
   expect(corrected.contacts[1]?.text).toContain('更正')
   expect((await step(start(), facts, cancelled)).contacts).toHaveLength(0)
@@ -107,7 +108,7 @@ it('今日安静只对指定事项生效，结束时重评最新通知，仍遵�
   expect(told.next).toBe(tomorrow)
   facts.version++
   facts.quietUntil = at(2, 8)
-  Object.assign(facts.watches![0]!.notice, { revision: 2, text: '改到周五' })
+  Object.assign(facts.watches![0]!.notice, { revision: 2, text: '组长验收改到周五' })
   const sleep = await step(told, facts, self, tomorrow)
   expect(sleep.contacts).toHaveLength(1)
   expect((await step(sleep, facts, self, at(2, 8))).contacts[1]?.text).toContain('改到周五')
@@ -141,4 +142,86 @@ it('普通提议不能伪造通知责任，跨账号和重复约定在发起判�
   facts.watches!.push(facts.watches![0]!)
   await expect(review(start(), facts, now, quiet, judge)).rejects.toThrow()
   expect(judge).not.toHaveBeenCalled()
+})
+
+it('连续两天从查证到更正、跨夜转达和撤回，分开核对动作与责任', async () => {
+  const role = (audience: string, match: string) => ({ scope: 'role', audience, match })
+  const answers: object[] = [
+    { change: 'personal' },
+    role('值班技术员', 'unknown'),
+    role('值班技术员', 'yes'),
+    { change: 'unchanged' },
+    role('值班技术员', 'no'),
+    { change: 'pauseToday' },
+    role('检票人员', 'yes'),
+    role('检票人员', 'yes'),
+    { change: 'off' },
+  ]
+  const run = async (lastDuty: object) => {
+    const queue = [...answers]
+    queue[7] = lastDuty
+    const rows: object[] = []
+    const result = await journey(
+      async () => queue.shift(),
+      (row) => rows.push(row),
+    )
+    expect(queue).toHaveLength(0)
+    expect(rows).toHaveLength(11)
+    expect(result.contacts).toHaveLength(3)
+    expect(result.contacts[1]?.text).toContain('更正')
+    expect(result.contacts[2]?.text).toContain(
+      '今天是 2026-12-15。放映会排班（2026-12-14 发布）原文「明天',
+    )
+    return rows
+  }
+  for (const row of await run(answers[7]!)) expect(row).toMatchObject({ match: true })
+  const mistaken = await run({ scope: 'all', audience: '检票人员' })
+  expect(mistaken[9]).toMatchObject({ actionMatch: true, dutyMatch: false, match: false })
+})
+
+it('当地的今天按日界线结束，夏令时开始日只有 23 小时，理解期间的新版本不能被覆盖', async () => {
+  const facts = watched()
+  facts.watches![0]!.timeZone = 'America/New_York'
+  const midnight = Date.UTC(2026, 2, 8, 5) / 60000
+  const pause = await revise(facts, 'project', '今天休息', midnight, async () => ({
+    change: 'pauseToday',
+  }))
+  expect(pause.facts.watches![0]!.pause?.until).toBe(midnight + 23 * 60)
+  await expect(
+    revise(facts, 'project', '照旧', now, async () => {
+      facts.version++
+      return { change: 'personal' }
+    }),
+  ).rejects.toThrow('变化')
+})
+
+it('无出处的全员判断不会放行，缺少可信发布时间时拒绝回顾', async () => {
+  const facts = await edit(watched(), 'personal')
+  const all = async () => ({ scope: 'all', audience: '所有人' })
+  const turn = await review(start(), facts, now, quiet, all)
+  expect(turn?.checks?.[0]?.result).toContain('未取得有效')
+  expect(turn?.state.pending).toBeNull()
+  facts.watches![0]!.notice.publishedAt = now + 1
+  await expect(review(start(), facts, now, quiet, all)).rejects.toThrow('无效通知')
+})
+
+it('名单授权和已查得的身份资料不向普通提议开放，停止后也不能借查阅动作绕过', async () => {
+  const facts = await edit(watched(), 'personal')
+  facts.watches![0]!.lookup = { grant: 'g', source: '名单' }
+  facts.grants = [{ id: 'g', matterId: 'project', sources: ['名单'], reads: 1, until: tomorrow }]
+  const prepared = await step(start(), facts, missing, now, new Map([['名单', '当日职务']]))
+  const stopped = await edit(facts, 'off')
+  for (const state of [start(), prepared]) {
+    const turn = await review(
+      state,
+      stopped,
+      now,
+      async (input) => {
+        expect(JSON.stringify(input)).not.toMatch(/名单|当日职务/)
+        return { kind: 'read', grant: 'g', source: '名单' }
+      },
+      self,
+    )
+    expect(turn?.state.pending).toBeNull()
+  }
 })
