@@ -3,7 +3,7 @@ import { createBusinessTimeZone } from '@tm/shared'
 import { z } from 'zod'
 import { assess, type Period } from './availability'
 import type { Snapshot, State } from './actions'
-import type { Watch } from './agreements'
+import { assigned, type Watch } from './agreements'
 
 // 一个 id 对应一次明确的邀请，改口重新委托须换 id。提示一次不等于目标有了进展。
 export type Invitation = {
@@ -37,7 +37,17 @@ export type Wait = {
   reason: '本轮未提及' | '等到约定转达时间'
 }
 
-export function noticeKey(w: Watch) {
+export function previousNotice(state: State, watch: Watch) {
+  return state.contacts.findLast(
+    (c) =>
+      c.notice?.source === watch.notice.source &&
+      c.notice.id === watch.notice.id &&
+      c.subjects.some((s) => s.id === watch.matterId),
+  )?.notice
+}
+
+// 名单重排、增加无关分工或证明到期都不能撤销本人的改口。
+export function noticeKey(w: Watch, now: number) {
   const { source, id, revision } = w.notice
   return createHash('sha256')
     .update(
@@ -49,10 +59,7 @@ export function noticeKey(w: Watch) {
         revision,
         w.rule.original,
         w.rule.relay?.at,
-        w.notice.requiredGroups,
-        w.roster?.source,
-        w.roster?.groups,
-        w.roster?.complete,
+        assigned(w, now) === 'personal',
       ]),
     )
     .digest('hex')
@@ -104,17 +111,13 @@ export function outstanding(state: State, facts: Snapshot, now: number) {
           now >= rule.relay.until))
     )
       continue
-    if (
-      state.contacts.some(
-        (c) =>
-          c.notice?.source === notice.source &&
-          c.notice.id === notice.id &&
-          c.notice.revision >= notice.revision &&
-          c.subjects.some((s) => s.id === w.matterId),
-      )
-    )
-      continue
-    add(noticeKey(w), w.matterId, '转达通知', rule.original)
+    const prior = previousNotice(state, w)
+    if (prior && prior.revision > notice.revision) continue
+    if (prior?.revision === notice.revision) {
+      const duty = assigned(w, now)
+      if (prior.personal ? duty !== 'others' && duty !== 'none' : duty !== 'personal') continue
+    }
+    add(noticeKey(w, now), w.matterId, '转达通知', rule.original)
   }
   for (const i of facts.invitations ?? []) {
     if (

@@ -5,6 +5,7 @@ import {
   invitationKey,
   invitationText,
   noticeKey,
+  previousNotice,
   outstanding,
   opportunity,
   restriction,
@@ -20,7 +21,6 @@ import {
   followUp,
   margin,
   personal,
-  previousNotice,
   proposal,
   relayLimit,
   type Action,
@@ -179,7 +179,9 @@ async function inspectNotices(state: State, context: Context, ask?: Ask) {
     const assignment = assigned(watch, now)
     if (
       !context.exchange &&
-      state.waiting?.some((w) => w.key === noticeKey(watch) && w.reason === '等到约定转达时间') &&
+      state.waiting?.some(
+        (w) => w.key === noticeKey(watch, now) && w.reason === '等到约定转达时间',
+      ) &&
       watch.rule.relay &&
       now < watch.rule.relay.at &&
       (assignment === 'others' || assignment === 'none')
@@ -237,7 +239,13 @@ async function inspectNotices(state: State, context: Context, ask?: Ask) {
       }
     }
     const action = { kind: 'notice', matterId, revision: notice.revision, duty } as const
-    const reason = blocked(state, facts, action, now)
+    const reason = blocked(
+      state,
+      facts,
+      action,
+      now,
+      context.exchange ? 'conversation' : 'background',
+    )
     checks.push({
       matterId,
       duty,
@@ -282,7 +290,7 @@ function roundup(state: State, facts: Snapshot, now: number) {
       revision: w.notice.revision,
       duty,
     } as const
-    if (!blocked(state, facts, action, now)) parts.push(action)
+    if (!blocked(state, facts, action, now, 'roundup')) parts.push(action)
   }
   const [action, ...rest] = parts
   if (action) return { action, rest, until: window.end }
@@ -296,7 +304,7 @@ function includeInvitations(state: State, context: Context, actions: Action[]) {
     const slot = opportunity(facts, now, capacity, i)
     if (!slot) continue
     const action = { kind: 'invite', matterId: i.matterId, id: i.id, start: slot.start } as const
-    if (blocked(state, facts, action, now, !!exchange)) continue
+    if (blocked(state, facts, action, now, exchange ? 'conversation' : 'background')) continue
     const title = facts.matters.find((m) => m.id === i.matterId)!.title
     actions.push(action)
     context.offers.push({
@@ -369,7 +377,7 @@ function prepareMessage(
     )
       return '无效的消息段落'
     const action = parsed.data
-    const reason = blocked(state, facts, action, now, !!exchange)
+    const reason = blocked(state, facts, action, now, exchange ? 'conversation' : 'background')
     if (reason) return reason
     for (const id of action.kind === 'contact' ? action.matters : [action.matterId]) {
       if (seen.has(id)) return '同一事项不能重复联系'
@@ -440,7 +448,7 @@ export async function review(
       action: relay.action,
       ...('rest' in relay && { rest: relay.rest, resume: true }),
       expires: Math.min(updated.next, relay.until),
-      scheduled: true,
+      scheduled: 'rest' in relay ? 'roundup' : 'relay',
     }
     return {
       context,
@@ -459,7 +467,10 @@ export async function review(
       action?.kind === 'invite'
         ? invitationKey(action)
         : action?.kind === 'notice'
-          ? noticeKey(facts.watches!.find((w) => w.matterId === action.matterId)!)
+          ? noticeKey(
+              facts.watches!.find((w) => w.matterId === action.matterId)!,
+              now,
+            )
           : undefined
     const wait = state.waiting?.find((w) => w.key === key)
     if (wait) offer.wait = wait

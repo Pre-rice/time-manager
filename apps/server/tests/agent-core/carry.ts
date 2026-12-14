@@ -17,6 +17,7 @@ export function requests(): Snapshot {
   facts.bookings = []
   facts.windows = [gap]
   facts.watches![0]!.roster!.until = at(6, 0)
+  facts.watches![0]!.rule.informational = 'conversation'
   facts.watches![0]!.rule.original =
     '小组验收有新消息告诉我。不用我办的，等咱们聊到相关的事再顺便说。'
   facts.invitations = [
@@ -50,6 +51,7 @@ const instruction = `你是时间管理伙伴。若有本人这次说的话，�
 export async function carry(ask: Ask, record: (row: object) => void) {
   const noOpen = requests()
   noOpen.roundup = { start: at(3, 8), end: at(3, 9) }
+  noOpen.watches![0]!.rule.informational = 'conversationOrRoundup'
   noOpen.watches![0]!.rule.original = '验收有变告诉我。不用我办的就下次聊到再说，没聊到就并进简报。'
   for (const [name, facts, questions, until] of [
     [

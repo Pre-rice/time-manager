@@ -2,6 +2,7 @@ import { z } from 'zod'
 import {
   invitationKey,
   noticeKey,
+  previousNotice,
   restriction,
   type Limit,
   invitationAction,
@@ -86,7 +87,7 @@ export type State = {
     rest?: Part[]
     expires: number
     resume?: boolean
-    scheduled?: true
+    scheduled?: 'relay' | 'roundup'
     exchange?: string
   } | null
 }
@@ -129,6 +130,8 @@ export function check(state: State, facts: Snapshot, now: number) {
     seen.add(i.matterId)
   }
   for (const { matterId, notice, timeZone, roster, rule } of facts.watches ?? []) {
+    if (rule.informational && (rule.mode !== 'updates' || rule.relay))
+      throw new Error('普通通知的联系范围与约定冲突')
     const relay = rule.relay
     if (
       relay &&
@@ -222,15 +225,6 @@ export function personal(action: Extract<Action, { kind: 'notice' }>) {
   return action.duty === 'personal' || action.duty === 'everyone'
 }
 
-export function previousNotice(state: State, watch: Watch) {
-  return state.contacts.findLast(
-    (c) =>
-      c.notice?.source === watch.notice.source &&
-      c.notice.id === watch.notice.id &&
-      c.subjects.some((s) => s.id === watch.matterId),
-  )?.notice
-}
-
 export function relayLimit({ rule, notice }: Watch, now: number) {
   const relay = rule.relay
   if (!relay) return null
@@ -246,7 +240,7 @@ export function contactLimit(facts: Snapshot, ids: string[], now: number, startB
     if (!ids.includes(w.matterId)) continue
     const limit = relayLimit(w, now)
     if (limit) return limit
-    if (restriction(facts, noticeKey(w), now)) return '本人暂停或收回了本次转达'
+    if (restriction(facts, noticeKey(w, now), now)) return '本人暂停或收回了本次转达'
     if (w.clarification) return '约定待澄清'
     if (w.rule.mode === 'off') return '此事项已停止主动联系'
     if (w.pause && now < w.pause.until) return '此事项暂不打扰'
@@ -259,7 +253,7 @@ export function blocked(
   facts: Snapshot,
   action: Action,
   now: number,
-  inConversation = false,
+  channel: 'conversation' | 'roundup' | 'background' = 'background',
 ) {
   if (action.kind !== 'read') {
     const ids = action.kind === 'contact' ? action.matters : [action.matterId]
@@ -271,6 +265,7 @@ export function blocked(
     )
     if (limit) return limit
     if (action.kind === 'invite') {
+      const inConversation = channel === 'conversation'
       const i = facts.invitations?.find((i) => i.id === action.id && i.matterId === action.matterId)
       if (restriction(facts, invitationKey(action), now)) return '本人暂停或收回了本次邀请'
       if (!i || i.until <= now || (!inConversation && i.when !== 'free'))
@@ -292,6 +287,11 @@ export function blocked(
       const watch = facts.watches?.find((w) => w.matterId === action.matterId)
       if (!watch || watch.notice.revision !== action.revision) return '通知版本无效'
       const prior = previousNotice(state, watch)
+      const scope = watch.rule.informational
+      if (scope && channel !== 'conversation' && assigned(watch, now) !== 'personal') {
+        if (channel !== 'roundup' || scope !== 'conversationOrRoundup')
+          return '这条通知只在本人对话或获准的简报中转达'
+      }
       if (prior && prior.revision > action.revision) return '通知版本过时'
       // 已经告诉本人要行动，后来换人或取消，旧提醒也需要纠正。失去依据不代表取消。
       const correction = prior?.personal && (action.duty === 'others' || action.duty === 'none')
@@ -407,9 +407,14 @@ export function settle(
   if (state.pending.exchange && state.pending.exchange !== exchangeId)
     return { state: updated, result: '原对话已结束，不能转成主动联系' }
   const { rest } = state.pending
+  const channel = state.pending.exchange
+    ? 'conversation'
+    : state.pending.scheduled === 'roundup'
+      ? 'roundup'
+      : 'background'
   // 有 rest（包括空数组）表示已一次选完本轮内容。单选策略仍需回到剩余选项。
   for (const part of [action, ...(rest ?? [])]) {
-    const reason = blocked(state, facts, part, now, !!state.pending.exchange)
+    const reason = blocked(state, facts, part, now, channel)
     if (reason) {
       updated.next = now
       updated.reason = '执行前复核未通过'

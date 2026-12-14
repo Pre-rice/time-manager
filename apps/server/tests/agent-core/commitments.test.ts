@@ -36,7 +36,7 @@ it('相关对话能在定期回顾前接上两件事，不消耗原来的唤醒�
   const facts = requests()
   const state = await hold(facts)
   expect(outstanding(state, facts, monday)).toMatchObject([
-    { wait: { since: monday } },
+    { purpose: '转达通知' },
     { purpose: '提议下一步' },
   ])
   const offTopic = await speak(state, facts, at(1, 14), select(), '图书馆几点开？')
@@ -53,7 +53,7 @@ it('相关对话能在定期回顾前接上两件事，不消耗原来的唤醒�
   const recorded = settle(later!.state, facts, at(1, 16), new Map(), 'turn')
   expect(recorded.message).toMatch(/三张夜景.*19:00.*30 分钟/)
   expect(outstanding(recorded.state, facts, at(1, 16))).toMatchObject([
-    { matterId: 'project', wait: { since: monday } },
+    { matterId: 'project', wait: { since: at(1, 14) } },
   ])
   expect(facts.matters.every((m) => !m.done)).toBe(true)
   const reply = await speak(recorded.state, facts, at(1, 17), select(group, album))
@@ -87,7 +87,7 @@ it('插入的对话限本轮。切换线程、过期、账号不符、撤销都�
 
 it('改课保留之前的等待，通知修订换掉旧依据。撤回后原文不在候选中', async () => {
   const facts = requests()
-  const state = await hold(facts)
+  const state = (await speak(start(), facts, monday, select()))!.state
   facts.version++
   facts.windows = []
   expect(outstanding(state, facts, monday)[0]?.wait?.since).toBe(monday)
@@ -147,6 +147,7 @@ it('几天没来仍按已约定的简报转达，先等免打扰结束。没有�
   const facts = requests()
   const now = at(3, 8)
   facts.roundup = { start: now, end: now + 60 }
+  facts.watches![0]!.rule.informational = 'conversationOrRoundup'
   facts.quietUntil = now + 10
   const state = await hold(facts)
   const quiet = await deliberate(state, facts, now, zone, select(group))
@@ -221,6 +222,9 @@ it('收回只对这一版通知生效。队列旧动作失效，换成本人要�
   expect(settle(old!.state, f, monday, new Map(), 'turn').state.contacts).toHaveLength(0)
   expect((await speak(state, f, monday, select(group)))?.state.pending).toBeNull()
   f.version++
+  f.watches![0]!.roster!.groups = ['auditor', 'member']
+  expect((await speak(state, f, monday, select(group)))?.state.pending).toBeNull()
+  f.version++
   f.watches![0]!.roster!.groups = ['leader']
   const turn = await deliberate(state, f, monday, zone, select(group))
   expect(settle(turn!.state, f, monday, new Map()).message).toContain('有你的任务')
@@ -250,6 +254,7 @@ it('不允许模型扩大权限、篡改编号、在旧快照写入，定时和�
   watch.roster!.groups = ['leader']
   await feedback(state, facts, monday, input, ask)
   watch.roster!.groups = ['member']
+  delete watch.rule.informational
   watch.rule.relay = {
     source: watch.notice.source,
     id: watch.notice.id,
@@ -258,6 +263,25 @@ it('不允许模型扩大权限、篡改编号、在旧快照写入，定时和�
   }
   await feedback(state, facts, monday, input, ask)
   expect(ask).not.toHaveBeenCalled()
+})
+
+it('只许顺便说的普通消息不能借后台或简报主动转达。本人责任变化按同一版原文重新核对', async () => {
+  const facts = requests()
+  const choose = vi.fn(select(group))
+  const first = await deliberate(start(), facts, monday, zone, choose)
+  expect(first!.state.pending).toBeNull()
+  facts.roundup = { start: monday, end: monday + 60 }
+  const brief = await deliberate(start(), facts, monday, zone, choose)
+  expect(brief!.state.pending).toBeNull()
+  expect(choose).not.toHaveBeenCalled()
+  const turn = await speak(start(), facts, monday, choose)
+  const sent = settle(turn!.state, facts, monday, new Map(), 'turn').state
+  expect(outstanding(sent, facts, monday).map((o) => o.matterId)).toEqual(['album'])
+  facts.version++
+  facts.watches![0]!.roster!.groups = ['leader']
+  expect(outstanding(sent, facts, monday).map((o) => o.matterId)).toContain('project')
+  const next = await deliberate(sent, facts, monday, zone, choose)
+  expect(settle(next!.state, facts, monday, new Map()).message).toContain('有你的任务')
 })
 
 it('纠正实验按实际联系对象计分，不能只看意图类别', async () => {

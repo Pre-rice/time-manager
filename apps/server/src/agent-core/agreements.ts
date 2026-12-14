@@ -9,6 +9,8 @@ export type Watch = {
   rule: {
     mode: 'personal' | 'updates' | 'off'
     original: string
+    // 普通通知只在本人交流时转达，或另许并入约定简报。来源确认本人有任务时仍按原约定提醒。
+    informational?: 'conversation' | 'conversationOrRoundup'
     // 本人明确指定一条通知。允许提前转达，最迟在 at 转达最新版，直到 until 前仍可补发。
     relay?: { source: string; id: string; at: number; until: number }
   }
