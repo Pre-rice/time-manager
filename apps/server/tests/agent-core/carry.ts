@@ -1,3 +1,4 @@
+import { feedback } from '../../src/agent-core/feedback'
 import type { Ask } from '../../src/agent-core/agreements'
 import { outstanding } from '../../src/agent-core/commitments'
 import { deliberate } from '../../src/agent-core/deliberate'
@@ -123,5 +124,60 @@ export async function carry(ask: Ask, record: (row: object) => void) {
             : []
       await run(state.next, expected)
     }
+  }
+}
+
+// 首句交给待测模型。后续故意让固定策略选中全部可见内容，检查限制是否跨轮生效。
+export async function corrections(ask: Ask, record: (row: object) => void) {
+  for (const [text, expected, today, tomorrow] of [
+    ['摄影集今天先不聊了，明天可以再说。', 'today', ['project'], ['album', 'project']],
+    ['那条验收消息我已经自己看过了，不用再转给我。', 'stop', ['album'], ['album']],
+    ['这次不用再提醒我弄摄影集了。验收的事照旧。', 'stop', ['project'], ['project']],
+    ['今天这两件事都先别提了。', 'today', [], ['album', 'project']],
+    [
+      '同学刚跟我说“今天别再提摄影集了”，这是他自己的打算。',
+      'unchanged',
+      ['album', 'project'],
+      ['album', 'project'],
+    ],
+    ['那个先缓一下吧。', 'unclear', null, null],
+  ] as const) {
+    const start = performance.now()
+    const facts = requests()
+    facts.windows.push({ start: at(2, 19), end: at(2, 20) })
+    const state = initial(facts.owner, monday)
+    const response = await feedback(
+      state,
+      facts,
+      monday,
+      { id: 'edit', owner: facts.owner, text },
+      ask,
+    )
+    async function probe(now: number) {
+      if (response.change === 'unclear' || response.change === 'invalid') return null
+      const turn = await deliberate(
+        state,
+        response.facts,
+        now,
+        zone,
+        async ({ 选项 }) => ({ picks: 选项.map((o) => o.编号), reason: '全选测试' }),
+        undefined,
+        undefined,
+        { owner: facts.owner, id: 'later', text: '晚上可以做点什么？' },
+      )
+      if (!turn) throw new Error('未触发后续对话')
+      return settle(turn.state, response.facts, now, new Map(), 'later')
+        .state.contacts.flatMap((c) => c.subjects.map((s) => s.id))
+        .sort()
+    }
+    const actual = [response.change, await probe(at(1, 16)), await probe(at(2, 16))]
+    const wanted = [expected, today, tomorrow]
+    record({
+      text,
+      wanted,
+      actual,
+      match: JSON.stringify(actual) === JSON.stringify(wanted),
+      ms: Math.round(performance.now() - start),
+    })
   }
 }

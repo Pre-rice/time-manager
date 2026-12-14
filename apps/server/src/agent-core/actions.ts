@@ -1,5 +1,9 @@
 import { z } from 'zod'
 import {
+  invitationKey,
+  noticeKey,
+  restriction,
+  type Limit,
   invitationAction,
   invitationText,
   opportunity,
@@ -18,6 +22,7 @@ export type Snapshot = Calendar & {
   quietUntil?: number
   wishes: string[]
   invitations?: Invitation[]
+  limits?: Limit[]
   // 本人已同意将未转达的普通通知并入这一次简报。窗口由调用方按本人的约定给出。
   roundup?: Period
   watches?: Watch[]
@@ -241,6 +246,7 @@ export function contactLimit(facts: Snapshot, ids: string[], now: number, startB
     if (!ids.includes(w.matterId)) continue
     const limit = relayLimit(w, now)
     if (limit) return limit
+    if (restriction(facts, noticeKey(w), now)) return '本人暂停或收回了本次转达'
     if (w.clarification) return '约定待澄清'
     if (w.rule.mode === 'off') return '此事项已停止主动联系'
     if (w.pause && now < w.pause.until) return '此事项暂不打扰'
@@ -266,6 +272,7 @@ export function blocked(
     if (limit) return limit
     if (action.kind === 'invite') {
       const i = facts.invitations?.find((i) => i.id === action.id && i.matterId === action.matterId)
+      if (restriction(facts, invitationKey(action), now)) return '本人暂停或收回了本次邀请'
       if (!i || i.until <= now || (!inConversation && i.when !== 'free'))
         return '缺少仍有效的邀请约定'
       if (
@@ -392,13 +399,13 @@ export function settle(
   if (!state.pending) return { state, result: '无待执行动作' }
   const { action, expires } = state.pending
   const updated = { ...state, pending: null, version: facts.version }
-  if (state.pending.exchange && state.pending.exchange !== exchangeId)
-    return { state: updated, result: '原对话已结束，不能转成主动联系' }
   if (state.version !== facts.version || now >= expires) {
     updated.next = now
     updated.reason = '旧提议失效'
     return { state: updated, result: '依据已变，重新判断' }
   }
+  if (state.pending.exchange && state.pending.exchange !== exchangeId)
+    return { state: updated, result: '原对话已结束，不能转成主动联系' }
   const { rest } = state.pending
   // 有 rest（包括空数组）表示已一次选完本轮内容。单选策略仍需回到剩余选项。
   for (const part of [action, ...(rest ?? [])]) {

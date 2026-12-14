@@ -1,9 +1,10 @@
+import { feedback } from '../../src/agent-core/feedback'
 import { it, expect, vi } from 'vitest'
 import { deliberate, type DecideFromOptions } from '../../src/agent-core/deliberate'
 import { outstanding } from '../../src/agent-core/commitments'
 import { initial, settle, review, type Snapshot, type State } from '../../src/agent-core/review'
 import { at, week } from './week'
-import { carry, gap, monday, proactive, requests, zone } from './carry'
+import { corrections, carry, gap, monday, proactive, requests, zone } from './carry'
 
 const start = () => initial('student', monday)
 const select =
@@ -184,4 +185,90 @@ it('固定策略走完所有分支，三天没打开时由核心找到空档，�
     ['project'],
   ])
   expect(ask.mock.calls.length).toBeLessThanOrEqual(14)
+})
+
+it('相同的第二句话，先前的休息请求改变候选。过了本地日期恢复，不能用“暂缓”标记目标已完成', async () => {
+  const facts = requests()
+  facts.windows.push({ start: at(2, 19), end: at(2, 19, 30) })
+  const state = await hold(facts)
+  const input = { id: 'rest', owner: facts.owner, text: '今天先不聊摄影集。' }
+  const request = vi.fn(async () => ({ change: 'today', targets: [2] }))
+  const changed = await feedback(state, facts, monday, input, request)
+  expect(JSON.stringify(request.mock.calls)).not.toMatch(/member|leader|student|课程通知|实物/)
+  expect(outstanding(state, changed.facts, at(1, 16))[1]).toMatchObject({ pausedUntil: at(2, 0) })
+  const next = async (f: Snapshot, now: number) => {
+    const turn = await speak(state, JSON.parse(JSON.stringify(f)), now, select(album))
+    return settle(turn!.state, f, now, new Map(), 'turn').message
+  }
+  expect(await next(facts, at(1, 16))).toContain('夜景')
+  expect(await next(changed.facts, at(1, 16))).toBeUndefined()
+  expect(await next(changed.facts, at(2, 16))).toContain('夜景')
+  expect(changed.facts.matters).toEqual(facts.matters)
+})
+
+it('收回只对这一版通知生效。队列旧动作失效，换成本人要行动后不能继续沉默', async () => {
+  const facts = requests()
+  const state = await hold(facts)
+  const old = await speak(state, facts, monday, select(group))
+  const response = await feedback(
+    state,
+    facts,
+    monday,
+    { id: 'drop', owner: facts.owner, text: '这条我看过了' },
+    async () => ({ change: 'stop', targets: [1] }),
+  )
+  const f = response.facts
+  expect(settle(old!.state, f, monday, new Map(), 'turn').state.contacts).toHaveLength(0)
+  expect((await speak(state, f, monday, select(group)))?.state.pending).toBeNull()
+  f.version++
+  f.watches![0]!.roster!.groups = ['leader']
+  const turn = await deliberate(state, f, monday, zone, select(group))
+  expect(settle(turn!.state, f, monday, new Map()).message).toContain('有你的任务')
+})
+
+it('不允许模型扩大权限、篡改编号、在旧快照写入，定时和本人任务不参与可暂缓清单', async () => {
+  const state = start()
+  const facts = requests()
+  const input = { owner: facts.owner, id: 'limit', text: '今天暂停' }
+  for (const response of [
+    { change: 'today', targets: [1, 3] },
+    { change: 'stop', targets: [] },
+    { change: 'read', targets: [1] },
+  ]) {
+    const result = await feedback(state, facts, monday, input, async () => response)
+    expect(result).toEqual({ change: 'invalid', facts })
+  }
+  await expect(
+    feedback(state, facts, monday, input, async () => {
+      facts.version++
+      return { change: 'today', targets: [1] }
+    }),
+  ).rejects.toThrow('事实发生变化')
+  facts.invitations = []
+  const watch = facts.watches![0]!
+  const ask = vi.fn(async () => ({ change: 'stop', targets: [1] }))
+  watch.roster!.groups = ['leader']
+  await feedback(state, facts, monday, input, ask)
+  watch.roster!.groups = ['member']
+  watch.rule.relay = {
+    source: watch.notice.source,
+    id: watch.notice.id,
+    at: at(1, 17),
+    until: at(1, 18),
+  }
+  await feedback(state, facts, monday, input, ask)
+  expect(ask).not.toHaveBeenCalled()
+})
+
+it('纠正实验按实际联系对象计分，不能只看意图类别', async () => {
+  const rows = vi.fn()
+  await corrections(async () => ({ change: 'today', targets: [2] }), rows)
+  expect(rows.mock.calls.map(([row]) => row.match)).toEqual([
+    true,
+    false,
+    false,
+    false,
+    false,
+    false,
+  ])
 })

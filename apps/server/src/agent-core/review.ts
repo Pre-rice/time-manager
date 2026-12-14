@@ -7,6 +7,7 @@ import {
   noticeKey,
   outstanding,
   opportunity,
+  restriction,
   type Exchange,
   type Wait,
 } from './commitments'
@@ -81,10 +82,13 @@ function nextReview(state: State, { now, facts, capacity }: Context) {
   function consider(next: number, reason: string) {
     if (next > now && next <= wake.next) wake = { next, reason }
   }
+  for (const limit of facts.limits ?? [])
+    if (limit.until !== null) consider(limit.until, '单次暂停结束')
   if (facts.roundup) consider(facts.roundup.start, '约定简报')
   for (const i of facts.invitations ?? []) {
     if (
       i.when !== 'free' ||
+      restriction(facts, invitationKey(i), now) ||
       state.contacts.some(
         (c) => c.invitation === i.id && c.subjects.some((s) => s.id === i.matterId),
       ) ||

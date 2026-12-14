@@ -25,6 +25,11 @@ export const invitationAction = z.strictObject({
 })
 
 export type Exchange = { owner: string; id: string; text: string }
+// 限制只指向这一次尚未兑现的约定。时间为空表示不再接续这一次。
+export type Limit = { key: string; until: number | null; original: string }
+export function restriction(facts: Snapshot, key: string, now: number) {
+  return facts.limits?.find((l) => l.key === key && (l.until === null || l.until > now))
+}
 export type Wait = {
   key: string
   since: number
@@ -44,6 +49,10 @@ export function noticeKey(w: Watch) {
         revision,
         w.rule.original,
         w.rule.relay?.at,
+        w.notice.requiredGroups,
+        w.roster?.source,
+        w.roster?.groups,
+        w.roster?.complete,
       ]),
     )
     .digest('hex')
@@ -62,6 +71,7 @@ export function outstanding(state: State, facts: Snapshot, now: number) {
     matterId: string
     purpose: '转达通知' | '提议下一步'
     original: string
+    pausedUntil?: number
     wait?: Wait
   }[] = []
   function add(
@@ -72,8 +82,17 @@ export function outstanding(state: State, facts: Snapshot, now: number) {
   ) {
     if (!facts.matters.some((m) => m.id === matterId && !m.done && (m.due === null || m.due > now)))
       return
+    const limit = restriction(facts, key, now)
+    if (limit?.until === null) return
     const wait = state.waiting?.find((w) => w.key === key)
-    open.push({ key, matterId, purpose, original, ...(wait && { wait }) })
+    open.push({
+      key,
+      matterId,
+      purpose,
+      original,
+      ...(limit && { pausedUntil: limit.until! }),
+      ...(wait && { wait }),
+    })
   }
   for (const w of facts.watches ?? []) {
     const { notice, rule } = w
