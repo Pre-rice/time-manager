@@ -8,6 +8,7 @@ export async function journey(ask: Ask, record: (row: object) => void) {
   let facts = watched()
   let state = initial(facts.owner, now)
   facts.matters[0]!.title = '校园放映会'
+  facts.watches![0]!.membership = '我是校园放映会工作人员。'
   facts.watches![0]!.notice = {
     id: 'festival',
     revision: 1,

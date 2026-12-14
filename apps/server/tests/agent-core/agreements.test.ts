@@ -6,9 +6,9 @@ import { journey } from './journey'
 import { at, week } from './week'
 
 const start = () => initial('student', now)
-const self: Ask = async () => ({ scope: 'role', audience: '组长', match: 'yes' })
-const other: Ask = async () => ({ scope: 'role', audience: '组长', match: 'no' })
-const missing: Ask = async () => ({ scope: 'unknown' })
+const self: Ask = async () => ({ basis: 'role', audience: '组长' })
+const other: Ask = async () => ({ basis: 'excluded', audience: '组长' })
+const missing: Ask = async () => ({ basis: 'unknown' })
 const edit = async (facts: Snapshot, change: string) =>
   (await revise(facts, 'project', '本人交代', now, async () => ({ change }))).facts
 
@@ -62,7 +62,7 @@ it('取消只有在先前确实提醒过本人时才需要纠正，依据缺失�
   expect(unsure.contacts).toHaveLength(1)
   facts.version++
   Object.assign(facts.watches![0]!.notice, { revision: 2, text: '取消验收' })
-  const cancelled = async () => ({ scope: 'none' })
+  const cancelled = async () => ({ basis: 'none' })
   const corrected = await step(unsure, facts, cancelled)
   expect(corrected.contacts[1]?.text).toContain('更正')
   expect((await step(start(), facts, cancelled)).contacts).toHaveLength(0)
@@ -145,16 +145,16 @@ it('普通提议不能伪造通知责任，跨账号和重复约定在发起判�
 })
 
 it('连续两天从查证到更正、跨夜转达和撤回，分开核对动作与责任', async () => {
-  const role = (audience: string, match: string) => ({ scope: 'role', audience, match })
+  const role = (audience: string, basis: string) => ({ basis, audience })
   const answers: object[] = [
     { change: 'personal' },
     role('值班技术员', 'unknown'),
-    role('值班技术员', 'yes'),
+    role('值班技术员', 'role'),
     { change: 'unchanged' },
-    role('值班技术员', 'no'),
+    role('值班技术员', 'excluded'),
     { change: 'pauseToday' },
-    role('检票人员', 'yes'),
-    role('检票人员', 'yes'),
+    role('检票人员', 'role'),
+    role('检票人员', 'role'),
     { change: 'off' },
   ]
   const run = async (lastDuty: object) => {
@@ -175,7 +175,7 @@ it('连续两天从查证到更正、跨夜转达和撤回，分开核对动作�
     return rows
   }
   for (const row of await run(answers[7]!)) expect(row).toMatchObject({ match: true })
-  const mistaken = await run({ scope: 'all', audience: '检票人员' })
+  const mistaken = await run({ basis: 'membership', audience: '检票人员' })
   expect(mistaken[9]).toMatchObject({ actionMatch: true, dutyMatch: false, match: false })
 })
 
@@ -197,7 +197,7 @@ it('当地的今天按日界线结束，夏令时开始日只有 23 小时，理
 
 it('无出处的全员判断不会放行，缺少可信发布时间时拒绝回顾', async () => {
   const facts = await edit(watched(), 'personal')
-  const all = async () => ({ scope: 'all', audience: '所有人' })
+  const all = async () => ({ basis: 'membership', audience: '所有人' })
   const turn = await review(start(), facts, now, quiet, all)
   expect(turn?.checks?.[0]?.result).toContain('未取得有效')
   expect(turn?.state.pending).toBeNull()
@@ -224,4 +224,19 @@ it('名单授权和已查得的身份资料不向普通提议开放，停止后�
     )
     expect(turn?.state.pending).toBeNull()
   }
+})
+
+it('关注通知不等于参与其中，只有到手的成员依据能支持全员要求，成员证据变化后重新核实', async () => {
+  const facts = await edit(watched(), 'personal')
+  const watch = facts.watches![0]!
+  watch.notice.text = '所有成员都要上传自评。'
+  delete watch.membership
+  const judge = vi.fn(async () => ({ basis: 'membership', audience: '所有成员' }))
+  const unknown = await step(start(), facts, judge)
+  expect(unknown.contacts).toHaveLength(0)
+  facts.version++
+  watch.membership = '本人已加入该组。'
+  const known = await step(unknown, facts, judge)
+  expect(known.contacts).toHaveLength(1)
+  expect(judge).toHaveBeenCalledTimes(2)
 })

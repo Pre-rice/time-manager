@@ -263,7 +263,7 @@ async function inspectNotices(state: State, context: Context, ask: Ask) {
       )
     const identity = watch.identity ?? reading?.material ?? undefined
     const key = createHash('sha256')
-      .update(JSON.stringify([matterId, notice, identity]))
+      .update(JSON.stringify([matterId, notice, watch.membership, identity]))
       .digest('hex')
     const cached = state.findings?.find((f) => f.key === key)
     const finding = cached ?? (await responsibility(watch, identity, ask))

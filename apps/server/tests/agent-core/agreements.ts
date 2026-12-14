@@ -19,6 +19,7 @@ export function watched(identity?: string): Snapshot {
     {
       matterId: 'project',
       timeZone: 'Asia/Shanghai',
+      membership: '我是本组成员。',
       rule: { mode: 'off', original: '先不用主动提醒。' },
       ...(identity && { identity }),
       notice: { source: '课程通知', id: 'lab', revision: 1, publishedAt: at(1, 9), text: lab },
@@ -115,6 +116,7 @@ export async function compareAgreements(
           之前的约定: watch.rule.original,
           本人这次说: sample.wish,
           通知原文: sample.text,
+          已确认的参与范围: watch.membership,
           本人当前身份依据: sample.identity ?? null,
         }),
       )
@@ -173,6 +175,7 @@ export async function scope(ask: Ask, record: (row: object) => void) {
     facts.matters[0]!.title = '春游出行'
     const watch = facts.watches![0]!
     watch.rule = { mode: 'personal', original: personal }
+    watch.membership = '我是这次出行的参与者。'
     watch.notice.source = '出行通知'
     watch.notice.text = text
     const start = performance.now()
