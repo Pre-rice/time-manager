@@ -1,5 +1,7 @@
 import { tool } from 'ai'
+import { and, desc, eq, inArray } from 'drizzle-orm'
 import { z } from 'zod'
+import type { TaskRow } from '@tm/shared/contracts'
 import {
   formatBusinessDate,
   formatBusinessDateTime,
@@ -11,6 +13,8 @@ import { TasksService } from '../tasks.js'
 import { GoalsService } from '../goals.js'
 import { JobsService } from '../jobs.js'
 import { schoolIntakeRules } from '../fudanSync/approvals.js'
+import { elearningExternalId } from '../fudanSync/rules.js'
+import { agentSchoolInventories } from '../../db/schema.js'
 import { MarkersService } from '../markers.js'
 import { SemestersService } from '../semesters.js'
 import { FeishuSubscriptions } from '../feishu/subscriptions.js'
@@ -99,6 +103,42 @@ function resolveWindow(deps: AppDeps, dates: z.infer<typeof dateWindow>, maxDays
     throw new ValidationError(`查询区间须为1至${maxDays}天，请缩小范围`, dates)
   return { from, to, days }
 }
+
+// 只使用对应学期最近一次完整清单。不能按标题匹配，也不能拿手动改过的待办反推学校要求。
+async function schoolTimesFor(
+  deps: AppDeps,
+  userId: string,
+  rows: TaskRow[],
+  local: (value: string | null) => string | null,
+) {
+  const ids = new Set(rows.filter((row) => row.source === 'elearning').map((row) => row.externalId))
+  const terms = new Set<string>()
+  for (const id of ids) {
+    const term = id?.split('|')[1]
+    if (term) terms.add(term)
+  }
+  const times = new Map<string, { dueAtLocal: string | null; lockAtLocal: string | null }>()
+  if (terms.size) {
+    const table = agentSchoolInventories
+    const latest = await deps.db
+      .selectDistinctOn([table.termId], { termId: table.termId, assignments: table.assignments })
+      .from(table)
+      .where(and(eq(table.userId, userId), inArray(table.termId, [...terms])))
+      .orderBy(table.termId, desc(table.createdAt), desc(table.id))
+    for (const { termId, assignments } of latest) {
+      for (const item of assignments) {
+        const id = elearningExternalId(termId, item.courseId, item.assignmentId)
+        if (!ids.has(id) || item.dueAt === undefined || item.lockAt === undefined) continue
+        times.set(id, { dueAtLocal: local(item.dueAt), lockAtLocal: local(item.lockAt) })
+      }
+    }
+  }
+  return (row: Pick<TaskRow, 'source' | 'externalId'>) =>
+    row.source === 'elearning' ? { schoolTimes: times.get(row.externalId ?? '') ?? null } : {}
+}
+
+const taskTimeHelp =
+  'deadlineLocal 是本地待办时间。eLearning 应交看最近完整清单的 schoolTimes.dueAtLocal，入口关闭看 lockAtLocal。字段为 null 表示学校未列出该时间，整个 schoolTimes 为 null 表示没有可核对的清单时间。不要把关闭时间或手改时间说成应交时间。'
 
 /** 用户身份在服务端闭包内绑定，模型没有传入或更换 userId 的参数。 */
 export function createReadTools(
@@ -253,7 +293,8 @@ export function createReadTools(
     }),
     list_tasks: tool({
       description:
-        '分页查询真实待办、状态及截止时间。回复截止时间时直接使用业务时区的deadlineLocal。查询学校作业用source=elearning，仅返回学校仍可见的作业；用户排除过期项时用excludeOverdue=true。返回真实id；需旧值或说明时再用get_task。nextOffset非空须继续翻页。',
+        '分页查询真实待办、状态及截止时间。查询学校作业用source=elearning，仅返回学校仍可见的作业。用户排除过期项时用excludeOverdue=true。返回真实id，需旧值或说明时再用get_task。nextOffset非空须继续翻页。' +
+        taskTimeHelp,
       inputSchema: z.strictObject({
         titleContains: z.string().min(1).max(500).optional(),
         status: z.enum(['open', 'all']),
@@ -263,35 +304,43 @@ export function createReadTools(
       }),
       execute: (input) =>
         read(async () => {
-          const matches = (await tasks.list(userId, input.status))
-            .filter(
-              (t) =>
-                (input.titleContains === undefined || t.title.includes(input.titleContains)) &&
-                (!input.source || (t.source === input.source && !t.missingFromSource)) &&
-                (!input.excludeOverdue || t.deadline === null || Date.parse(t.deadline) >= +now),
-            )
-            .map(({ id, title, deadline, status, isImportant, source, externalId }) => ({
+          const rows = (await tasks.list(userId, input.status)).filter(
+            (t) =>
+              (input.titleContains === undefined || t.title.includes(input.titleContains)) &&
+              (!input.source || (t.source === input.source && !t.missingFromSource)) &&
+              (!input.excludeOverdue || t.deadline === null || Date.parse(t.deadline) >= +now),
+          )
+          const schoolTimes = await schoolTimesFor(deps, userId, rows, localDeadline)
+          const matches = rows.map(
+            ({ id, title, deadline, status, isImportant, source, externalId }) => ({
               id,
               title,
               deadline,
               deadlineLocal: localDeadline(deadline),
+              ...schoolTimes({ source, externalId }),
               status,
               isImportant,
               source,
               externalId,
-            }))
+            }),
+          )
           const { items: tasksPage, ...page } = takePage(matches, input)
           return { ...input, ...page, timezone: deps.tz.tzid, tasks: tasksPage }
         }),
     }),
     get_task: tool({
-      description:
-        '读取真实待办完整字段和版本，修改、完成、恢复或删除前使用。回复截止时间时直接使用业务时区的deadlineLocal。',
+      description: '读取真实待办完整字段和版本，修改、完成、恢复或删除前使用。' + taskTimeHelp,
       inputSchema: z.strictObject({ id: z.uuid() }),
       execute: ({ id }) =>
         read(async () => {
           const item = await tasks.getRow(userId, id)
-          return { ...item, deadlineLocal: localDeadline(item.deadline), timezone: deps.tz.tzid }
+          const schoolTimes = await schoolTimesFor(deps, userId, [item], localDeadline)
+          return {
+            ...item,
+            ...schoolTimes(item),
+            deadlineLocal: localDeadline(item.deadline),
+            timezone: deps.tz.tzid,
+          }
         }),
     }),
     list_goals: tool({

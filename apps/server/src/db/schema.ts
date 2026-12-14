@@ -276,7 +276,16 @@ export const agentSchoolInventories = pgTable('agent_school_inventories',{
   userId:uuid('user_id').notNull().references(()=>users.id,{onDelete:'cascade'}),
   termId:text('term_id').notNull(),
   courses:jsonb('courses').$type<{id:string;name:string}[]>().notNull(),
-  assignments:jsonb('assignments').$type<{courseId:string;assignmentId:string;title:string;completed:boolean;sourceUrl:string|null}[]>().notNull(),
+  assignments: jsonb('assignments').$type<{
+    courseId: string
+    assignmentId: string
+    title: string
+    completed: boolean
+    sourceUrl: string | null
+    // 缺字段表示旧版未记录，null 表示平台本次未列出该时间。
+    dueAt?: string | null
+    lockAt?: string | null
+  }[]>().notNull(),
   createdAt,
 },t=>[index('idx_agent_school_inventory').on(t.userId,t.termId,t.createdAt)])
 

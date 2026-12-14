@@ -39,6 +39,7 @@ import {
   users,
 } from '../src/db/schema.js'
 import { CredentialsService } from '../src/services/credentials.js'
+import { createReadTools } from '../src/services/agent/readTools.js'
 import { FudanSyncService } from '../src/services/fudanSync.js'
 import { publishSchoolSnapshot } from '../src/services/fudanSync/notices.js'
 import { JobsService, LEASE_MS } from '../src/services/jobs.js'
@@ -1932,6 +1933,41 @@ describe.skipIf(!hasDatabase)('eLearning 落库（真实数据库 + 真 fixture�
     const fromApi = body.tasks.filter((task) => task.source === 'elearning')
     expect(fromApi).toHaveLength(ASSIGNMENT_COUNT)
     expect(fromApi.map((task) => task.title)).toContain('数据结构 · Lab 2')
+  })
+
+  it('助手只查已有待办也能区分手改日期、应交和入口关闭，旧清单不猜时间', async () => {
+    await putCredentials()
+    await triggerSync()
+    const lab = (await taskRows()).find((item) => item.title.endsWith('Lab 2'))!
+    await testDb
+      .update(tasks)
+      .set({
+        deadline: new Date('2026-09-20T08:00:00Z'),
+        userModified: true,
+      })
+      .where(eq(tasks.id, lab.id))
+    const tools = createReadTools(makeTestDeps(testDb), actor.userId, new Date(), () => {})
+    const options = { toolCallId: 'stored', messages: [], context: {} }
+    const list = await tools.list_tasks.execute!({ status: 'all', source: 'elearning' }, options)
+    if (!('tasks' in list)) throw new Error('缺少待办查询结果')
+    const expected = {
+      deadlineLocal: '2026-09-20 16:00',
+      schoolTimes: { dueAtLocal: '2026-09-22 23:59', lockAtLocal: '2026-09-29 23:59' },
+    }
+    expect(list.tasks.find((row) => row.id === lab.id)).toMatchObject(expected)
+    expect(list.tasks.find((row) => row.title.endsWith('第1周习题'))).toMatchObject({
+      schoolTimes: { dueAtLocal: null, lockAtLocal: '2026-09-16 23:59' },
+    })
+    const detail = () => tools.get_task.execute!({ id: lab.id }, options)
+    await expect(detail()).resolves.toMatchObject(expected)
+    await testDb
+      .update(agentSchoolInventories)
+      .set({
+        assignments: sql`(select jsonb_agg(item - 'dueAt' - 'lockAt')
+        from jsonb_array_elements(assignments) item)`,
+      })
+      .where(eq(agentSchoolInventories.userId, actor.userId))
+    await expect(detail()).resolves.toMatchObject({ schoolTimes: null })
   })
 
   it('重复同步保留未变化作业的编辑版本，只更新教务实际变动的行', async () => {

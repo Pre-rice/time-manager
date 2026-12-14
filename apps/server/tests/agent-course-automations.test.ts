@@ -441,6 +441,83 @@ describe.skipIf(!hasDatabase)('课程持续发现与预算（真实数据库、�
       .toBe(rule.rule.conversationId)
     expect(f.counts()).toEqual({ calls: 0, schoolCalls: 0 })
   })
+  it('网页关着且没有代办规则时，定时查到作业提前应交，主对话只汇报一次', async () => {
+    const f = await setup()
+    const { userId } = f.actor
+    const lockAt = new Date('2026-12-19T15:59:00Z')
+    const lab = (dueAt: Date) => ({ ...assignment('34'), dueAt, lockAt, deadline: dueAt })
+    const record = (item: ElearningAssignment) => f.courses.record(userId, '527', [course], [item])
+    await record(lab(new Date('2026-12-18T15:59:00Z')))
+    const revised = lab(new Date('2026-12-15T10:00:00Z'))
+    await new SemestersService(f.deps).save(userId, {
+      externalId: '527',
+      name: '测试学期',
+      startDate: '2026-09-06',
+      endDate: '2027-01-09',
+      weekCount: 18,
+    })
+    await f.offline()
+    const sync = new FudanSyncService({
+      ...f.deps,
+      tz: { ...testTz, businessDate: () => testTz.businessDate(new Date('2026-12-14T06:00:00Z')) },
+      elearningFetch: async (options) => {
+        const { term } = await stubElearningFetch(options)
+        if (!term) throw new Error('测试数据缺少学期')
+        const current = { ...term, id: '527' }
+        return {
+          term: current,
+          availableTerms: [current],
+          courses: [course],
+          assignments: [revised],
+        }
+      },
+    })
+    expect((await sync.refreshElearning(userId, 'cron'))?.status).toBe('success')
+    const latest = await f.courses.latest(userId)
+    expect(latest.assignments[0]).toMatchObject({
+      dueAt: revised.dueAt.toISOString(),
+      lockAt: lockAt.toISOString(),
+    })
+    expect((await record(revised)).id).toBe(latest.id)
+    await record({ ...lab(new Date('2026-12-16T10:00:00Z')), completed: true })
+    const [main] = await testDb
+      .select()
+      .from(agentConversations)
+      .where(and(eq(agentConversations.userId, userId), eq(agentConversations.isMain, true)))
+    const notices = await testDb.select().from(agentTasks).where(eq(agentTasks.userId, userId))
+    // 第一次补充时间与后来的提前应交各一次。完成后不再催办。
+    expect(notices).toHaveLength(2)
+    const report = notices.find((row) => row.messages[0]?.text.includes('提前'))
+    expect(report?.conversationId).toBe(main!.id)
+    const text = report!.messages[0]!.text
+    expect(text).toContain('实验课 · 实验34')
+    expect(text).toContain('应交时间从 2026-12-18 23:59 提前到 2026-12-15 18:00')
+    expect(text).toContain('提交入口关闭时间为 2026-12-19 23:59')
+    expect(text).toContain(revised.htmlUrl)
+    expect(f.counts()).toEqual({ calls: 0, schoolCalls: 0 })
+  })
+
+  it('旧清单首次补时间不制造改期，只有入口关闭时间时不说成应交时间', async () => {
+    const f = await setup()
+    const { userId } = f.actor
+    await testDb
+      .update(agentSchoolInventories)
+      .set({
+        assignments: sql`(select jsonb_agg(item - 'dueAt' - 'lockAt')
+        from jsonb_array_elements(assignments) item)`,
+      })
+      .where(eq(agentSchoolInventories.id, f.inventory.id))
+    const record = (lockAt: Date) =>
+      f.courses.record(userId, '527', [course], [{ ...assignment('35'), lockAt, deadline: lockAt }])
+    await record(new Date('2026-12-19T15:00:00Z'))
+    await record(new Date('2026-12-17T15:00:00Z'))
+    const notices = await testDb.select().from(agentTasks).where(eq(agentTasks.userId, userId))
+    expect(notices).toHaveLength(1)
+    const text = notices[0]!.messages[0]!.text
+    expect(text).toContain('提交入口关闭时间从 2026-12-19 23:00 提前到 2026-12-17 23:00')
+    expect(text).toContain('未列出应交时间')
+  })
+
   it('新学期同名课程只建议接续，区分教学班并要求新建独立授权', async () => {
     const f = await setup()
     const { userId } = f.actor

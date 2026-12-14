@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { and, desc, eq, sql, type SQL } from 'drizzle-orm'
 import type { AgentAutomationDefinition, AgentAssignmentSource } from '@tm/shared/contracts'
 import type { ElearningAssignment, ElearningCourse } from '@tm/shared/elearning'
+import { formatBusinessDateTime } from '@tm/shared/time'
 import { agentAutomationRules, agentSchoolInventories } from '../../db/schema.js'
 import { NotFoundError, StateConflictError, ValidationError } from '../../lib/errors.js'
 import type { AppDeps } from '../../types.js'
@@ -13,6 +14,39 @@ import { mainConversationNotices } from './works.js'
 
 const key = (value: { courseId: string; assignmentId: string }) =>
   `elearning:${value.courseId}:${value.assignmentId}`
+
+type Inventory = typeof agentSchoolInventories.$inferSelect
+
+/** 只比较同一学期两份完整清单里的来源时间。用户自己改过的待办不能作为改期依据。 */
+function assignmentTimeChanges(tz: AppDeps['tz'], previous: Inventory, next: Inventory) {
+  const before = new Map(previous.assignments.map((item) => [key(item), item]))
+  const courses = new Map(next.courses.map(({ id, name }) => [id, name]))
+  const stamp = (value: string) => {
+    const time = tz.toBusinessDateTime(new Date(value))
+    return (
+      formatBusinessDateTime(time) + (time.second ? `:${String(time.second).padStart(2, '0')}` : '')
+    )
+  }
+  const describe = (label: string, from: string | null, to: string | null) => {
+    if (to === null)
+      return from === null ? `未列出${label}` : `本次未列出${label}（原为 ${stamp(from)}）`
+    if (from === null) return `新增${label} ${stamp(to)}`
+    if (from === to) return `${label}为 ${stamp(to)}`
+    return `${label}从 ${stamp(from)} ${to < from ? '提前' : '推迟'}到 ${stamp(to)}`
+  }
+  const lines: string[] = []
+  for (const item of next.assignments) {
+    const old = before.get(key(item))
+    if (item.completed || old?.dueAt === undefined || old.lockAt === undefined) continue
+    if (item.dueAt === undefined || item.lockAt === undefined) continue
+    if (old.dueAt === item.dueAt && old.lockAt === item.lockAt) continue
+    const due = describe('应交时间', old.dueAt, item.dueAt)
+    const lock = describe('提交入口关闭时间', old.lockAt, item.lockAt)
+    const link = item.sourceUrl ? `\n${item.sourceUrl}` : ''
+    lines.push(`${courses.get(item.courseId)} · ${item.title}\n${due}，${lock}。${link}`)
+  }
+  return lines
+}
 
 export function validateAutomationRevision(
   previous: AgentAutomationDefinition,
@@ -196,6 +230,8 @@ export class AgentCourseAutomations {
         title: item.title,
         completed: item.completed,
         sourceUrl: item.htmlUrl,
+        dueAt: item.dueAt?.toISOString() ?? null,
+        lockAt: item.lockAt?.toISOString() ?? null,
       })),
     }
     // 学校接口可能改变排列顺序。内容相同时保留清单 ID 以及既有分页顺序。
@@ -218,6 +254,21 @@ export class AgentCourseAutomations {
       const candidates = row.assignments.filter((item) => !item.completed && !known.has(key(item)))
       if (candidates.length > 0)
         statements.push(this.newAssignmentsNotice(row, candidates))
+      if (latest?.termId === termId) {
+        const changes = assignmentTimeChanges(this.deps.tz, latest, row)
+        if (changes.length) {
+          const summary = 'eLearning 作业时间有变化'
+          const text = [summary, ...changes].join('\n\n')
+          statements.push(
+            mainConversationNotices(
+              userId,
+              sql`
+            select gen_random_uuid() as id, ${summary}::text as summary, ${text}::text as text
+          `,
+            ),
+          )
+        }
+      }
       if (latest && latest.termId !== termId) {
         const termName = courses.find((course) => course.term?.id === termId)?.term?.name
         statements.push(this.courseRuleSuggestions(row, termName ?? `eLearning 学期 ${termId}`))
