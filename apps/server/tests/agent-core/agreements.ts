@@ -1,4 +1,4 @@
-import { revise, type Ask } from '../../src/agent-core/agreements'
+import { checkEveryone, revise, type Ask } from '../../src/agent-core/agreements'
 import { initial, review, settle, type Snapshot } from '../../src/agent-core/review'
 import { application, at } from './week'
 
@@ -196,5 +196,40 @@ export async function scope(ask: Ask, record: (row: object) => void) {
       match: expected === recorded && check?.duty === expectedDuty,
       ms: Math.round(performance.now() - start),
     })
+  }
+}
+
+// 只比较能否找到例外，不计为完整流程的命中。每对固定参与范围，只换通知。
+export async function challenge(ask: Ask, record: (row: object) => void) {
+  const pairs = [
+    [
+      '我是图书馆的读者。',
+      '所有借了馆际互借书籍的读者都要去服务台确认。',
+      '每位读者都要更新密码，借了书的另查归还期。',
+    ],
+    [
+      '我是研讨会参会者。',
+      '全体发言人必须上传摘要。',
+      '本次研讨会统一实名入场，每位参会者均须出示证件。',
+    ],
+    [
+      '我是本次比赛的参赛者。',
+      '除首次参赛者外，其他选手请按上次号码报到。',
+      '请领队通知选手，不论是否首次参加，每位选手均需确认号码。',
+    ],
+  ] as const
+  for (const [membership, partial, all] of pairs) {
+    for (const text of [partial, all]) {
+      const start = performance.now()
+      const actual = await checkEveryone(membership, text, ask)
+      record({
+        membership,
+        text,
+        expected: text === all,
+        actual,
+        match: actual === (text === all),
+        ms: Math.round(performance.now() - start),
+      })
+    }
   }
 }

@@ -231,12 +231,28 @@ it('关注通知不等于参与其中，只有到手的成员依据能支持全�
   const watch = facts.watches![0]!
   watch.notice.text = '所有成员都要上传自评。'
   delete watch.membership
-  const judge = vi.fn(async () => ({ basis: 'membership', audience: '所有成员' }))
+  const judge = vi.fn<Ask>(async () => ({ basis: 'membership', audience: '所有成员' }))
   const unknown = await step(start(), facts, judge)
   expect(unknown.contacts).toHaveLength(0)
   facts.version++
   watch.membership = '本人已加入该组。'
+  judge
+    .mockResolvedValueOnce({ basis: 'membership', audience: '所有成员' })
+    .mockResolvedValueOnce({ exempt: false })
   const known = await step(unknown, facts, judge)
   expect(known.contacts).toHaveLength(1)
-  expect(judge).toHaveBeenCalledTimes(2)
+  expect(judge).toHaveBeenCalledTimes(3)
+})
+
+it('分工未知时，能找到例外或复核无效都不能仅凭参与关系推断本人要做', async () => {
+  const facts = await edit(watched(), 'personal')
+  const ask = vi.fn<Ask>()
+  for (const answer of [{ exempt: true }, { exempt: 'false' }]) {
+    ask
+      .mockResolvedValueOnce({ basis: 'membership', audience: '组长' })
+      .mockResolvedValueOnce(answer)
+    const turn = await review(start(), facts, now, quiet, ask)
+    expect(turn?.state.pending).toBeNull()
+    expect(turn?.checks?.[0]?.duty).toBe(answer.exempt === true ? 'unknown' : undefined)
+  }
 })
