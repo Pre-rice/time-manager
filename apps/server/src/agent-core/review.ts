@@ -34,6 +34,7 @@ const proposal = z.discriminatedUnion('kind', [
 ])
 type Proposal = z.infer<typeof proposal>
 export type Action = Exclude<Proposal, { kind: 'quiet' }>
+type Part = Exclude<Action, { kind: 'read' }>
 type Contact = {
   at: number
   text: string
@@ -63,7 +64,14 @@ export type State = {
   contacts: Contact[]
   readings: Reading[]
   findings?: { key: string; audience?: string; duty: z.infer<typeof noticeAction>['duty'] }[]
-  pending: { action: Action; expires: number; resume?: boolean; scheduled?: true } | null
+  deferred?: { version: number; matters: string[] }
+  pending: {
+    action: Action
+    rest?: Part[]
+    expires: number
+    resume?: boolean
+    scheduled?: true
+  } | null
 }
 
 // 提议方只获得可选择的内容。名单、授权标识和实际动作保留在回顾内部。
@@ -76,6 +84,12 @@ export type Offer = {
 const selection = z.strictObject({
   kind: z.literal('offer'),
   index: z.number().int().nonnegative(),
+})
+
+const message = z.strictObject({
+  kind: z.literal('message'),
+  parts: z.array(z.unknown()),
+  reason: z.string().trim().min(1),
 })
 
 export type Context = {
@@ -380,6 +394,16 @@ async function inspectNotices(state: State, context: Context, ask?: Ask) {
       continue
     }
     const assignment = assigned(watch, now)
+    if (
+      state.deferred?.version === facts.version &&
+      state.deferred.matters.includes(matterId) &&
+      watch.rule.relay &&
+      now < watch.rule.relay.at &&
+      (assignment === 'others' || assignment === 'none')
+    ) {
+      checks.push({ matterId, result: '等到约定转达时间' })
+      continue
+    }
     if (!assignment && !ask) {
       checks.push({ matterId, result: '尚未启用通知语义判断' })
       continue
@@ -459,6 +483,57 @@ async function inspectNotices(state: State, context: Context, ask?: Ask) {
   return { actions, checks, findings }
 }
 
+// 一次决定整条联系。阅读需要独立授权和回查，不与联系打包。
+function prepareMessage(
+  state: State,
+  facts: Snapshot,
+  now: number,
+  updated: State,
+  offers: Action[],
+  parts: unknown[],
+) {
+  const items: Part[] = []
+  const seen = new Set<string>()
+  for (const part of parts) {
+    const selected = selection.safeParse(part)
+    const parsed = proposal.safeParse(selected.success ? offers[selected.data.index] : part)
+    if (
+      !parsed.success ||
+      parsed.data.kind === 'quiet' ||
+      parsed.data.kind === 'read' ||
+      (parsed.data.kind === 'notice' && !selected.success)
+    )
+      return '无效的消息段落'
+    const action = parsed.data
+    const reason = blocked(state, facts, action, now)
+    if (reason) return reason
+    for (const id of action.kind === 'notice' ? [action.matterId] : action.matters) {
+      if (seen.has(id)) return '同一事项不能重复联系'
+      seen.add(id)
+    }
+    items.push(action)
+  }
+  // 仅推迟有明确转达时间、来源证实无需本人行动的未选项。换版或更正要立即重看。
+  const deferred = new Set(state.deferred?.version === facts.version ? state.deferred.matters : [])
+  for (const offer of offers) {
+    if (offer.kind !== 'notice' || seen.has(offer.matterId)) continue
+    const watch = facts.watches!.find((w) => w.matterId === offer.matterId)!
+    const duty = assigned(watch, now)
+    if (
+      watch.rule.relay &&
+      now < watch.rule.relay.at &&
+      (duty === 'others' || duty === 'none') &&
+      !previousNotice(state, watch)?.personal
+    )
+      deferred.add(offer.matterId)
+  }
+  updated.deferred = { version: facts.version, matters: [...deferred] }
+  const [action, ...rest] = items
+  if (!action) return '主动静默'
+  updated.pending = { action, rest, expires: updated.next }
+  return '等待执行'
+}
+
 export async function review(
   state: State,
   current: Snapshot,
@@ -519,6 +594,18 @@ export async function review(
     return decide(input)
   }
   const decision = await ordinary()
+  const batch = message.safeParse(decision)
+  if (batch.success) {
+    const result = prepareMessage(
+      state,
+      facts,
+      now,
+      updated,
+      inspection?.actions ?? [],
+      batch.data.parts,
+    )
+    return { context, output: decision, checks: inspection?.checks, state: updated, result }
+  }
   const selected = selection.safeParse(decision)
   const output = selected.success ? inspection?.actions[selected.data.index] : decision
   const parsed = proposal.safeParse(output)
@@ -541,6 +628,39 @@ export async function review(
   return { ...trace, state: updated, result: '等待执行' }
 }
 
+function renderPart(state: State, facts: Snapshot, action: Part, now: number): Contact {
+  if (action.kind === 'notice') {
+    const watch = facts.watches!.find((w) => w.matterId === action.matterId)!
+    const { source, id, revision } = watch.notice
+    const prior = previousNotice(state, watch)
+    const verified = assigned(watch, now) === action.duty
+    let lead = ''
+    if (personal(action)) lead = verified ? '这次有你的任务。' : '这条要求可能和你有关。'
+    else if (action.duty === 'unknown') lead = '还不确定这条要求是否涉及你。'
+    else if (prior?.personal)
+      lead = verified
+        ? '更正一下，上次提醒你的任务现在不用你做了。'
+        : '更正一下，上次提醒你的要求可能已不适用，请核对最新分工。'
+    return {
+      at: now,
+      subjects: subjects(facts, [action.matterId], now),
+      notice: {
+        source,
+        id,
+        revision,
+        personal: personal(action),
+        evidence: verified ? 'source' : state.pending?.scheduled ? 'unassessed' : 'model',
+      },
+      text: lead + quote(watch, now),
+    }
+  }
+  return {
+    at: now,
+    text: action.text,
+    subjects: subjects(facts, action.matters, now, action.startBy),
+  }
+}
+
 // 隔离实验中所有副作用只写入快照。模拟站内记录不证明用户收到，公开资料由样例提供。
 export function settle(
   state: State,
@@ -557,49 +677,27 @@ export function settle(
     updated.reason = '旧提议失效'
     return { state: updated, result: '依据已变，重新判断' }
   }
-  const reason = blocked(state, facts, action, now)
-  if (reason) return { state: updated, result: reason }
-  if (action.kind === 'notice') {
-    const watch = facts.watches!.find((w) => w.matterId === action.matterId)!
-    const { source, id, revision } = watch.notice
-    const prior = previousNotice(state, watch)
-    const verified = assigned(watch, now) === action.duty
-    let lead = ''
-    if (personal(action)) lead = verified ? '这次有你的任务。' : '这条要求可能和你有关。'
-    else if (action.duty === 'unknown') lead = '还不确定这条要求是否涉及你。'
-    else if (prior?.personal)
-      lead = verified
-        ? '更正一下，上次提醒你的任务现在不用你做了。'
-        : '更正一下，上次提醒你的要求可能已不适用，请核对最新分工。'
-    const contact: Contact = {
-      at: now,
-      subjects: subjects(facts, [action.matterId], now),
-      notice: {
-        source,
-        id,
-        revision,
-        personal: personal(action),
-        evidence: verified ? 'source' : state.pending.scheduled ? 'unassessed' : 'model',
-      },
-      text: lead + quote(watch, now),
+  const { rest } = state.pending
+  for (const part of [action, ...(rest ?? [])]) {
+    const reason = blocked(state, facts, part, now)
+    if (reason) {
+      updated.next = now
+      updated.reason = '执行前复核未通过'
+      return { state: updated, result: reason }
     }
-    updated.contacts = [...state.contacts, contact]
-    updated.next = now
-    updated.reason = '继续回顾其余事项'
-    return { state: updated, result: '模拟站内记录' }
   }
-  if (action.kind === 'contact') {
-    const contact = {
-      at: now,
-      text: action.text,
-      subjects: subjects(facts, action.matters, now, action.startBy),
-    }
-    updated.contacts = [...state.contacts, contact]
-    if (state.pending.resume) {
+  if (action.kind !== 'read') {
+    const parts = [action, ...(rest ?? [])].map((part) => renderPart(state, facts, part, now))
+    updated.contacts = [...state.contacts, ...parts]
+    if (!rest && (action.kind === 'notice' || state.pending.resume)) {
       updated.next = now
       updated.reason = '继续回顾其余事项'
     }
-    return { state: updated, result: '模拟站内记录' }
+    return {
+      state: updated,
+      result: '模拟站内记录',
+      message: parts.map((p) => p.text).join('\n\n'),
+    }
   }
   // 尝试本身消耗授权预算。失败也留下证据，不能靠反复失败无限重试。
   const material = sources.get(action.source)?.trim() || null

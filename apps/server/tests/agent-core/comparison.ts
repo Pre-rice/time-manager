@@ -6,7 +6,7 @@ import { continuity } from './continuity'
 import { auditCitation, citationSystem, citations } from './citations'
 import { at, examples, period, week } from './week'
 import { compareAgreements, scope } from './agreements'
-import { followThrough, priorities } from './priorities'
+import { followThrough, oneMessage, priorities } from './priorities'
 import { journey } from './journey'
 
 export const experiments = [
@@ -22,6 +22,7 @@ export const experiments = [
   'scope',
   'priorities',
   'followThrough',
+  'oneMessage',
 ] as const
 
 // 换日期、工作量、提前量、事项和个人约定。名字只交给记录器。
@@ -155,7 +156,8 @@ export async function compare(
     experiment === 'journey' ||
     experiment === 'scope' ||
     experiment === 'priorities' ||
-    experiment === 'followThrough'
+    experiment === 'followThrough' ||
+    experiment === 'oneMessage'
   ) {
     let receipts: object[] = []
     const run = {
@@ -163,6 +165,7 @@ export async function compare(
       scope,
       priorities,
       followThrough,
+      oneMessage,
       direct: compareAgreements.bind(null, 'direct'),
       separate: compareAgreements.bind(null, 'separate'),
     }[experiment]

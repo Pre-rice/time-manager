@@ -18,6 +18,10 @@ const choice = z.strictObject({
   reason: z.string().trim().min(1),
   paragraph: z.number().int().positive().optional(),
 })
+const ordered = z.strictObject({
+  picks: z.array(z.number().int().positive()),
+  reason: z.string().trim().min(1),
+})
 const verdict = z.strictObject({
   applicable: z.boolean(),
   wanted: z.boolean(),
@@ -220,6 +224,16 @@ export async function deliberate(
           }
         }),
       })
+      const batch = ordered.safeParse(decision)
+      if (batch.success) {
+        const parts = []
+        for (const index of batch.data.picks) {
+          const option = available[index - 1]
+          if (!option || option.evidence || option.action.kind === 'read') return null
+          parts.push(option.action)
+        }
+        return { kind: 'message', parts, reason: batch.data.reason }
+      }
       const parsed = choice.safeParse(decision)
       if (!parsed.success) return null
       const { pick, reason, paragraph } = parsed.data

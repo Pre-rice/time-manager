@@ -1,8 +1,9 @@
+import { deliberate } from '../../src/agent-core/deliberate'
 import { expect, it, vi } from 'vitest'
 import { revise } from '../../src/agent-core/agreements'
 import { initial, review, settle, type Snapshot } from '../../src/agent-core/review'
 import { at } from './week'
-import { evening, followThrough, mixed, scheduled } from './priorities'
+import { evening, followThrough, mixed, oneMessage, scheduled } from './priorities'
 
 const start = () => initial('student', evening)
 const due = at(1, 20)
@@ -114,4 +115,61 @@ it('整晚都选静默，有时点的原文仍转达，普通约定和排期没�
     [{ minute: 95, ids: 'project' }],
   ])
   expect(ask.mock.calls.length).toBeLessThanOrEqual(14)
+})
+
+it('一次联系包含两项事实，调整候选顺序与编号后仍按重要性排列。同一条普通通知无需反复问模型', async () => {
+  const ask = vi.fn(async (_system: string, input: string) => {
+    const options: { 编号: number; 涉及: string[] }[] = JSON.parse(input).选项
+    const picks = ['出行确认', '报告'].flatMap((title) =>
+      options.filter((o) => o.涉及.includes(title)).map((o) => o.编号),
+    )
+    return { picks, reason: '两项都紧急' }
+  })
+  const rows = vi.fn()
+  await oneMessage(ask, rows)
+  for (const [row] of rows.mock.calls.slice(1)) {
+    expect(row.messages).toMatchObject([
+      { minute: 0, text: expect.stringMatching(/乘车[\s\S]*最晚/) },
+      { minute: 95, text: expect.stringContaining('验收') },
+    ])
+    expect(row).toMatchObject({ urgentFirst: true, inTime: true, relayedOnce: true })
+  }
+  expect(
+    ask.mock.calls.filter(([, input]) => JSON.parse(input).本人原话 && input.includes('今晚八点')),
+  ).toHaveLength(2)
+})
+
+it('合并的各项都要合法。越界、重复、把身份查证塞进消息和执行前改动均不能部分执行', async () => {
+  const facts = scheduled(mixed(true))
+  const turn = (picks: number[]) =>
+    deliberate(start(), facts, evening, 'Asia/Shanghai', async () => ({ picks, reason: '联系' }))
+  for (const picks of [
+    [1, 4],
+    [3, 3],
+    [2, 0],
+  ])
+    expect((await turn(picks))?.state.pending).toBeNull()
+  const forged = await review(start(), facts, evening, async () => ({
+    kind: 'message',
+    parts: [{ kind: 'read', purpose: 'identity', grant: 'a', source: 'b' }],
+    reason: '查身份',
+  }))
+  expect(forged?.state.pending).toBeNull()
+  const pending = (await turn([3, 1]))!.state
+  facts.version++
+  facts.matters[0]!.done = true
+  const stale = settle(pending, facts, evening, new Map())
+  expect(stale.state.contacts).toEqual([])
+  expect(stale.state.next).toBe(evening)
+})
+
+it('先前决定等到八点，换成本人负责后立即重新判断', async () => {
+  const facts = alone()
+  const choose = vi.fn(async () => ({ picks: [] as number[], reason: '等到八点' }))
+  const first = await deliberate(start(), facts, evening, 'Asia/Shanghai', choose)
+  facts.watches![0]!.roster!.groups = ['leader']
+  facts.version++
+  choose.mockResolvedValueOnce({ picks: [1], reason: '换人' })
+  const next = await deliberate(first!.state, facts, evening + 1, 'Asia/Shanghai', choose)
+  expect(settle(next!.state, facts, evening + 1, new Map()).message).toContain('有你的任务')
 })
