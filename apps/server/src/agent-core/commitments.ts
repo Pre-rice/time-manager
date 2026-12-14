@@ -1,0 +1,148 @@
+import { createHash } from 'node:crypto'
+import { createBusinessTimeZone } from '@tm/shared'
+import { z } from 'zod'
+import { assess, type Period } from './availability'
+import type { Snapshot, State } from './actions'
+import type { Watch } from './agreements'
+
+// 一个 id 对应一次明确的邀请，改口重新委托须换 id。提示一次不等于目标有了进展。
+export type Invitation = {
+  id: string
+  matterId: string
+  original: string
+  step: string
+  minutes: number
+  until: number
+  timeZone: string
+  when: 'conversation' | 'free'
+}
+
+export const invitationAction = z.strictObject({
+  kind: z.literal('invite'),
+  matterId: z.string(),
+  id: z.string(),
+  start: z.number().int(),
+})
+
+export type Exchange = { owner: string; id: string; text: string }
+export type Wait = {
+  key: string
+  since: number
+  last: number
+  reason: '本轮未提及' | '等到约定转达时间'
+}
+
+export function noticeKey(w: Watch) {
+  const { source, id, revision } = w.notice
+  return createHash('sha256')
+    .update(
+      JSON.stringify([
+        'notice',
+        w.matterId,
+        source,
+        id,
+        revision,
+        w.rule.original,
+        w.rule.relay?.at,
+      ]),
+    )
+    .digest('hex')
+}
+
+export function invitationKey(i: Pick<Invitation, 'matterId' | 'id'>) {
+  return JSON.stringify(['invite', i.matterId, i.id])
+}
+
+// 以仍有效的原始约定和逐项记录为准。等待记录只保存延后经过，不授予联系权限。
+export function outstanding(state: State, facts: Snapshot, now: number) {
+  if (state.owner !== facts.owner || facts.version < state.version)
+    throw new Error('账号不符或快照已过时')
+  const open: {
+    key: string
+    matterId: string
+    purpose: '转达通知' | '提议下一步'
+    original: string
+    wait?: Wait
+  }[] = []
+  function add(
+    key: string,
+    matterId: string,
+    purpose: (typeof open)[number]['purpose'],
+    original: string,
+  ) {
+    if (!facts.matters.some((m) => m.id === matterId && !m.done && (m.due === null || m.due > now)))
+      return
+    const wait = state.waiting?.find((w) => w.key === key)
+    open.push({ key, matterId, purpose, original, ...(wait && { wait }) })
+  }
+  for (const w of facts.watches ?? []) {
+    const { notice, rule } = w
+    if (
+      rule.mode !== 'updates' ||
+      (rule.relay &&
+        (rule.relay.id !== notice.id ||
+          rule.relay.source !== notice.source ||
+          now >= rule.relay.until))
+    )
+      continue
+    if (
+      state.contacts.some(
+        (c) =>
+          c.notice?.source === notice.source &&
+          c.notice.id === notice.id &&
+          c.notice.revision >= notice.revision &&
+          c.subjects.some((s) => s.id === w.matterId),
+      )
+    )
+      continue
+    add(noticeKey(w), w.matterId, '转达通知', rule.original)
+  }
+  for (const i of facts.invitations ?? []) {
+    if (
+      i.until <= now ||
+      state.contacts.some(
+        (c) => c.invitation === i.id && c.subjects.some((s) => s.id === i.matterId),
+      )
+    )
+      continue
+    add(invitationKey(i), i.matterId, '提议下一步', i.original)
+  }
+  return open
+}
+
+// 试排只用于证明可行。给下一步留出时间后，所有有截止的已知工作仍需排得下。
+// 有用时或进度缺口就先不主动建议。空档不等于本人有精力。
+export function opportunity(
+  facts: Snapshot,
+  now: number,
+  capacity: ReturnType<typeof assess>,
+  i: Invitation,
+  future = false,
+): Period | undefined {
+  if (
+    capacity.unknown.length ||
+    capacity.unverified.length ||
+    capacity.unplaceable.length ||
+    !['feasible', 'empty'].includes(capacity.plan.kind)
+  )
+    return
+  for (const slot of capacity.free) {
+    if (future && slot.start <= now) continue
+    const end = slot.start + i.minutes
+    if (end > Math.min(slot.end, i.until)) continue
+    const trial = { start: slot.start, end }
+    if (
+      capacity.plan.kind === 'empty' ||
+      assess({ ...facts, bookings: [...facts.bookings, trial] }, now).plan.kind === 'feasible'
+    )
+      return trial
+  }
+  return undefined
+}
+
+export function invitationText(i: Invitation, start: number, title: string) {
+  const time = createBusinessTimeZone(i.timeZone)
+    .format(new Date(start * 60000))
+    .slice(0, 16)
+  return `「${title}」上次留的下一步是${i.step}。按目前的安排，${time} 起有 ${i.minutes} 分钟空档。想用这段时间接着做吗？`
+}

@@ -1,6 +1,15 @@
 import { createHash } from 'node:crypto'
 import { z } from 'zod'
 import { assess } from './availability'
+import {
+  invitationKey,
+  invitationText,
+  noticeKey,
+  outstanding,
+  opportunity,
+  type Exchange,
+  type Wait,
+} from './commitments'
 import { assigned, quote, responsibility, type Watch, type Ask } from './agreements'
 import {
   active,
@@ -29,6 +38,7 @@ export type Offer = {
   description: string
   agreement: string
   by?: number
+  wait?: Wait
 }
 const selection = z.strictObject({
   kind: z.literal('offer'),
@@ -42,6 +52,7 @@ const message = z.strictObject({
 })
 
 export type Context = {
+  exchange?: Exchange
   offers: Offer[]
   watched: string[]
   now: number
@@ -69,6 +80,19 @@ function nextReview(state: State, { now, facts, capacity }: Context) {
   let wake = { next: now + facts.cadence, reason: '定期回顾' }
   function consider(next: number, reason: string) {
     if (next > now && next <= wake.next) wake = { next, reason }
+  }
+  if (facts.roundup) consider(facts.roundup.start, '约定简报')
+  for (const i of facts.invitations ?? []) {
+    if (
+      i.when !== 'free' ||
+      state.contacts.some(
+        (c) => c.invitation === i.id && c.subjects.some((s) => s.id === i.matterId),
+      ) ||
+      !facts.matters.some((m) => m.id === i.matterId && active(m, now))
+    )
+      continue
+    const slot = opportunity(facts, now, capacity, i, true)
+    if (slot) consider(slot.start, '出现可以接续的空档')
   }
   if (facts.quietUntil !== undefined) consider(facts.quietUntil, '安静时段结束')
   for (const watch of facts.watches ?? []) {
@@ -150,8 +174,8 @@ async function inspectNotices(state: State, context: Context, ask?: Ask) {
     }
     const assignment = assigned(watch, now)
     if (
-      state.deferred?.version === facts.version &&
-      state.deferred.matters.includes(matterId) &&
+      !context.exchange &&
+      state.waiting?.some((w) => w.key === noticeKey(watch) && w.reason === '等到约定转达时间') &&
       watch.rule.relay &&
       now < watch.rule.relay.at &&
       (assignment === 'others' || assignment === 'none')
@@ -188,6 +212,7 @@ async function inspectNotices(state: State, context: Context, ask?: Ask) {
     if (!assignment) findings.push({ key, duty, ...(audience && { audience }) })
     if (
       !assignment &&
+      !context.exchange &&
       duty === 'unknown' &&
       watch.rule.mode === 'personal' &&
       !identity &&
@@ -238,6 +263,84 @@ async function inspectNotices(state: State, context: Context, ask?: Ask) {
   return { actions, checks, findings }
 }
 
+// 简报窗口内只收取用户已经要求转达的普通原文。未知责任、临时安静和单独定时约定另行处理。
+function roundup(state: State, facts: Snapshot, now: number) {
+  const window = facts.roundup
+  if (!window || now < window.start || now >= window.end) return
+  const parts: Part[] = []
+  for (const w of facts.watches ?? []) {
+    if (w.rule.mode !== 'updates' || w.rule.relay) continue
+    const duty = assigned(w, now)
+    if (duty !== 'others' && duty !== 'none') continue
+    const action = {
+      kind: 'notice',
+      matterId: w.matterId,
+      revision: w.notice.revision,
+      duty,
+    } as const
+    if (!blocked(state, facts, action, now)) parts.push(action)
+  }
+  const [action, ...rest] = parts
+  if (action) return { action, rest, until: window.end }
+  return undefined
+}
+
+function includeInvitations(state: State, context: Context, actions: Action[]) {
+  const { facts, now, capacity, exchange } = context
+  for (const i of facts.invitations ?? []) {
+    if (!exchange && i.when !== 'free') continue
+    const slot = opportunity(facts, now, capacity, i)
+    if (!slot) continue
+    const action = { kind: 'invite', matterId: i.matterId, id: i.id, start: slot.start } as const
+    if (blocked(state, facts, action, now, !!exchange)) continue
+    const title = facts.matters.find((m) => m.id === i.matterId)!.title
+    actions.push(action)
+    context.offers.push({
+      matterId: i.matterId,
+      agreement: i.original,
+      description: invitationText(i, slot.start, title),
+    })
+  }
+}
+
+// 只对实际交给模型且经有效选择留到以后的事项记账。停用、完成和换版从有效事实重新推导。
+function rememberWaits(
+  updated: State,
+  facts: Snapshot,
+  now: number,
+  offers: Action[],
+  seen: Set<string>,
+) {
+  const waiting = []
+  for (const { key, matterId, wait } of outstanding(updated, facts, now)) {
+    if (seen.has(matterId)) {
+      if (wait) waiting.push(wait)
+      continue
+    }
+    const offer = offers.find(
+      (o) => o.kind !== 'read' && o.kind !== 'contact' && o.matterId === matterId,
+    )
+    if (!offer) {
+      if (wait) waiting.push(wait)
+      continue
+    }
+    const watch = facts.watches?.find((w) => w.matterId === matterId)
+    const duty = watch && assigned(watch, now)
+    const timed =
+      watch?.rule.relay &&
+      now < watch.rule.relay.at &&
+      (duty === 'others' || duty === 'none') &&
+      !previousNotice(updated, watch)?.personal
+    waiting.push({
+      key,
+      since: wait?.since ?? now,
+      last: now,
+      reason: timed ? '等到约定转达时间' : '本轮未提及',
+    } as const)
+  }
+  updated.waiting = waiting
+}
+
 // 一次决定整条联系。阅读需要独立授权和回查，不与联系打包。
 function prepareMessage(
   state: State,
@@ -246,6 +349,7 @@ function prepareMessage(
   updated: State,
   offers: Action[],
   parts: unknown[],
+  exchange?: Exchange,
 ) {
   const items: Part[] = []
   const seen = new Set<string>()
@@ -256,36 +360,28 @@ function prepareMessage(
       !parsed.success ||
       parsed.data.kind === 'quiet' ||
       parsed.data.kind === 'read' ||
-      (parsed.data.kind === 'notice' && !selected.success)
+      (!selected.success &&
+        (exchange || parsed.data.kind === 'notice' || parsed.data.kind === 'invite'))
     )
       return '无效的消息段落'
     const action = parsed.data
-    const reason = blocked(state, facts, action, now)
+    const reason = blocked(state, facts, action, now, !!exchange)
     if (reason) return reason
-    for (const id of action.kind === 'notice' ? [action.matterId] : action.matters) {
+    for (const id of action.kind === 'contact' ? action.matters : [action.matterId]) {
       if (seen.has(id)) return '同一事项不能重复联系'
       seen.add(id)
     }
     items.push(action)
   }
-  // 仅推迟有明确转达时间、来源证实无需本人行动的未选项。换版或更正要立即重看。
-  const deferred = new Set(state.deferred?.version === facts.version ? state.deferred.matters : [])
-  for (const offer of offers) {
-    if (offer.kind !== 'notice' || seen.has(offer.matterId)) continue
-    const watch = facts.watches!.find((w) => w.matterId === offer.matterId)!
-    const duty = assigned(watch, now)
-    if (
-      watch.rule.relay &&
-      now < watch.rule.relay.at &&
-      (duty === 'others' || duty === 'none') &&
-      !previousNotice(state, watch)?.personal
-    )
-      deferred.add(offer.matterId)
-  }
-  updated.deferred = { version: facts.version, matters: [...deferred] }
+  rememberWaits(updated, facts, now, offers, seen)
   const [action, ...rest] = items
   if (!action) return '主动静默'
-  updated.pending = { action, rest, expires: updated.next }
+  updated.pending = {
+    action,
+    rest,
+    expires: exchange ? now + 1 : updated.next,
+    ...(exchange && { exchange: exchange.id }),
+  }
   return '等待执行'
 }
 
@@ -295,16 +391,24 @@ export async function review(
   now: number,
   decide: Decide,
   ask?: Ask,
+  exchange?: Exchange,
 ) {
   check(state, current, now)
   if (state.pending) throw new Error('先核对上一次待执行的动作')
-  if (current.version === state.version && now < state.next) return null
+  if (exchange && (exchange.owner !== state.owner || !exchange.text.trim() || !exchange.id.trim()))
+    throw new Error('无效的本人对话')
+  if (!exchange && current.version === state.version && now < state.next) return null
   const facts = structuredClone(current)
   const context: Context = {
+    ...(exchange && { exchange: structuredClone(exchange) }),
     offers: [],
     watched: facts.watches?.map((w) => w.matterId) ?? [],
     now,
-    reason: state.version >= 0 && state.version !== facts.version ? '事实变化' : state.reason,
+    reason: exchange
+      ? '本人对话'
+      : state.version >= 0 && state.version !== facts.version
+        ? '事实变化'
+        : state.reason,
     facts,
     capacity: assess(facts, now),
     contacts: state.contacts,
@@ -321,10 +425,16 @@ export async function review(
     ),
   }
   const updated: State = { ...state, version: facts.version, ...nextReview(state, context) }
-  const relay = dueRelay(state, facts, now)
+  if (exchange) {
+    // 插入对话不消费、不顺延原本的后台检查。若事实改变，另行唤醒。
+    updated.next = state.version !== facts.version ? now : state.next
+    updated.reason = state.version !== facts.version ? '事实变化' : state.reason
+  }
+  const relay = !exchange && (dueRelay(state, facts, now) ?? roundup(state, facts, now))
   if (relay) {
     updated.pending = {
       action: relay.action,
+      ...('rest' in relay && { rest: relay.rest, resume: true }),
       expires: Math.min(updated.next, relay.until),
       scheduled: true,
     }
@@ -336,8 +446,20 @@ export async function review(
       result: '约定转达待执行',
     }
   }
-  const inspection = facts.watches?.length ? await inspectNotices(state, context, ask) : null
-  if (inspection) updated.findings = inspection.findings
+  const inspection = await inspectNotices(state, context, ask)
+  updated.findings = inspection.findings
+  includeInvitations(state, context, inspection.actions)
+  for (const [index, offer] of context.offers.entries()) {
+    const action = inspection.actions[index]
+    const key =
+      action?.kind === 'invite'
+        ? invitationKey(action)
+        : action?.kind === 'notice'
+          ? noticeKey(facts.watches!.find((w) => w.matterId === action.matterId)!)
+          : undefined
+    const wait = state.waiting?.find((w) => w.key === key)
+    if (wait) offer.wait = wait
+  }
   // 名单只用于核对本人分工，不作为其他提议的通用资料。
   const ordinary = async () => {
     const input = structuredClone(context)
@@ -356,19 +478,30 @@ export async function review(
       facts,
       now,
       updated,
-      inspection?.actions ?? [],
+      inspection.actions,
       batch.data.parts,
+      exchange,
     )
-    return { context, output: decision, checks: inspection?.checks, state: updated, result }
+    return { context, output: decision, checks: inspection.checks, state: updated, result }
   }
+  if (exchange)
+    return {
+      context,
+      output: decision,
+      checks: inspection.checks,
+      state: updated,
+      result: '对话只接受核准的补充内容',
+    }
   const selected = selection.safeParse(decision)
-  const output = selected.success ? inspection?.actions[selected.data.index] : decision
+  const output = selected.success ? inspection.actions[selected.data.index] : decision
   const parsed = proposal.safeParse(output)
-  const trace = { context, output, checks: inspection?.checks }
+  const trace = { context, output, checks: inspection.checks }
   if (
     !parsed.success ||
     (!selected.success &&
-      (parsed.data.kind === 'notice' || (parsed.data.kind === 'read' && parsed.data.purpose)))
+      (parsed.data.kind === 'notice' ||
+        parsed.data.kind === 'invite' ||
+        (parsed.data.kind === 'read' && parsed.data.purpose)))
   )
     return { ...trace, state: updated, result: '拒绝未知或格式错误的提议' }
   const action = parsed.data

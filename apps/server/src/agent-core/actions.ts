@@ -1,5 +1,12 @@
 import { z } from 'zod'
-import { assess, type Calendar, type Matter } from './availability'
+import {
+  invitationAction,
+  invitationText,
+  opportunity,
+  type Invitation,
+  type Wait,
+} from './commitments'
+import { assess, type Calendar, type Matter, type Period } from './availability'
 import { assigned, noticeAction, quote, type Watch } from './agreements'
 
 // 版本由事实提供方递增，包括授权、偏好及日历的改变。模型无权写入。
@@ -10,6 +17,9 @@ export type Snapshot = Calendar & {
   lead: number
   quietUntil?: number
   wishes: string[]
+  invitations?: Invitation[]
+  // 本人已同意将未转达的普通通知并入这一次简报。窗口由调用方按本人的约定给出。
+  roundup?: Period
   watches?: Watch[]
   followUps: { id: string; matterId: string; at: number; warnBeforeLostStart?: boolean }[]
   grants: { id: string; matterId: string; sources: string[]; until: number; reads: number }[]
@@ -17,6 +27,7 @@ export type Snapshot = Calendar & {
 
 export const proposal = z.discriminatedUnion('kind', [
   noticeAction,
+  invitationAction,
   z.strictObject({ kind: z.literal('quiet'), reason: z.string().trim().min(1) }),
   z.strictObject({
     kind: z.literal('contact'),
@@ -37,6 +48,7 @@ export type Part = Exclude<Action, { kind: 'read' }>
 export type Contact = {
   at: number
   text: string
+  invitation?: string
   notice?: {
     source: string
     id: string
@@ -63,13 +75,14 @@ export type State = {
   contacts: Contact[]
   readings: Reading[]
   findings?: { key: string; audience?: string; duty: z.infer<typeof noticeAction>['duty'] }[]
-  deferred?: { version: number; matters: string[] }
+  waiting?: Wait[]
   pending: {
     action: Action
     rest?: Part[]
     expires: number
     resume?: boolean
     scheduled?: true
+    exchange?: string
   } | null
 }
 
@@ -85,7 +98,31 @@ export function check(state: State, facts: Snapshot, now: number) {
     facts.lead < 0
   )
     throw new Error('版本或时间设置无效')
+  const window = facts.roundup
+  if (
+    window &&
+    (!Number.isSafeInteger(window.start) ||
+      !Number.isSafeInteger(window.end) ||
+      window.start >= window.end)
+  )
+    throw new Error('简报时间无效')
   const seen = new Set<string>()
+  for (const i of facts.invitations ?? []) {
+    if (
+      !i.id.trim() ||
+      !i.matterId.trim() ||
+      !i.original.trim() ||
+      !i.step.trim() ||
+      !i.timeZone.trim() ||
+      !Number.isSafeInteger(i.minutes) ||
+      i.minutes <= 0 ||
+      !Number.isSafeInteger(i.until) ||
+      seen.has(i.matterId) ||
+      !facts.matters.some((m) => m.id === i.matterId && m.due === null)
+    )
+      throw new Error('无效或重复的目标邀请')
+    seen.add(i.matterId)
+  }
   for (const { matterId, notice, timeZone, roster, rule } of facts.watches ?? []) {
     const relay = rule.relay
     if (
@@ -211,7 +248,13 @@ export function contactLimit(facts: Snapshot, ids: string[], now: number, startB
   return null
 }
 
-export function blocked(state: State, facts: Snapshot, action: Action, now: number) {
+export function blocked(
+  state: State,
+  facts: Snapshot,
+  action: Action,
+  now: number,
+  inConversation = false,
+) {
   if (action.kind !== 'read') {
     const ids = action.kind === 'contact' ? action.matters : [action.matterId]
     const limit = contactLimit(
@@ -221,6 +264,23 @@ export function blocked(state: State, facts: Snapshot, action: Action, now: numb
       action.kind === 'contact' ? action.startBy : undefined,
     )
     if (limit) return limit
+    if (action.kind === 'invite') {
+      const i = facts.invitations?.find((i) => i.id === action.id && i.matterId === action.matterId)
+      if (!i || i.until <= now || (!inConversation && i.when !== 'free'))
+        return '缺少仍有效的邀请约定'
+      if (
+        state.contacts.some(
+          (c) => c.invitation === i.id && c.subjects.some((s) => s.id === i.matterId),
+        )
+      )
+        return '已经提过这一步'
+      if (
+        (!inConversation && action.start !== now) ||
+        opportunity(facts, now, assess(facts, now), i)?.start !== action.start
+      )
+        return '这段时间不再适合'
+      return null
+    }
     if (action.kind === 'notice') {
       const watch = facts.watches?.find((w) => w.matterId === action.matterId)
       if (!watch || watch.notice.revision !== action.revision) return '通知版本无效'
@@ -239,6 +299,7 @@ export function blocked(state: State, facts: Snapshot, action: Action, now: numb
       return null
     }
     if (facts.watches?.some((w) => ids.includes(w.matterId))) return '此事项需先判断本人责任'
+    if (facts.invitations?.some((i) => ids.includes(i.matterId))) return '请核对具体邀请'
     const targets = subjects(facts, ids)
     if (
       targets.every((t) =>
@@ -278,6 +339,15 @@ export function blocked(state: State, facts: Snapshot, action: Action, now: numb
 }
 
 function renderPart(state: State, facts: Snapshot, action: Part, now: number): Contact {
+  if (action.kind === 'invite') {
+    const i = facts.invitations!.find((i) => i.matterId === action.matterId && i.id === action.id)!
+    return {
+      at: now,
+      invitation: i.id,
+      subjects: subjects(facts, [i.matterId]),
+      text: invitationText(i, action.start, facts.matters.find((m) => m.id === i.matterId)!.title),
+    }
+  }
   if (action.kind === 'notice') {
     const watch = facts.watches!.find((w) => w.matterId === action.matterId)!
     const { source, id, revision } = watch.notice
@@ -316,11 +386,14 @@ export function settle(
   facts: Snapshot,
   now: number,
   sources: ReadonlyMap<string, string>,
+  exchangeId?: string,
 ) {
   check(state, facts, now)
   if (!state.pending) return { state, result: '无待执行动作' }
   const { action, expires } = state.pending
   const updated = { ...state, pending: null, version: facts.version }
+  if (state.pending.exchange && state.pending.exchange !== exchangeId)
+    return { state: updated, result: '原对话已结束，不能转成主动联系' }
   if (state.version !== facts.version || now >= expires) {
     updated.next = now
     updated.reason = '旧提议失效'
@@ -329,7 +402,7 @@ export function settle(
   const { rest } = state.pending
   // 有 rest（包括空数组）表示已一次选完本轮内容。单选策略仍需回到剩余选项。
   for (const part of [action, ...(rest ?? [])]) {
-    const reason = blocked(state, facts, part, now)
+    const reason = blocked(state, facts, part, now, !!state.pending.exchange)
     if (reason) {
       updated.next = now
       updated.reason = '执行前复核未通过'
@@ -339,7 +412,7 @@ export function settle(
   if (action.kind !== 'read') {
     const parts = [action, ...(rest ?? [])].map((part) => renderPart(state, facts, part, now))
     updated.contacts = [...state.contacts, ...parts]
-    if (!rest && (action.kind === 'notice' || state.pending.resume)) {
+    if (!state.pending.exchange && ((!rest && action.kind === 'notice') || state.pending.resume)) {
       updated.next = now
       updated.reason = '继续回顾其余事项'
     }

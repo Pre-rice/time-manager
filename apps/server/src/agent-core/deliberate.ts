@@ -2,6 +2,7 @@ import { z } from 'zod'
 import { describeSubmission } from './submission'
 import type { Ask } from './agreements'
 import { blocked, losesStart, margin, type Action, type Snapshot, type State } from './actions'
+import type { Exchange } from './commitments'
 import { review, type Context } from './review'
 
 // 模型选择本次回顾内的行动。时间、对象、出处和真实读取范围不接受模型回填。
@@ -27,16 +28,17 @@ export type CheckCitation = (input: {
   同一事项的资料: { 来源: string; 原文: string | null }[]
 }) => Promise<unknown>
 type Option = {
-  action: Exclude<Action, { kind: 'notice' }> | { kind: 'offer'; index: number }
+  action: Exclude<Action, { kind: 'notice' | 'invite' }> | { kind: 'offer'; index: number }
   wait?: number | undefined
   evidence?: number
 }
 
 function options(
-  { facts, now, capacity, readings, offers, watched }: Context,
+  { facts, now, capacity, readings, offers, watched, exchange }: Context,
   time: (minute: number) => string,
 ) {
   const list: Option[] = []
+  if (exchange) return offers.map((_, index): Option => ({ action: { kind: 'offer', index } }))
   const active = facts.matters.filter((m) => !m.done && (m.due === null || m.due > now))
   const blocks = active.flatMap((m) => m.remaining?.map((b) => ({ ...b, matter: m })) ?? [])
   function contact(ids: string[], text: string, wait?: number) {
@@ -131,6 +133,7 @@ function options(
 export type DecideFromOptions = (input: {
   此刻: string
   本人原话: string[]
+  本人这次说?: string
   之前的联系: { 时间: string; 涉及: string[] }[]
   资料: { 编号: number; 来源: string; 原文: string[] | null }[]
   选项: {
@@ -140,6 +143,7 @@ export type DecideFromOptions = (input: {
     距希望提醒时刻还有几分钟: number | undefined
     引用资料编号?: number
     本项约定?: string
+    上次暂缓?: string
     本人任务截止?: string
   }[]
 }) => Promise<unknown>
@@ -152,6 +156,7 @@ export async function deliberate(
   decide: DecideFromOptions,
   checkCitation?: CheckCitation,
   ask?: Ask,
+  exchange?: Exchange,
 ) {
   const formatter = new Intl.DateTimeFormat('zh-CN', {
     timeZone,
@@ -173,7 +178,10 @@ export async function deliberate(
       const available = options(context, time).filter(
         ({ action }) => action.kind === 'offer' || !blocked(state, snapshot, action, now),
       )
-      if (!available.length) return { kind: 'quiet', reason: '当前没有可执行的提议' }
+      if (!available.length)
+        return exchange
+          ? { kind: 'message', parts: [], reason: '无待接续内容' }
+          : { kind: 'quiet', reason: '当前没有可执行的提议' }
       // 只传当前仍可用的原文。旧联系不回填引用内容，避免撤权后从历史重新带入。
       const documents = context.readings.map((r, i) => ({
         编号: i + 1,
@@ -183,7 +191,8 @@ export async function deliberate(
       decision = await decide({
         此刻: time(now),
         本人原话: snapshot.wishes,
-        资料: structuredClone(documents),
+        ...(context.exchange && { 本人这次说: context.exchange.text }),
+        资料: context.exchange ? [] : structuredClone(documents),
         之前的联系: context.contacts.map((c) => ({
           时间: time(c.at),
           涉及: snapshot.matters
@@ -198,6 +207,7 @@ export async function deliberate(
               动作: item.description,
               涉及: snapshot.matters.filter((m) => m.id === item.matterId).map((m) => m.title),
               本项约定: item.agreement,
+              ...(item.wait && { 上次暂缓: time(item.wait.last) }),
               距希望提醒时刻还有几分钟: undefined,
               ...(item.by !== undefined && { 本人任务截止: time(item.by) }),
             }
@@ -244,6 +254,7 @@ export async function deliberate(
       }
     },
     ask,
+    exchange,
   )
   if (!turn) return null
   const { context, state: updated } = turn
