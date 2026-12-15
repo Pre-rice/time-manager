@@ -1,5 +1,6 @@
 import { expect, it, vi } from 'vitest'
 import { outstanding } from '../../src/agent-core/commitments'
+import { remainingWork } from '../../src/agent-core/availability'
 import { receive, resume, wake, wakeAt } from '../../src/agent-core/durable'
 import { initial, review, settle } from '../../src/agent-core/review'
 import { memory } from './direct'
@@ -17,6 +18,74 @@ import {
 import { mixed, scheduled } from './priorities'
 
 const yes = async () => ({ picks: [1], reason: '适合接续' })
+const finished = async () => ({
+  date: false,
+  scope: 'current',
+  follow: { kind: 'report', status: 'finished' },
+})
+
+it('五分钟前说做完的演示不再照旧催。新工作和重新估时仍需纳入试排', async () => {
+  const data = await night()
+  const store = memory(data)
+  await arrange(store)
+  const turn = { owner: student, id: 'ready', text: '演示我做完了。' }
+  await receive(store, turn, warning - 5, finished)
+  const { book } = await store.load(student)
+  expect(book.facts.progress).toMatchObject([
+    { turn: 'ready', at: warning - 5, matterId: 'talk', status: 'finished' },
+  ])
+  expect(book.facts.matters).toEqual(data.facts.matters)
+  expect(await wake(store, student, warning)).toBe('「期末论文」提交了吗？')
+  for (const block of [
+    { id: 't', minutes: 60 },
+    { id: 'extra', minutes: 90 },
+  ]) {
+    const changed = structuredClone(book)
+    changed.facts.matters[1]!.remaining = [block]
+    changed.facts.version++
+    const updated = memory(changed)
+    const at = warning + 90 - block.minutes
+    expect(await wake(updated, student, at)).toContain('演示')
+  }
+})
+
+it('写完论文仍需上传。提交步骤、询问和学校记录都保留，不能凭自报解锁确认完成的邀请', async () => {
+  const data = await night(student, warning, { matterId: 'report', event: 'completion' })
+  const paper = data.facts.matters[0]!
+  const upload = { id: 'upload', minutes: 10, stage: 'submission' as const }
+  paper.remaining = [{ id: 'writing', minutes: 60, stage: 'work' }, upload]
+  data.facts.matters[1]!.done = true
+  const store = memory(data)
+  await arrange(store)
+  const turn = { owner: student, id: 'ready', text: '期末论文我写完了，还没交。' }
+  const receipt = await receive(store, turn, warning - 5, finished)
+  expect(receipt.outcome.kind).toBe('report')
+  expect(await wake(store, student, warning)).toContain('提交了吗')
+  const { book } = await store.load(student)
+  expect(book.facts.matters[0]).toEqual(paper)
+  expect(remainingWork(book.facts, paper)).toEqual([upload])
+  const ask = vi.fn(yes)
+  expect(await wake(store, student, at(2, 19), ask)).toBeUndefined()
+  expect(ask).not.toHaveBeenCalled()
+  expect(await wake(store, student, gap - 45)).toContain('提交步骤预计还需要连续 10 分钟')
+})
+
+it('收件后改了工作量，恢复时不能用旧消息取消新的排期提醒', async () => {
+  const store = memory(await night())
+  await arrange(store)
+  await receive(
+    store,
+    { owner: student, id: 'old', text: '演示做完了。' },
+    warning - 5,
+    async () => ({}),
+  )
+  const { book, revision } = await store.load(student)
+  book.facts.matters[1]!.remaining![0]!.minutes = 60
+  book.facts.version++
+  await store.save(student, revision, book)
+  await resume(store, student, warning - 1, finished)
+  expect(await wake(store, student, warning + 30)).toContain('连续 60 分钟')
+})
 
 it('原样同意的邀请条件随事项核对。永远同意的模型也不能提前叫人', async () => {
   for (const event of ['completion', 'deadline'] as const) {

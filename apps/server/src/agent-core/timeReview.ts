@@ -1,4 +1,5 @@
 import { margin, type Context } from './review'
+import { remainingWork } from './availability'
 
 // 这份材料只回答排期回顾的问题。不向模型提供账号、唤醒原因或试排选中的任意一种顺序。
 export function timeReview({ now, facts, capacity, contacts }: Context, timeZone: string) {
@@ -40,7 +41,7 @@ export function timeReview({ now, facts, capacity, contacts }: Context, timeZone
         id: m.id,
         标题: m.title,
         截止: time(m.due!),
-        剩余连续工作段: m.remaining,
+        剩余连续工作段: remainingWork(facts, m),
       })),
     已约跟进: facts.followUps.map((f) => ({ 事项: f.matterId, 时间: time(f.at) })),
     之前已联系: contacts.map((c) => ({ 时间: time(c.at), 内容: c.text })),

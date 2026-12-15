@@ -5,9 +5,15 @@ import { active, check, contactLimit, type Snapshot, type State } from './action
 import { interpret, targetOf, type Outcome, type Preferences } from './checkIn'
 import { review, settle } from './review'
 import { deliberate } from './deliberate'
+import { remainingWork } from './availability'
 
 export type Turn = Exchange & { focus?: string; conversation?: string; replyToCheckIn?: string }
-type Incoming = { turn: Turn; at: number; quoted?: { matterId: string; text: string } }
+type Incoming = {
+  turn: Turn
+  at: number
+  version: number
+  quoted?: { matterId: string; text: string }
+}
 type Receipt = Incoming & {
   outcome: Outcome
   reply: string
@@ -78,8 +84,33 @@ function statement({ turn, quoted }: Incoming) {
   return { id, text, ...(focus && { focus }) }
 }
 
-function apply(book: Book, outcome: Outcome) {
+function apply(book: Book, outcome: Outcome, first: Incoming, matterId?: string) {
   const { facts, prefs } = book
+  // 回答约好的问题和更新工作量可以同时发生。恢复旧消息不能抹掉收件后追加的工作。
+  if (
+    matterId &&
+    'basis' in outcome &&
+    outcome.basis !== 'cancel' &&
+    first.version === facts.version
+  ) {
+    const item = facts.matters.find((m) => m.id === matterId)!
+    const blocks =
+      item.remaining?.filter(
+        (b) =>
+          outcome.basis === 'submitted' || b.stage === 'work' || (!b.stage && !item.submission),
+      ) ?? []
+    facts.progress = [
+      ...(facts.progress ?? []).filter((p) => p.matterId !== matterId),
+      {
+        matterId,
+        turn: first.turn.id,
+        at: first.at,
+        status: outcome.basis,
+        blocks: structuredClone(blocks),
+      },
+    ]
+    if (outcome.kind === 'report') facts.version++
+  }
   if ('reply' in outcome) {
     if (outcome.kind === 'clarify' && outcome.pause) {
       const q = facts.checkIns?.find((q) => q.id === outcome.pause)
@@ -119,7 +150,7 @@ async function enqueue(store: Store, turn: Turn, now: number) {
     const receipt = existing(book, turn)
     if (receipt || book.inbox.some((r) => r.turn.id === turn.id)) return book
     const quoted = quotedQuestion(book, turn, now)
-    book.inbox.push({ turn, at: now, ...(quoted && { quoted }) })
+    book.inbox.push({ turn, at: now, version: book.facts.version, ...(quoted && { quoted }) })
     schedule(book, now)
     if (await store.save(turn.owner, revision, book)) return book
   }
@@ -193,7 +224,9 @@ export async function receive(store: Store, input: Turn, now: number, ask: Ask) 
       contactCount: book.state.contacts.length,
       ...(decision.matterId && { matterId: decision.matterId }),
       outcome,
-      reply: [decision.answer, apply(book, outcome)].filter(Boolean).join('\n'),
+      reply: [decision.answer, apply(book, outcome, first, decision.matterId)]
+        .filter(Boolean)
+        .join('\n'),
     }
     book.receipts.push(receipt)
     schedule(book, now, true)
@@ -213,7 +246,7 @@ export async function resume(store: Store, owner: string, now: number, ask: Ask)
 function hasReview({ facts, state }: Book, at: number) {
   if (
     facts.startWarning &&
-    facts.matters.some((m) => m.due !== null && active(m, at) && m.remaining?.length)
+    facts.matters.some((m) => m.due !== null && active(m, at) && remainingWork(facts, m)?.length)
   )
     return true
   return outstanding(state, facts, at).some(({ matterId, purpose }) => {

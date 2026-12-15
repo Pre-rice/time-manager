@@ -2,7 +2,7 @@ import type { Submission } from './submission'
 
 // 实验时钟统一使用自 Unix 纪元起的整数分钟，输入已按用户时区展开。
 export type Period = { start: number; end: number }
-export type Block = { id: string; minutes: number }
+export type Block = { id: string; minutes: number; stage?: 'work' | 'submission' }
 export type Matter = {
   id: string
   title: string
@@ -15,6 +15,25 @@ export type Calendar = {
   windows: Period[]
   bookings: (Period & { blockId?: string })[]
   matters: Matter[]
+  progress?: {
+    matterId: string
+    turn: string
+    at: number
+    status: 'finished' | 'submitted'
+    blocks: Block[]
+  }[]
+}
+
+// 本人进度只覆盖当时那版工作段，不改来源或日历。新增工作和重新估时都要重新试排。
+export function remainingWork(calendar: Calendar, item: Matter) {
+  const report = calendar.progress?.find((p) => p.matterId === item.id)
+  if (!report || !item.remaining) return item.remaining
+  return item.remaining.filter(
+    (b) =>
+      !report.blocks.some(
+        (old) => old.id === b.id && old.minutes === b.minutes && old.stage === b.stage,
+      ),
+  )
 }
 
 function merge(periods: Period[]) {
@@ -122,8 +141,9 @@ export function assess(calendar: Calendar, now: number) {
     // 长期目标仍进入回顾，但没有截止的事项不参与硬期限试排。
     const due = item.due
     if (item.done || due === null || due <= now) continue
-    if (!item.remaining) unknown.push(item.id)
-    for (const block of item.remaining ?? []) {
+    const remaining = remainingWork(calendar, item)
+    if (!remaining) unknown.push(item.id)
+    for (const block of remaining ?? []) {
       if (seen.has(block.id) || !Number.isSafeInteger(block.minutes) || block.minutes <= 0)
         throw new Error('工作段重复或时长无效')
       seen.add(block.id)

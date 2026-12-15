@@ -12,7 +12,7 @@ import {
   type Discussion,
   type Wait,
 } from './commitments'
-import { assess, type Calendar, type Matter, type Period } from './availability'
+import { assess, remainingWork, type Calendar, type Matter, type Period } from './availability'
 import { assigned, noticeAction, quote, type Watch } from './agreements'
 import { describeSubmission } from './submission'
 import { checkInText, type CheckIn } from './checkIn'
@@ -238,7 +238,7 @@ export function startNotice(
 ) {
   if (plan.kind !== 'feasible') return
   const blocks = facts.matters.flatMap((m) =>
-    active(m, now) ? (m.remaining?.map((b) => ({ ...b, matter: m })) ?? []) : [],
+    active(m, now) ? (remainingWork(facts, m)?.map((b) => ({ ...b, matter: m })) ?? []) : [],
   )
   const involved = blocks.filter((b) => plan.binding.includes(b.id))
   const first = blocks.filter((b) => plan.firstOptions.includes(b.id))
@@ -268,7 +268,7 @@ export function startNotice(
   const text =
     moved +
     (involved.length === 1 && first.length === 1 && first[0] === involved[0]
-      ? `「${titles}」预计还需要连续 ${first[0]!.minutes} 分钟。按目前的空档，最晚要在 ${when} 开始。`
+      ? `「${titles}」${first[0]!.stage === 'submission' ? '的提交步骤' : ''}预计还需要连续 ${first[0]!.minutes} 分钟。按目前的空档，最晚要在 ${when} 开始。`
       : `按你估计的用时和目前的空档，想按时做完${titles}，最晚得在 ${when} 开始第一段。${detail}`)
   return {
     kind: 'contact' as const,

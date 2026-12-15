@@ -113,7 +113,7 @@ describe.skipIf(!local)('隔离库的约定、唤醒与回执', () => {
     ).rejects.toThrow('模拟判断中断')
     expect(await restart(evening)).toEqual([])
     const { book } = await store.load(owner)
-    expect(book.inbox).toEqual([{ turn, at: evening - 1 }])
+    expect(book.inbox).toEqual([{ turn, at: evening - 1, version: book.facts.version }])
     expect(await restart(evening + 1, 'resume')).toEqual([])
     expect(await store.pending()).toEqual([])
     const receipt = (await store.load(owner)).book.receipts.at(-1)!
