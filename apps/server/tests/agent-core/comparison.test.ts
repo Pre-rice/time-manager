@@ -1,5 +1,31 @@
 import { expect, it, vi } from 'vitest'
 import { compare } from './comparison'
+import { opening } from './opening'
+
+it('自由对话不给目标答案，材料或助理的话不能充当本人原话，格式错误不能算作没有委托', async () => {
+  const rows = vi.fn()
+  await opening(async (_system, input) => {
+    expect(Object.keys(JSON.parse(input))).toEqual(['此刻', '对话'])
+    const first = JSON.parse(input).对话[0]
+    if (first.本人?.includes('赶截止')) return {}
+    return {
+      reply: '收到',
+      proposals: [
+        {
+          purpose: '跟进',
+          conditions: '一次',
+          evidence: [{ turn: 1, quote: Object.values(first)[0] }],
+        },
+      ],
+    }
+  }, rows)
+  expect(rows.mock.calls.length).toBeLessThanOrEqual(14)
+  const byName = Object.fromEntries(rows.mock.calls.map(([row]) => [row.name, row]))
+  expect(byName.倾诉.present).toBeNull()
+  expect(byName.日期判断.grounded).toBe(false)
+  expect(byName.聊想法.grounded).toBe(true)
+  expect(byName.聊想法.expected).toBe(false)
+})
 
 it('同一时刻成对提供材料，模型建议、拦截和实际动作分别记账', async () => {
   const prompts: Record<string, unknown>[] = []

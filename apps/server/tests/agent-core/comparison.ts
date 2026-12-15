@@ -9,6 +9,7 @@ import { compareAgreements, scope } from './agreements'
 import { followThrough, oneMessage, priorities } from './priorities'
 import { carry, conversation, corrections } from './carry'
 import { journey } from './journey'
+import { opening } from './opening'
 
 export const experiments = [
   'original',
@@ -27,6 +28,7 @@ export const experiments = [
   'carry',
   'corrections',
   'conversation',
+  'opening',
 ] as const
 
 // 换日期、工作量、提前量、事项和个人约定。名字只交给记录器。
@@ -164,7 +166,8 @@ export async function compare(
     experiment === 'oneMessage' ||
     experiment === 'carry' ||
     experiment === 'corrections' ||
-    experiment === 'conversation'
+    experiment === 'conversation' ||
+    experiment === 'opening'
   ) {
     let receipts: object[] = []
     const run = {
@@ -176,6 +179,7 @@ export async function compare(
       carry,
       corrections,
       conversation,
+      opening,
       direct: compareAgreements.bind(null, 'direct'),
       separate: compareAgreements.bind(null, 'separate'),
     }[experiment]
