@@ -9,6 +9,7 @@ import {
   invitationText,
   opportunity,
   type Invitation,
+  type Discussion,
   type Wait,
 } from './commitments'
 import { assess, type Calendar, type Matter, type Period } from './availability'
@@ -23,6 +24,7 @@ export type Snapshot = Calendar & {
   quietUntil?: number
   wishes: string[]
   invitations?: Invitation[]
+  discussion?: Discussion
   limits?: Limit[]
   // 本人已同意将未转达的普通通知并入这一次简报。窗口由调用方按本人的约定给出。
   roundup?: Period
@@ -120,6 +122,7 @@ export function check(state: State, facts: Snapshot, now: number) {
       !i.original.trim() ||
       !i.step.trim() ||
       !i.timeZone.trim() ||
+      (i.when !== 'conversation' && i.when !== 'free') ||
       !Number.isSafeInteger(i.minutes) ||
       i.minutes <= 0 ||
       !Number.isSafeInteger(i.until) ||

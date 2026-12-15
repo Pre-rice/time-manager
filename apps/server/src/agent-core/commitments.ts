@@ -15,6 +15,14 @@ export type Invitation = {
   until: number
   timeZone: string
   when: 'conversation' | 'free'
+  acceptance?: { turn: string; text: string; at: number }
+}
+
+// 仅由服务端持有。展示的原文和对应条件一起保留，后续回复只能整体接受或另议。
+export type Discussion = {
+  version: number
+  shownAt: number
+  terms: Invitation
 }
 
 export const invitationAction = z.strictObject({
