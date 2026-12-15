@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { receive, wake } from '../../src/agent-core/durable'
+import { receive, resume, wake } from '../../src/agent-core/durable'
 import { evening, memory, monday, accept } from './direct'
 import { courses, morning } from './dialogue'
 
@@ -11,6 +11,110 @@ const change = (timeQuote: string | null) => ({
   follow: { kind: 'time', timeQuote },
 })
 const report = { date: false, scope: 'current', follow: { kind: 'report', status: 'finished' } }
+const submission = { topic: 'submitted', stop: 'none' }
+
+it('补时间可以复述原条件，不能夹带新条件、覆盖问题或扩权', async () => {
+  for (const extra of [submission, { stop: 'finished' }, { topic: 'progress' }, { read: true }]) {
+    const store = memory(courses())
+    await receive(store, turn('1', '过阵子问我一次期末论文交没交。'), monday, async () => ({
+      ...accept,
+      follow: { kind: 'ask', timeQuote: null, ...submission },
+    }))
+    const result = await receive(store, turn('2', '明晚吧。'), monday + 1, async () => ({
+      ...change('明晚'),
+      follow: { ...change('明晚').follow, ...extra },
+    }))
+    if (extra === submission) {
+      expect(result.outcome).toMatchObject({ kind: 'add', question: submission })
+      expect(await wake(store, 'student', evening)).toBe('「期末论文」提交了吗？')
+    } else {
+      expect(result.outcome.kind).toBe('read' in extra ? 'invalid' : 'clarify')
+      expect(await store.due(evening)).toEqual([])
+    }
+  }
+})
+
+it('改口后原时段过去，重新点名仍可约。已暂停时不能承诺照旧询问', async () => {
+  const store = memory(courses())
+  await receive(store, turn('1', '明晚问我一次期末论文交没交。'), monday, async () => ({
+    ...accept,
+    follow: { ...accept.follow, ...submission },
+  }))
+  await receive(store, turn('2', '换个时间吧'), monday + 1, async () => change(null))
+  const update = await receive(store, turn('3', '写完了还没交'), monday + 2, async () => report)
+  expect(update.reply).not.toContain('照原约定')
+  expect(await wake(store, 'student', evening + 100)).toBeUndefined()
+  const moved = await receive(
+    store,
+    turn('4', '期末论文的事改到明早问吧。'),
+    evening + 101,
+    async () => change('明早'),
+  )
+  expect(moved.outcome).toMatchObject({
+    kind: 'move',
+    question: { ...submission, id: '1', start: morning },
+  })
+  expect(await wake(store, 'student', morning)).toBe('「期末论文」提交了吗？')
+})
+
+it('以收件时刻区分改约和过期，判断中断、后来又收件都不改变结果', async () => {
+  for (const late of [false, true]) {
+    const store = memory(courses())
+    await receive(
+      store,
+      turn('1', '期末论文明晚问我写完没，交了就别问。'),
+      monday,
+      async () => accept,
+    )
+    await expect(
+      receive(store, turn('2', '期末论文改到明早'), evening + (late ? 90 : 89), async () => {
+        throw new Error('判断中断')
+      }),
+    ).rejects.toThrow('判断中断')
+    await expect(
+      receive(store, turn('3', '统计实验哪天交？'), evening + 91, async () => date),
+    ).rejects.toThrow('消息已保存')
+    const retry = await resume(store, 'student', evening + 92, async () => change('明早'))
+    expect(retry?.outcome.kind).toBe(late ? 'clarify' : 'move')
+    await resume(store, 'student', evening + 93, async () => date)
+    expect(await wake(store, 'student', morning)).toBe(late ? undefined : '「期末论文」做完了吗？')
+  }
+})
+
+it('换课后只关闭新课的询问，点名两件、同名和页面冲突时均不代选', async () => {
+  for (const variant of ['switch', 'both', 'duplicate', 'conflict']) {
+    const data = courses()
+    if (variant === 'duplicate') data.facts.matters[1]!.title = '期末论文'
+    const store = memory(data)
+    await receive(
+      store,
+      { ...turn('1', '明晚问我写完没，交了就别问。'), focus: 'report' },
+      monday,
+      async () => accept,
+    )
+    if (variant === 'switch') {
+      await receive(
+        store,
+        turn('2', '明晚问我统计实验写完没，交了就别问。'),
+        monday + 1,
+        async () => accept,
+      )
+      const answer = await receive(store, turn('3', '这份做完了'), monday + 2, async () => report)
+      expect(answer.outcome).toMatchObject({ kind: 'answered', id: '2' })
+    } else {
+      const text = variant === 'both' ? '统计实验和期末论文都做完了' : '期末论文做完了'
+      const result = await receive(
+        store,
+        { ...turn('2', text), ...(variant === 'conflict' && { focus: 'lab' }) },
+        monday + 1,
+        async () => report,
+      )
+      expect(result.outcome.kind).toBe('clarify')
+    }
+    expect(await wake(store, 'student', evening)).toBe('「期末论文」做完了吗？')
+    expect(await wake(store, 'student', evening + 1)).toBeUndefined()
+  }
+})
 
 it('不预填话题，改约只变时段，已回答的问题不再问，学校记录保持原样', async () => {
   const data = courses()

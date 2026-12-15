@@ -6,6 +6,7 @@ import { beforeAll, afterAll, it, expect, vi, describe } from 'vitest'
 import { generateDrizzleJson, generateMigration } from 'drizzle-kit/api'
 import { receive, wake } from '../../src/agent-core/durable'
 import { accept, message, fresh, monday, evening } from './direct'
+import { courses, morning } from './dialogue'
 import { checkpoint } from './checkpoint'
 
 const local =
@@ -62,6 +63,40 @@ describe.skipIf(!local)('隔离库的约定、唤醒与回执', () => {
     expect(results.flat()).toEqual(['「期末论文」做完了吗？'])
     expect(await restart(evening + 1)).toEqual([])
     expect((await store.load(message.owner)).book.state.contacts).toHaveLength(1)
+  })
+  it('同一改约并发到达，跨进程保留一份回执，只在新时段问一次', async () => {
+    const { store } = db
+    const owner = 'reschedule'
+    await db.seed(courses(owner))
+    const base = {
+      owner,
+      conversation: 'main',
+      id: '1',
+      text: '明晚问我期末论文写完没，交了就别问。',
+    }
+    await receive(store, base, monday, async () => accept)
+    const move = { ...base, id: '2', text: '改到后天早上吧。' }
+    const change = async () => ({
+      date: false,
+      scope: 'current',
+      follow: { kind: 'time', timeQuote: '后天早上' },
+    })
+    const results = await Promise.all([
+      receive(store, move, monday + 1, change),
+      receive(store, move, monday + 1, change),
+    ])
+    expect(results[0]).toEqual(results[1])
+    expect(results[0].outcome).toMatchObject({
+      kind: 'move',
+      question: { id: '1', start: morning },
+    })
+    expect(await restart(evening)).toEqual([])
+    expect((await Promise.all([restart(morning), restart(morning)])).flat()).toEqual([
+      '「期末论文」做完了吗？',
+    ])
+    const { book } = await store.load(owner)
+    expect(book.receipts).toHaveLength(2)
+    expect(book.state.contacts).toHaveLength(1)
   })
   it('本人消息已到，模型在理解时进程中断。新进程不能抢问，恢复后按原话处理', async () => {
     const { store } = db

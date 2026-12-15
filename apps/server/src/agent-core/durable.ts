@@ -62,8 +62,8 @@ function apply(book: Book, outcome: Outcome) {
     facts.checkIns = facts.checkIns!.filter((q) => q.id !== outcome.id)
     if (outcome.kind === 'answered')
       return outcome.basis === 'finished'
-        ? '你已经说写完了，我就不再问写完没了。提交状态没改。'
-        : '你已经说交了，我就不再问了。'
+        ? '知道了，写完就不再问了。提交状态没改。'
+        : '知道了，这次就不再问了。'
     return '这次就不再问了。'
   }
   const q = outcome.question
@@ -131,6 +131,10 @@ export async function receive(store: Store, input: Turn, now: number, ask: Ask) 
     if (saved) return saved
     if (book.facts.version !== before.facts.version || book.inbox[0]?.turn.id !== id)
       throw new Error('期间记录已变化，消息仍待判断')
+    // 唤醒会清理过期询问，不能用慢返回的改约重建它。其他事项正常到点不影响本轮。
+    const original = before.facts.checkIns?.find((q) => q.matterId === decision.matterId)
+    if (original && !book.facts.checkIns?.some((q) => q.id === original.id))
+      throw new Error('原询问已经失效，消息仍待判断')
     book.inbox.shift()
     const receipt = {
       ...first,
@@ -160,19 +164,18 @@ export function wakeAt(book: Book) {
 function schedule(book: Book, now: number) {
   const { facts, state, prefs } = book
   if (state.pending) throw new Error('不能接管其他待执行动作')
-  const open = (facts.checkIns ?? []).filter(
-    (q) =>
-      prefs.allowed &&
-      q.end > now &&
-      facts.matters.some((m) => m.id === q.matterId && active(m, now)) &&
-      !state.contacts.some((c) => c.checkIn === q.id),
-  )
-  // 暂停也要供普通回顾和已经排队的动作复核，不能只从定时扫描里隐藏。
-  facts.checkIns = open.map((q) => ({
-    ...q,
-    awaiting:
-      !!q.needsTime || book.inbox.some(({ turn }) => !turn.focus || turn.focus === q.matterId),
-  }))
+  facts.checkIns = (facts.checkIns ?? []).flatMap((q) => {
+    // 窗口内收到的改口，等处理完才清理原约定。窗口过后发来的消息不能让旧询问复活。
+    const incoming = book.inbox.find(({ turn }) => !turn.focus || turn.focus === q.matterId)
+    if (
+      !prefs.allowed ||
+      (!q.needsTime && q.end <= (incoming?.at ?? now)) ||
+      !facts.matters.some((m) => m.id === q.matterId && active(m, now)) ||
+      state.contacts.some((c) => c.checkIn === q.id)
+    )
+      return []
+    return [{ ...q, awaiting: !!q.needsTime || !!incoming }]
+  })
   const times = facts.checkIns
     .filter((q) => !q.awaiting)
     .map((q) => {
@@ -180,7 +183,11 @@ function schedule(book: Book, now: number) {
       return Math.min(q.end, start)
     })
   state.next = times.length ? Math.min(...times) : now + facts.cadence
-  state.reason = times.length ? '约定询问' : open.length ? '等待处理本人消息' : '暂无待询问事项'
+  state.reason = times.length
+    ? '约定询问'
+    : facts.checkIns.length
+      ? '等待处理本人消息'
+      : '暂无待询问事项'
   state.version = facts.version
 }
 

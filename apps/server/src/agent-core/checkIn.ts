@@ -6,13 +6,14 @@ import type { Period } from './availability'
 import { describeSubmission } from './submission'
 
 const subject = z.enum(['progress', 'finished', 'submitted'])
+const stop = z.enum(['finished', 'submitted', 'none'])
 const daypart = z.enum(['morning', 'afternoon', 'evening'])
 export type CheckIn = Period & {
   id: string
   matterId: string
   original: string
   topic: z.infer<typeof subject>
-  stop: 'finished' | 'submitted' | 'none'
+  stop: z.infer<typeof stop>
   awaiting?: boolean
   needsTime?: boolean
 }
@@ -36,9 +37,14 @@ const follow = z.discriminatedUnion('kind', [
     kind: z.literal('ask'),
     timeQuote: z.string().trim().min(1).nullable(),
     topic: subject,
-    stop: z.enum(['finished', 'submitted', 'none']),
+    stop,
   }),
-  z.strictObject({ kind: z.literal('time'), timeQuote: z.string().trim().min(1).nullable() }),
+  z.strictObject({
+    kind: z.literal('time'),
+    timeQuote: z.string().trim().min(1).nullable(),
+    topic: subject.optional(),
+    stop: stop.optional(),
+  }),
   z.strictObject({ kind: z.literal('cancel') }),
   z.strictObject({ kind: z.literal('report'), status: z.enum(['finished', 'submitted']) }),
   z.strictObject({ kind: z.literal('unsupported') }),
@@ -186,7 +192,11 @@ function resolveChange(
         '」已经' +
         (d.status === 'finished' ? '做完' : '提交') +
         '了。' +
-        (prior?.topic === 'submitted' ? '我会照原约定问你交了没有。' : ''),
+        (prior?.needsTime
+          ? '还没重新约时间，我暂时不会问。'
+          : prior?.topic === 'submitted'
+            ? '我会照原约定问你交了没有。'
+            : ''),
     }
   }
   if (!prefs.allowed) return { kind: 'denied', reply: '没有开启主动联系，这次没有安排询问。' }
@@ -194,13 +204,18 @@ function resolveChange(
   if (prior && d.kind === 'ask')
     return { kind: 'clarify', reply: '之前已经约好问一次了。你想改时间吗？原约定暂时保留。' }
   const terms =
-    d.kind === 'ask' ? { topic: d.topic, stop: d.stop, original: turn.text } : (prior ?? draft)
+    prior ??
+    draft ??
+    (d.kind === 'ask' ? { topic: d.topic, stop: d.stop, original: turn.text } : undefined)
   if (!terms) return { kind: 'clarify', reply: '还没有可以改时间的询问。你希望我到时问什么？' }
   function needTime(reason: string): Outcome {
     return prior
       ? { kind: 'clarify', pause: prior.id, reply: '原时段先不问了。' + reason }
       : { kind: 'clarify', draft: terms!, reply: '还没安排。' + reason }
   }
+  // 允许模型复述已知条件，但补时间不能改写原问题或停止条件。
+  if ((d.topic && d.topic !== terms.topic) || (d.stop && d.stop !== terms.stop))
+    return needTime('这次的条件和之前不一致。还按原来的条件问吗？如果是，想约在什么时候？')
   // 原话有钟点时，不能只截取「明晚」就把八点整放宽到一整个晚上。
   const quote = d.timeQuote
   const offset = quote ? turn.text.indexOf(quote) : -1
