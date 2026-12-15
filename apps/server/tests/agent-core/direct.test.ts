@@ -6,6 +6,21 @@ import { accept, fresh, memory, message, monday, evening, directRequest } from '
 const { owner } = message
 const agree = async () => accept
 
+it('明确钟点不能被放宽到整个晚上，说明限制，不重复问用户几点', async () => {
+  for (const timeQuote of ['明晚八点整', '明晚']) {
+    const store = memory()
+    const result = await receive(
+      store,
+      { ...message, text: '明晚八点整来问我交没交。' },
+      monday,
+      async () => ({ ...accept, follow: { ...accept.follow, timeQuote } }),
+    )
+    expect(result.outcome.kind).toBe('clarify')
+    expect(result.reply).toContain('没法保证准点')
+    expect(await store.due(evening)).toEqual([])
+  }
+})
+
 it('交代和撤回连着到达，按收件先后恢复，中间不发问。跨日恢复不顺延明晚', async () => {
   for (const now of [evening - 1, evening + 90]) {
     const store = memory()
@@ -61,8 +76,14 @@ it('收到撤回到理解完成之间，后台不能抢问，也不应暂停另�
       follow: { ...accept.follow, topic: 'progress', stop: 'none' },
     }),
   )
+  const { state, facts } = (await store.load(owner)).book
+  const queued = await review(state, facts, evening, async () => null)
+  expect(queued?.state.pending?.action).toMatchObject({ kind: 'checkIn', matterId: 'report' })
   const cancel = { ...message, id: 'cancel', text: '不用再问了' }
-  const result = await receive(store, cancel, evening - 1, async () => {
+  const result = await receive(store, cancel, evening, async () => {
+    expect(
+      settle(queued!.state, (await store.load(owner)).book.facts, evening, new Map()).result,
+    ).toBe('本人消息尚待处理')
     expect(await wake(store, owner, evening)).toContain('演示')
     expect(await wake(store, owner, evening)).toBeUndefined()
     return { date: false, item: 1, follow: { kind: 'cancel' } }

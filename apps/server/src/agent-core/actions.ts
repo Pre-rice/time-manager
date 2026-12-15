@@ -120,6 +120,23 @@ export function check(state: State, facts: Snapshot, now: number) {
   )
     throw new Error('简报时间无效')
   const seen = new Set<string>()
+  const questions = new Set<string>()
+  const targets = new Set<string>()
+  for (const q of facts.checkIns ?? []) {
+    if (
+      !q.id.trim() ||
+      !q.original.trim() ||
+      !q.matterId.trim() ||
+      questions.has(q.id) ||
+      targets.has(q.matterId) ||
+      !Number.isSafeInteger(q.start) ||
+      !Number.isSafeInteger(q.end) ||
+      q.start >= q.end
+    )
+      throw new Error('无效或重复的询问约定')
+    questions.add(q.id)
+    targets.add(q.matterId)
+  }
   for (const i of facts.invitations ?? []) {
     if (
       !i.id.trim() ||
@@ -275,6 +292,7 @@ export function blocked(
     if (action.kind === 'checkIn') {
       const q = facts.checkIns?.find((q) => q.id === action.id && q.matterId === action.matterId)
       if (!q || now < q.start || now >= q.end) return '询问已取消或不在约定时段'
+      if (q.awaiting) return '本人消息尚待处理'
       if (state.contacts.some((c) => c.checkIn === q.id)) return '已经问过'
       return null
     }

@@ -13,6 +13,7 @@ export type CheckIn = Period & {
   original: string
   topic: z.infer<typeof subject>
   stop: 'finished' | 'submitted' | 'none'
+  awaiting?: boolean
 }
 
 // 时段和联系许可来自本人已有设置。只有正在讨论的事项可以省略名称。
@@ -143,7 +144,22 @@ function resolveChange(
   }
   if (!prefs.allowed) return { kind: 'denied', reply: '没有开启主动联系，这次没有安排询问。' }
   if (matter.done) return { kind: 'clarify', reply: '这件事已记为完成，还需要我再问吗？' }
-  const when = d.timeQuote && turn.text.includes(d.timeQuote) && relativeTime(d.timeQuote)
+  // 原话有钟点时，不能只截取「明晚」就把八点整放宽到一整个晚上。
+  const quote = d.timeQuote
+  const offset = quote ? turn.text.indexOf(quote) : -1
+  if (
+    quote &&
+    offset >= 0 &&
+    /^(?:[今明后]天?(?:早上?|上午|下午|晚上?))?\s*[零一二两三四五六七八九十\d]+\s*(?:点|时|[:：]\d)/.test(
+      turn.text.slice(offset),
+    )
+  ) {
+    return {
+      kind: 'clarify',
+      reply: '我目前只能按早上、下午或晚上约一个时段，没法保证准点。这次还没安排，按时段问可以吗？',
+    }
+  }
+  const when = quote && offset >= 0 && relativeTime(quote)
   if (!when)
     return {
       kind: 'clarify',

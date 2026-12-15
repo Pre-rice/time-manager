@@ -122,14 +122,8 @@ export async function resume(store: Store, owner: string, now: number, ask: Ask)
   return next ? receive(store, next.turn, now, ask) : undefined
 }
 
-function ready({ facts, inbox }: Book) {
-  return (facts.checkIns ?? []).filter(
-    (q) => !inbox.some(({ turn }) => !turn.focus || turn.focus === q.matterId),
-  )
-}
-
 export function wakeAt(book: Book) {
-  return ready(book).length ? book.state.next : null
+  return book.facts.checkIns?.some((q) => !q.awaiting) ? book.state.next : null
 }
 
 // 这份实验记录只负责约定询问。没有未结项时，存储层不需要再调度它。
@@ -143,13 +137,19 @@ function schedule(book: Book, now: number) {
       facts.matters.some((m) => m.id === q.matterId && active(m, now)) &&
       !state.contacts.some((c) => c.checkIn === q.id),
   )
-  facts.checkIns = open
-  const times = ready(book).map((q) => {
-    const start = Math.max(q.start, now, facts.quietUntil ?? now)
-    return Math.min(q.end, start)
-  })
+  // 暂停也要供普通回顾和已经排队的动作复核，不能只从定时扫描里隐藏。
+  facts.checkIns = open.map((q) => ({
+    ...q,
+    awaiting: book.inbox.some(({ turn }) => !turn.focus || turn.focus === q.matterId),
+  }))
+  const times = facts.checkIns
+    .filter((q) => !q.awaiting)
+    .map((q) => {
+      const start = Math.max(q.start, now, facts.quietUntil ?? now)
+      return Math.min(q.end, start)
+    })
   state.next = times.length ? Math.min(...times) : now + facts.cadence
-  state.reason = times.length ? '约定询问' : '暂无待询问事项'
+  state.reason = times.length ? '约定询问' : open.length ? '等待处理本人消息' : '暂无待询问事项'
   state.version = facts.version
 }
 
@@ -157,7 +157,7 @@ export async function wake(store: Store, owner: string, now: number) {
   const { revision, book } = await read(store, owner, now)
   if (book.state.next > now && book.facts.version === book.state.version) return
   schedule(book, now)
-  const pending = dueCheckIn(book.state, { ...book.facts, checkIns: ready(book) }, now)
+  const pending = dueCheckIn(book.state, book.facts, now)
   const { state, message } = settle(
     { ...book.state, pending: pending ?? null },
     book.facts,
