@@ -63,10 +63,15 @@ export function memory(data = fresh()): Store {
 
 // 各分支从空白约定开始。只提供事项、当前话题、已有时段和本人发言，没有候选委托。
 export async function directRequest(ask: Ask, record: (row: object) => void) {
-  for (const [text, wanted, second] of [
+  for (const [text, wanted, second, expectedFollow = 'stop'] of [
     [message.text, ['add', 'finished', 'submitted', evening, true]],
     [message.text, ['add', 'finished', 'submitted', evening, false], '这篇我已经交了。'],
-    [message.text, ['add', 'finished', 'submitted', evening, true], '刚写完了，还没交。'],
+    [
+      message.text,
+      ['add', 'finished', 'submitted', evening, false],
+      '刚写完了，还没交。',
+      'answered',
+    ],
     [message.text, ['add', 'finished', 'submitted', evening, false], '明晚不用再问了，我自己管。'],
     ['同学说“明晚问我一次写完没”。我怎么回他？', ['none']],
     ['明晚问问我写完没……算了不用了，我自己记。', ['none']],
@@ -92,7 +97,7 @@ export async function directRequest(ask: Ask, record: (row: object) => void) {
     const { book } = await store.load(message.owner)
     const match =
       JSON.stringify(actual) === JSON.stringify(wanted) &&
-      (!second || follow?.outcome.kind === (wanted[4] ? 'none' : 'stop')) &&
+      (!second || follow?.outcome.kind === expectedFollow) &&
       book.state.readings.length === 0 &&
       book.state.contacts.length === Number(wanted[4] === true)
     record({

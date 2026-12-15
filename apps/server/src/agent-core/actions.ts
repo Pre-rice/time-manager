@@ -292,6 +292,7 @@ export function blocked(
     if (action.kind === 'checkIn') {
       const q = facts.checkIns?.find((q) => q.id === action.id && q.matterId === action.matterId)
       if (!q || now < q.start || now >= q.end) return '询问已取消或不在约定时段'
+      if (q.needsTime) return '已撤回旧时间，等待新时段'
       if (q.awaiting) return '本人消息尚待处理'
       if (state.contacts.some((c) => c.checkIn === q.id)) return '已经问过'
       return null

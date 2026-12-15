@@ -5,9 +5,9 @@ import { active, check, type Snapshot, type State } from './actions'
 import { interpret, type Outcome, type Preferences } from './checkIn'
 import { dueCheckIn, settle } from './review'
 
-export type Turn = Exchange & { focus?: string }
+export type Turn = Exchange & { focus?: string; conversation?: string }
 type Incoming = { turn: Turn; at: number }
-type Receipt = Incoming & { outcome: Outcome; reply: string }
+type Receipt = Incoming & { outcome: Outcome; reply: string; matterId?: string }
 export type Book = {
   facts: Snapshot
   state: State
@@ -39,6 +39,7 @@ function existing(book: Book, turn: Turn) {
     entry &&
     (entry.turn.text !== turn.text ||
       entry.turn.focus !== turn.focus ||
+      entry.turn.conversation !== turn.conversation ||
       entry.turn.owner !== turn.owner)
   )
     throw new Error('同一条消息的内容不一致')
@@ -47,14 +48,26 @@ function existing(book: Book, turn: Turn) {
 
 function apply(book: Book, outcome: Outcome) {
   const { facts, prefs } = book
-  if (outcome.kind !== 'add' && outcome.kind !== 'stop') return outcome.reply
+  if ('reply' in outcome) {
+    if (outcome.kind === 'clarify' && outcome.pause) {
+      const q = facts.checkIns?.find((q) => q.id === outcome.pause)
+      if (!q) throw new Error('待改时间的询问已失效')
+      q.needsTime = true
+      facts.version++
+    }
+    return outcome.reply
+  }
   facts.version++
-  if (outcome.kind === 'stop') {
+  if (outcome.kind === 'stop' || outcome.kind === 'answered') {
     facts.checkIns = facts.checkIns!.filter((q) => q.id !== outcome.id)
+    if (outcome.kind === 'answered')
+      return outcome.basis === 'finished'
+        ? '你已经说写完了，我就不再问写完没了。提交状态没改。'
+        : '你已经说交了，我就不再问了。'
     return '这次就不再问了。'
   }
   const q = outcome.question
-  facts.checkIns = [...(facts.checkIns ?? []), q]
+  facts.checkIns = [...(facts.checkIns ?? []).filter((old) => old.id !== q.id), q]
   const zone = createBusinessTimeZone(prefs.timeZone)
   const time = (minute: number) => zone.format(new Date(minute * 60000)).slice(0, 16)
   const title = facts.matters.find((m) => m.id === q.matterId)!.title
@@ -64,7 +77,7 @@ function apply(book: Book, outcome: Outcome) {
     finished: '如果之前你说已经做完，我就不问了。',
   }[q.stop]
   const topic = { finished: '是否做完', submitted: '是否提交', progress: '的进展' }[q.topic]
-  return `已安排在 ${time(Math.max(q.start, facts.quietUntil ?? q.start))} 至 ${time(q.end).slice(-5)} 间问一次「${title}」${topic}。${stop}这次不查平台。`
+  return `${outcome.kind === 'move' ? '已改到' : '已安排在'} ${time(Math.max(q.start, facts.quietUntil ?? q.start))} 至 ${time(q.end).slice(-5)} 间问一次「${title}」${topic}。${stop}这次不查平台。`
 }
 
 // 先收下原话，避免理解期间后台抢先打扰。重试只针对写入竞争，不重复调用模型。
@@ -89,11 +102,27 @@ export async function receive(store: Store, input: Turn, now: number, ask: Ask) 
   if (prior) return prior
   const first = before.inbox[0]!
   if (first.turn.id !== id) throw new Error('消息已保存，需先处理此前的交代')
-  const decision = await interpret(before.facts, before.prefs, first.at, turn, ask)
+  const last = before.receipts.at(-1)
+  const previous =
+    turn.conversation?.trim() && last?.turn.conversation === turn.conversation && last.matterId
+      ? {
+          at: last.at,
+          matterId: last.matterId,
+          text: last.turn.text,
+          reply: last.reply,
+          ...(last.outcome.kind === 'clarify' &&
+            last.outcome.draft && { draft: last.outcome.draft }),
+        }
+      : undefined
+  const decision = await interpret(before.facts, before.prefs, first.at, turn, ask, previous)
   // 跨日恢复仍从收件时解释「明晚」。原时段已经开始，不把旧请求推到下一天。
   const outcome: Outcome =
-    decision.outcome.kind === 'add' && now >= decision.outcome.question.start
-      ? { kind: 'clarify', reply: '处理时已经错过原定起点，还没安排。要改个时间吗？' }
+    'question' in decision.outcome && now >= decision.outcome.question.start
+      ? {
+          kind: 'clarify',
+          reply: '处理时已经错过原定起点，还没安排。要改个时间吗？',
+          ...(decision.outcome.kind === 'move' && { pause: decision.outcome.question.id }),
+        }
       : decision.outcome
   // 不持锁等待模型。允许其他消息排队、其他事项到点，事实变更则必须重新判断。
   for (let i = 0; i < 3; i++) {
@@ -105,6 +134,7 @@ export async function receive(store: Store, input: Turn, now: number, ask: Ask) 
     book.inbox.shift()
     const receipt = {
       ...first,
+      ...(decision.matterId && { matterId: decision.matterId }),
       outcome,
       reply: [decision.answer, apply(book, outcome)].filter(Boolean).join('\n'),
     }
@@ -140,7 +170,8 @@ function schedule(book: Book, now: number) {
   // 暂停也要供普通回顾和已经排队的动作复核，不能只从定时扫描里隐藏。
   facts.checkIns = open.map((q) => ({
     ...q,
-    awaiting: book.inbox.some(({ turn }) => !turn.focus || turn.focus === q.matterId),
+    awaiting:
+      !!q.needsTime || book.inbox.some(({ turn }) => !turn.focus || turn.focus === q.matterId),
   }))
   const times = facts.checkIns
     .filter((q) => !q.awaiting)

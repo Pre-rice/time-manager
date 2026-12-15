@@ -124,7 +124,12 @@ it('按自报条件收回约定。不会把写完认作已交，不动来源或�
     { id: 'other', matterId: 'report', sources: ['platform'], reads: 1, until: evening + 300 },
   ]
   const store = memory(book)
-  await receive(store, message, monday, agree)
+  await receive(
+    store,
+    { ...message, text: '明晚问我交了没，我说交了就不用问了。' },
+    monday,
+    async () => ({ ...accept, follow: { ...accept.follow, topic: 'submitted' } }),
+  )
   for (const status of ['finished', 'submitted']) {
     const result = await receive(
       store,
@@ -132,7 +137,8 @@ it('按自报条件收回约定。不会把写完认作已交，不动来源或�
       monday + 2,
       async () => ({ date: false, item: 1, follow: { kind: 'report', status } }),
     )
-    expect(result.outcome.kind).toBe(status === 'finished' ? 'none' : 'stop')
+    expect(result.outcome.kind).toBe(status === 'finished' ? 'report' : 'stop')
+    if (status === 'finished') expect(await store.due(evening)).toEqual([owner])
   }
   expect(await store.due(evening)).toEqual([])
   expect(await wake(store, owner, evening)).toBeUndefined()
