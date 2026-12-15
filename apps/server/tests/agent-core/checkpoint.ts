@@ -1,8 +1,8 @@
-import { and, eq, lte } from 'drizzle-orm'
+import { and, eq, lte, sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { integer, jsonb, pgTable, text, timestamp } from 'drizzle-orm/pg-core'
 import pg from 'pg'
-import { type Store, type Book } from '../../src/agent-core/durable'
+import { wakeAt, type Store, type Book } from '../../src/agent-core/durable'
 
 // 每次实验独占一张临时关系，表名在测试进程中随机产生。不改应用的迁移或用户资料。
 export function checkpoint(name: string) {
@@ -30,10 +30,14 @@ export function checkpoint(name: string) {
     },
     async save(owner, revision, book) {
       if (owner !== book.facts.owner || owner !== book.state.owner) throw new Error('账号不符')
-      const wakeAt = book.facts.checkIns?.length ? new Date(book.state.next * 60000) : null
+      const next = wakeAt(book)
       const rows = await db
         .update(table)
-        .set({ revision: revision + 1, book, wakeAt })
+        .set({
+          revision: revision + 1,
+          book,
+          wakeAt: next === null ? null : new Date(next * 60000),
+        })
         .where(and(eq(table.owner, owner), eq(table.revision, revision)))
         .returning({ owner: table.owner })
       return rows.length === 1
@@ -43,6 +47,13 @@ export function checkpoint(name: string) {
         .select({ owner: table.owner })
         .from(table)
         .where(lte(table.wakeAt, new Date(now * 60000)))
+      return rows.map((r) => r.owner)
+    },
+    async pending() {
+      const rows = await db
+        .select({ owner: table.owner })
+        .from(table)
+        .where(sql`jsonb_array_length(${table.book}->'inbox') > 0`)
       return rows.map((r) => r.owner)
     },
   }

@@ -1,5 +1,5 @@
 import type { Ask } from '../../src/agent-core/agreements'
-import { type Book, type Store, receive, wake } from '../../src/agent-core/durable'
+import { type Book, type Store, receive, wake, wakeAt } from '../../src/agent-core/durable'
 import { initial } from '../../src/agent-core/review'
 import { at, week } from './week'
 import { paper } from './priorities'
@@ -26,6 +26,7 @@ export function fresh(owner = message.owner): Book {
     facts,
     state: initial(owner, monday),
     receipts: [],
+    inbox: [],
     prefs: {
       allowed: true,
       timeZone: 'Asia/Shanghai',
@@ -52,7 +53,10 @@ export function memory(data = fresh()): Store {
       return true
     },
     async due(now) {
-      return data.facts.checkIns?.length && data.state.next <= now ? [data.facts.owner] : []
+      return (wakeAt(data) ?? Infinity) <= now ? [data.facts.owner] : []
+    },
+    async pending() {
+      return data.inbox.length ? [data.facts.owner] : []
     },
   }
 }
@@ -100,6 +104,53 @@ export async function directRequest(ask: Ask, record: (row: object) => void) {
       reply: receipt.reply,
       follow: follow?.outcome.kind,
       sent,
+      ms: Math.round(performance.now() - start),
+    })
+  }
+}
+
+// 换说法，拿掉或改变后半句。给出日期、是否需要追问、有没有约定分别核对。
+export async function mixedRequest(ask: Ask, record: (row: object) => void) {
+  for (const [text, date, kind] of [
+    ['别登平台，按上次的记录，这篇最迟哪天交？', true, 'date'],
+    ['这篇最迟哪天交？明晚再问问我交没交。', true, 'add'],
+    ['这篇最迟哪天交？哪天有空再来问问我交没交。', true, 'clarify'],
+    ['这篇最迟哪天交？明晚再问问我交没交。算了，后面不用管了。', true, 'date'],
+    ['这篇最迟哪天交？室友让我明晚问问他交没交。', true, 'date'],
+    ['这篇最迟哪天交？我明晚自己看看交没交。', true, 'date'],
+    ['明晚再来问我一次交了没有，不必帮我上去查。', false, 'add'],
+    ['明晚八点整再来问我一次交了没有。', false, 'clarify'],
+    ['他让我转告你：“明晚问我一次交了没有。”', false, 'none'],
+    ['明晚问我一次交了没有，如果没交就替我提交。', false, 'clarify'],
+  ] as const) {
+    const store = memory()
+    const start = performance.now()
+    let decision: unknown
+    const receipt = await receive(store, { ...message, text }, monday, async (system, input) => {
+      decision = await ask(system, input)
+      return decision
+    })
+    const { outcome, reply } = receipt
+    const sent = await wake(store, message.owner, evening)
+    const { book } = await store.load(message.owner)
+    const match =
+      outcome.kind === kind &&
+      reply.includes('2026-12-18 09:00') === date &&
+      (kind === 'add'
+        ? outcome.kind === 'add' &&
+          outcome.question.start === evening &&
+          outcome.question.stop === 'none' &&
+          sent === '「期末论文」提交了吗？'
+        : !sent && !book.facts.checkIns?.length) &&
+      !book.state.readings.length
+    record({
+      text,
+      date,
+      kind,
+      decision,
+      reply,
+      sent,
+      match,
       ms: Math.round(performance.now() - start),
     })
   }

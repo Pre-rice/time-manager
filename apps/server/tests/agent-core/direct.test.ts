@@ -1,10 +1,75 @@
 import { it, expect, vi } from 'vitest'
-import { receive, wake } from '../../src/agent-core/durable'
+import { receive, resume, wake } from '../../src/agent-core/durable'
 import { review, settle } from '../../src/agent-core/review'
 import { accept, fresh, memory, message, monday, evening, directRequest } from './direct'
 
 const { owner } = message
 const agree = async () => accept
+
+it('交代和撤回连着到达，按收件先后恢复，中间不发问。跨日恢复不顺延明晚', async () => {
+  for (const now of [evening - 1, evening + 90]) {
+    const store = memory()
+    await expect(
+      receive(store, message, monday, async () => {
+        throw new Error('判断中断')
+      }),
+    ).rejects.toThrow('判断中断')
+    await expect(
+      receive(store, { ...message, id: 'withdraw', text: '不用问了' }, monday + 1, agree),
+    ).rejects.toThrow('消息已保存')
+    const first = await resume(store, owner, now, agree)
+    expect(first?.outcome.kind).toBe(now < evening ? 'add' : 'clarify')
+    expect(await store.due(evening + 100)).toEqual([])
+    const second = await resume(store, owner, now, async () => ({
+      date: false,
+      item: 1,
+      follow: { kind: 'cancel' },
+    }))
+    expect(second?.outcome.kind).toBe(now < evening ? 'stop' : 'none')
+    expect(await store.pending()).toEqual([])
+    expect(await store.due(evening + 1440)).toEqual([])
+  }
+})
+
+it('交代已收下，但最终保存失败时没有承诺或唤醒，恢复后才生效', async () => {
+  const store = memory()
+  const broken = {
+    ...store,
+    save: async (...args: Parameters<typeof store.save>) => {
+      if (args[2].receipts.length) throw new Error('模拟写入失败')
+      return store.save(...args)
+    },
+  }
+  await expect(receive(broken, message, monday, agree)).rejects.toThrow('模拟写入失败')
+  expect(await store.pending()).toEqual([owner])
+  expect((await store.load(owner)).book.receipts).toEqual([])
+  expect(await store.due(evening)).toEqual([])
+  expect((await resume(store, owner, monday + 1, agree))?.reply).toContain('已安排')
+  expect(await store.due(evening)).toEqual([owner])
+})
+
+it('收到撤回到理解完成之间，后台不能抢问，也不应暂停另一件事', async () => {
+  const store = memory()
+  await receive(store, message, monday, agree)
+  await receive(
+    store,
+    { ...message, id: 'talk', focus: 'talk', text: '明晚问我一次进展' },
+    monday,
+    async () => ({
+      ...accept,
+      item: 2,
+      follow: { ...accept.follow, topic: 'progress', stop: 'none' },
+    }),
+  )
+  const cancel = { ...message, id: 'cancel', text: '不用再问了' }
+  const result = await receive(store, cancel, evening - 1, async () => {
+    expect(await wake(store, owner, evening)).toContain('演示')
+    expect(await wake(store, owner, evening)).toBeUndefined()
+    return { date: false, item: 1, follow: { kind: 'cancel' } }
+  })
+  expect(result.outcome.kind).toBe('stop')
+  expect(await store.due(evening + 1)).toEqual([])
+})
 
 it('写入前失败不返回承诺，重发只登记一次，不能篡改同编号原话', async () => {
   const store = memory()

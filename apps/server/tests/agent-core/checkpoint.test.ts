@@ -30,11 +30,11 @@ describe.skipIf(!local)('隔离库的约定、唤醒与回执', () => {
       await db?.pool.end()
     }
   })
-  async function restart(now: number) {
+  async function restart(now: number, mode = 'wake') {
     const path = fileURLToPath(new URL('./restart.ts', import.meta.url))
     const { stdout } = await promisify(execFile)(
       process.execPath,
-      ['--import', 'tsx', path, name, String(now)],
+      ['--import', 'tsx', path, name, String(now), mode],
       { windowsHide: true },
     )
     return JSON.parse(stdout) as string[]
@@ -46,8 +46,9 @@ describe.skipIf(!local)('隔离库的约定、唤醒与回执', () => {
     const interrupted = {
       ...store,
       save: async (...args: Parameters<typeof store.save>) => {
-        await store.save(...args)
-        throw new Error('模拟提交后连接中断')
+        const saved = await store.save(...args)
+        if (saved && args[2].receipts.length) throw new Error('模拟提交后连接中断')
+        return saved
       },
     }
     await expect(receive(interrupted, message, monday, ask)).rejects.toThrow('连接中断')
@@ -61,6 +62,28 @@ describe.skipIf(!local)('隔离库的约定、唤醒与回执', () => {
     expect(results.flat()).toEqual(['「期末论文」做完了吗？'])
     expect(await restart(evening + 1)).toEqual([])
     expect((await store.load(message.owner)).book.state.contacts).toHaveLength(1)
+  })
+  it('本人消息已到，模型在理解时进程中断。新进程不能抢问，恢复后按原话处理', async () => {
+    const { store } = db
+    const owner = 'interrupted'
+    await db.seed(fresh(owner))
+    await receive(store, { ...message, owner }, monday, async () => accept)
+    const turn = { ...message, owner, id: 'reported', text: '刚交了' }
+    await expect(
+      receive(store, turn, evening - 1, async () => {
+        throw new Error('模拟判断中断')
+      }),
+    ).rejects.toThrow('模拟判断中断')
+    expect(await restart(evening)).toEqual([])
+    const { book } = await store.load(owner)
+    expect(book.inbox).toEqual([{ turn, at: evening - 1 }])
+    expect(await restart(evening + 1, 'resume')).toEqual([])
+    expect(await store.pending()).toEqual([])
+    const receipt = (await store.load(owner)).book.receipts.at(-1)!
+    expect(receipt.at).toBe(evening - 1)
+    expect(receipt.outcome.kind).toBe('stop')
+    expect(await restart(evening + 2)).toEqual([])
+    expect((await store.load(owner)).book.state.contacts).toEqual([])
   })
   it('两个后台都已读到旧版本，期间本人报已交，旧写入均失败。同消息编号跨账号隔离', async () => {
     const { store } = db
