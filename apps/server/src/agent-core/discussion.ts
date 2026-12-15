@@ -38,7 +38,8 @@ export function discuss(state: State, current: Snapshot, now: number, terms: Ter
   }
   const preference = currentTiming(current, { id, matterId }, now)
   const remembered = preference ? `仍按你说的「${preference.original}」来选时间。` : ''
-  const original = `「${matter.title}」的下一步是${step}，预计 ${minutes} 分钟。在 ${end}（${timeZone}）之前，${condition}${scope}。${remembered}这样可以吗？`
+  const agreement = `「${matter.title}」的下一步是${step}，预计 ${minutes} 分钟。在 ${end}（${timeZone}）之前，${condition}${scope}。`
+  const original = agreement + remembered + '这样可以吗？'
   const invitation = {
     id,
     matterId,
@@ -48,6 +49,7 @@ export function discuss(state: State, current: Snapshot, now: number, terms: Ter
     timeZone,
     when,
     original,
+    ...(preference && { agreement }),
     ...(after && { after }),
   }
   check(state, { ...current, invitations: replacing(current, invitation) }, now)

@@ -17,6 +17,8 @@ export type Invitation = {
   timeZone: string
   when: 'conversation' | 'free'
   after?: { matterId: string; event: 'deadline' | 'completion' }
+  // 展示时另附过可撤回的偏好时，保留不含该偏好的原约定供后续判断。
+  agreement?: string
   acceptance?: { turn: string; text: string; at: number }
 }
 

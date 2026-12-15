@@ -3,6 +3,7 @@ import { receive, wake, wakeAt, type Store } from '../../src/agent-core/durable'
 import { discuss, answerDiscussion } from '../../src/agent-core/discussion'
 import { fresh, memory, monday, evening } from './direct'
 import { at } from './week'
+import { arrange, gap, night, student, warning } from './night'
 import { paper } from './priorities'
 
 export const late = at(2, 21, 15)
@@ -49,7 +50,13 @@ export async function project(owner = 'first') {
   return data
 }
 
-export async function advance(store: Store, owner: string, start: number, end = tomorrow) {
+export async function advance(
+  store: Store,
+  owner: string,
+  start: number,
+  end = tomorrow,
+  ask: Ask = choose,
+) {
   const sent: [number, string][] = []
   let last = start - 1
   for (let n = 0; n < 16; n++) {
@@ -57,7 +64,7 @@ export async function advance(store: Store, owner: string, start: number, end = 
     if (next === null || next > end) return sent
     const now = Math.max(start, next)
     if (now <= last) throw new Error('唤醒没有向前推进')
-    const text = await wake(store, owner, now, choose)
+    const text = await wake(store, owner, now, ask)
     if (text) sent.push([now, text])
     last = now
   }
@@ -179,5 +186,69 @@ export async function conditions(ask: Ask, record: (row: object) => void) {
       !book.state.readings.length &&
       !book.inbox.length
     record({ steps, sent, match, ms: Math.round(performance.now() - begin) })
+  }
+}
+
+// 改用同晚有风险提醒的日历。收件六句，每段最多两个可选空档，合计至多十四次判断。
+export async function combined(ask: Ask, record: (row: object) => void) {
+  const deadline = '演示的截止时间一过，遇到第一个空档就提一下校园声音档案，不管我做没做完。'
+  const reported = '先别叫我剪校园声音档案，等我跟你说演示搞定了，有空就叫我。'
+  for (const [text, event, update, expected] of [
+    [deadline, 'deadline', null, gap],
+    [reported, 'reported', '演示已经被我搞定啦。', evening],
+    [reported, 'reported', '同桌说他演示已经弄好了，我的还早。', null],
+    ['演示没过截止时间就别叫我剪录音。过了点就叫，不必管我有没有做完。', 'deadline', null, gap],
+  ] as const) {
+    const begin = performance.now()
+    const store = memory(await night())
+    await arrange(store)
+    const steps = []
+    const finished = expected === evening
+    for (const [n, speech] of [text, update].entries()) {
+      if (!speech) continue
+      let decision: unknown
+      const { outcome } = await receive(
+        store,
+        { owner: student, conversation: 'main', id: String(n), text: speech },
+        warning - 6 + n,
+        async (system, input) => (decision = await ask(system, input)),
+      )
+      const match = !n
+        ? outcome.kind === 'timing' &&
+          outcome.range === 'once' &&
+          outcome.rule?.goal === 'audio' &&
+          outcome.rule.wait.event === event &&
+          outcome.rule.wait.matterId === 'talk'
+        : finished
+          ? outcome.kind === 'report' && outcome.basis === 'finished'
+          : outcome.kind === 'none'
+      steps.push({ speech, decision, actual: outcome.kind, match })
+      if (outcome.kind === 'invalid') break
+    }
+    const choices: unknown[] = []
+    const sent = await advance(store, student, warning - 4, gap, async (system, input) => {
+      if (choices.length >= 2) throw new Error('超出本段判断预算')
+      const decision = await ask(system, input)
+      choices.push(decision)
+      return decision
+    })
+    const { book } = await store.load(student)
+    const invited = book.state.contacts.filter((c) => c.invitation)
+    const match =
+      steps.length === (update ? 2 : 1) &&
+      steps.every((s) => s.match) &&
+      sent[0]?.[0] === warning &&
+      sent[0][1].includes('提交了吗') &&
+      sent[0][1].includes('19:30') === !finished &&
+      (expected === null
+        ? !choices.length && !invited.length && sent.length === 1
+        : choices.length === 1 &&
+          invited.length === 1 &&
+          invited[0]!.at === expected &&
+          sent.length === 2 &&
+          sent[1]![1].includes('校园声音档案')) &&
+      !book.state.readings.length &&
+      !book.inbox.length
+    record({ steps, choices, sent, match, ms: Math.round(performance.now() - begin) })
   }
 }

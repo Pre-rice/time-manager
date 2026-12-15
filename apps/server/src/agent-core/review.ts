@@ -280,7 +280,9 @@ function includeInvitations(state: State, context: Context, actions: Action[]) {
         minutesToLatestStart: slot.minutesToLatestStart,
         evidence: invitationCondition(facts, i, now).evidence,
       },
-      agreement: i.original,
+      agreement: [i.agreement ?? i.original, currentTiming(facts, i, now)?.original]
+        .filter(Boolean)
+        .join('\n'),
       description: invitationText(i, slot.start, title),
     })
   }

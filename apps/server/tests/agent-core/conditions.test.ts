@@ -2,7 +2,7 @@ import { expect, it, vi } from 'vitest'
 import { invitationCondition } from '../../src/agent-core/commitments'
 import { discuss, answerDiscussion } from '../../src/agent-core/discussion'
 import { receive, resume, wake, type Store } from '../../src/agent-core/durable'
-import { advance, choose, conditions, late, project, tomorrow } from './conditions'
+import { advance, choose, combined, conditions, late, project, tomorrow } from './conditions'
 import { evening, memory, monday } from './direct'
 import { arrange, night, warning } from './night'
 import { paper } from './priorities'
@@ -223,4 +223,29 @@ it('一次暂停撤掉后仍须满足原邀请的前提，未授权新的主动�
   await say(store, '取消毕业短片这次的暂停。', timing('forget'), monday + 2)
   expect((await store.load(owner)).book.facts.timings).toEqual([])
   expect(await advance(store, owner, monday + 3)).toEqual([])
+})
+
+it('同晚实测核对所有候选、条件和风险提醒，最后一句简称未绑定时必须计为失败', async () => {
+  const rows = vi.fn()
+  const answers = [
+    timing('deadline'),
+    timing('reported'),
+    finished,
+    timing('reported'),
+    { kind: 'none' },
+    timing('deadline'),
+  ]
+  const options: string[] = []
+  await combined(async (_system, input) => {
+    if (JSON.parse(input).选项) {
+      options.push(input)
+      return choose()
+    }
+    return interpret(answers.shift())
+  }, rows)
+  expect(answers).toHaveLength(0)
+  expect(options[0]).toContain('演示的截止时间一过')
+  expect(options[0]).toContain('已到截止时间')
+  expect(options[1]).toContain('本人说「演示」做完了')
+  expect(rows.mock.calls.map(([row]) => row.match)).toEqual([true, true, true, false])
 })
