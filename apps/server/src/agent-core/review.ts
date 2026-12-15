@@ -401,11 +401,17 @@ function prepareMessage(
 // 定时询问与普通回顾复用同一套时段、限制和执行复核，不需要开放任何读取工具。
 export function dueCheckIn(state: State, facts: Snapshot, now: number) {
   const due = (facts.checkIns ?? []).toSorted((a, b) => a.end - b.end)
+  const parts: Part[] = []
+  let expires = Infinity
   for (const q of due) {
     const action = { kind: 'checkIn', id: q.id, matterId: q.matterId } as const
     if (blocked(state, facts, action, now)) continue
-    return { action, scheduled: 'checkIn' as const, resume: true, expires: q.end }
+    parts.push(action)
+    expires = Math.min(expires, q.end)
   }
+  // 合并同一轮到点的询问，每个问题仍独立复核、记账和接受引用。
+  const [action, ...rest] = parts
+  if (action) return { action, rest, scheduled: 'checkIn' as const, resume: true, expires }
   return undefined
 }
 

@@ -114,7 +114,7 @@ export async function interpret(
   facts: Snapshot,
   prefs: Preferences,
   now: number,
-  turn: { id: string; text: string; focus?: string },
+  turn: { id: string; text: string; focus?: string; quoted?: string },
   ask: Ask,
   previous?: Previous,
 ): Promise<{ answer: string; outcome: Outcome; matterId?: string }> {
@@ -135,6 +135,7 @@ export async function interpret(
       JSON.stringify({
         此刻: local(now),
         当前事项: matter?.title ?? null,
+        本人回复的询问: turn.quoted,
         上一轮: context && {
           本人: context.text,
           助理: context.reply,

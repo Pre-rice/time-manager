@@ -13,6 +13,74 @@ const change = (timeQuote: string | null) => ({
 const report = { date: false, scope: 'current', follow: { kind: 'report', status: 'finished' } }
 const submission = { topic: 'submitted', stop: 'none' }
 
+it('主动询问打断旧话题，不能把对论文的回答记在刚聊过的统计实验上', async () => {
+  for (const quote of [false, true]) {
+    const store = memory(courses())
+    await receive(
+      store,
+      turn('1', '期末论文明晚问我写完没，交了就别问。'),
+      monday,
+      async () => accept,
+    )
+    await receive(
+      store,
+      turn('2', '统计实验后天早上问我写完没，交了就别问。'),
+      monday + 1,
+      async () => ({
+        ...accept,
+        follow: { ...accept.follow, timeQuote: '后天早上' },
+      }),
+    )
+    await receive(store, turn('3', '统计实验哪天交？'), evening - 3, async () => date)
+    const reply = { ...turn('4', '写完了'), replyToCheckIn: '1' }
+    await expect(receive(store, reply, evening - 1, async () => report)).rejects.toThrow('无法核对')
+    expect(await wake(store, 'student', evening)).toBe('「期末论文」做完了吗？')
+    await expect(
+      receive(store, { ...reply, conversation: 'other' }, evening + 1, async () => report),
+    ).rejects.toThrow('无法核对')
+    const r = await receive(
+      store,
+      quote ? reply : turn('4', '写完了'),
+      evening + 1,
+      async (_s, input) => {
+        const context = JSON.parse(input)
+        expect(context.当前事项).toBe(quote ? '期末论文' : null)
+        expect(context.本人回复的询问).toBe(quote ? '「期末论文」做完了吗？' : undefined)
+        return report
+      },
+    )
+    expect(r.outcome.kind).toBe(quote ? 'report' : 'clarify')
+    expect(await wake(store, 'student', morning)).toBe('「统计实验」做完了吗？')
+  }
+})
+
+it('同一轮到点只联系一次，两项分别记账，可单独回复其中一项', async () => {
+  const store = memory(courses())
+  for (const title of ['期末论文', '统计实验'])
+    await receive(
+      store,
+      turn(title, title + '明晚问我写完没，交了就别问。'),
+      monday,
+      async () => accept,
+    )
+  const results = await Promise.all([
+    wake(store, 'student', evening),
+    wake(store, 'student', evening),
+  ])
+  expect(results.filter(Boolean)).toEqual(['「期末论文」做完了吗？\n\n「统计实验」做完了吗？'])
+  expect((await store.load('student')).book.state.contacts.map((c) => c.checkIn)).toEqual([
+    '期末论文',
+    '统计实验',
+  ])
+  const answer = { ...turn('3', '写完了'), replyToCheckIn: '统计实验' }
+  const r = await receive(store, answer, evening + 1, async () => report)
+  expect(r.matterId).toBe('lab')
+  await expect(
+    receive(store, { ...answer, replyToCheckIn: '期末论文' }, evening + 2, async () => report),
+  ).rejects.toThrow('不一致')
+  expect(await wake(store, 'student', evening + 3)).toBeUndefined()
+})
+
 it('点名论文的改口处理失败，实验仍按时问，论文等恢复后再判断', async () => {
   const store = memory(courses())
   for (const title of ['期末论文', '统计实验']) {

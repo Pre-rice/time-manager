@@ -5,9 +5,14 @@ import { active, check, type Snapshot, type State } from './actions'
 import { interpret, targetOf, type Outcome, type Preferences } from './checkIn'
 import { dueCheckIn, settle } from './review'
 
-export type Turn = Exchange & { focus?: string; conversation?: string }
-type Incoming = { turn: Turn; at: number }
-type Receipt = Incoming & { outcome: Outcome; reply: string; matterId?: string }
+export type Turn = Exchange & { focus?: string; conversation?: string; replyToCheckIn?: string }
+type Incoming = { turn: Turn; at: number; quoted?: { matterId: string; text: string } }
+type Receipt = Incoming & {
+  outcome: Outcome
+  reply: string
+  matterId?: string
+  contactCount: number
+}
 export type Book = {
   facts: Snapshot
   state: State
@@ -39,11 +44,37 @@ function existing(book: Book, turn: Turn) {
     entry &&
     (entry.turn.text !== turn.text ||
       entry.turn.focus !== turn.focus ||
+      entry.turn.replyToCheckIn !== turn.replyToCheckIn ||
       entry.turn.conversation !== turn.conversation ||
       entry.turn.owner !== turn.owner)
   )
     throw new Error('同一条消息的内容不一致')
   return receipt
+}
+
+// 明确回复哪次询问由站内记录核对，不能由客户端提供引文或模型猜测。
+function quotedQuestion(book: Book, turn: Turn, now: number) {
+  const id = turn.replyToCheckIn
+  if (id === undefined) return
+  const origin = book.receipts.find((r) => r.turn.id === id)
+  const sent = book.state.contacts.find((c) => c.checkIn === id && c.at <= now)
+  if (
+    !turn.conversation?.trim() ||
+    origin?.turn.conversation !== turn.conversation ||
+    origin.outcome.kind !== 'add' ||
+    !sent ||
+    sent.subjects.length !== 1 ||
+    sent.subjects[0]!.id !== origin.matterId ||
+    (turn.focus && turn.focus !== origin.matterId)
+  )
+    throw new Error('无法核对所回复的询问')
+  return { matterId: sent.subjects[0]!.id, text: sent.text }
+}
+
+function statement({ turn, quoted }: Incoming) {
+  const { id, text, focus } = turn
+  if (quoted) return { id, text, focus: quoted.matterId, quoted: quoted.text }
+  return { id, text, ...(focus && { focus }) }
 }
 
 function apply(book: Book, outcome: Outcome) {
@@ -86,7 +117,8 @@ async function enqueue(store: Store, turn: Turn, now: number) {
     const { book, revision } = await read(store, turn.owner, now)
     const receipt = existing(book, turn)
     if (receipt || book.inbox.some((r) => r.turn.id === turn.id)) return book
-    book.inbox.push({ turn, at: now })
+    const quoted = quotedQuestion(book, turn, now)
+    book.inbox.push({ turn, at: now, ...(quoted && { quoted }) })
     schedule(book, now)
     if (await store.save(turn.owner, revision, book)) return book
   }
@@ -104,7 +136,11 @@ export async function receive(store: Store, input: Turn, now: number, ask: Ask) 
   if (first.turn.id !== id) throw new Error('消息已保存，需先处理此前的交代')
   const last = before.receipts.at(-1)
   const previous =
-    turn.conversation?.trim() && last?.turn.conversation === turn.conversation && last.matterId
+    !first.quoted &&
+    turn.conversation?.trim() &&
+    last?.turn.conversation === turn.conversation &&
+    last.matterId &&
+    last.contactCount === before.state.contacts.length
       ? {
           at: last.at,
           matterId: last.matterId,
@@ -114,7 +150,14 @@ export async function receive(store: Store, input: Turn, now: number, ask: Ask) 
             last.outcome.draft && { draft: last.outcome.draft }),
         }
       : undefined
-  const decision = await interpret(before.facts, before.prefs, first.at, turn, ask, previous)
+  const decision = await interpret(
+    before.facts,
+    before.prefs,
+    first.at,
+    statement(first),
+    ask,
+    previous,
+  )
   // 跨日恢复仍从收件时解释「明晚」。原时段已经开始，不把旧请求推到下一天。
   const outcome: Outcome =
     'question' in decision.outcome && now >= decision.outcome.question.start
@@ -146,6 +189,7 @@ export async function receive(store: Store, input: Turn, now: number, ask: Ask) 
     book.inbox.shift()
     const receipt = {
       ...first,
+      contactCount: book.state.contacts.length,
       ...(decision.matterId && { matterId: decision.matterId }),
       outcome,
       reply: [decision.answer, apply(book, outcome)].filter(Boolean).join('\n'),
@@ -172,7 +216,10 @@ export function wakeAt(book: Book) {
 function schedule(book: Book, now: number) {
   const { facts, state, prefs } = book
   if (state.pending) throw new Error('不能接管其他待执行动作')
-  const waiting = book.inbox.map(({ turn, at }) => ({ target: targetOf(facts.matters, turn), at }))
+  const waiting = book.inbox.map((entry) => ({
+    target: targetOf(facts.matters, statement(entry)),
+    at: entry.at,
+  }))
   facts.checkIns = (facts.checkIns ?? []).flatMap((q) => {
     // 窗口内收到的改口，等处理完才清理原约定。窗口过后发来的消息不能让旧询问复活。
     const incoming = waiting.find(({ target }) => !target || target === q.matterId)
