@@ -1,0 +1,152 @@
+import { expect, it, vi } from 'vitest'
+import { outstanding } from '../../src/agent-core/commitments'
+import { receive, wake } from '../../src/agent-core/durable'
+import { initial, review, settle } from '../../src/agent-core/review'
+import { memory } from './direct'
+import { at } from './week'
+import { arrange, eveningReview, gap, night, runNight, student, warning } from './night'
+import { mixed, scheduled } from './priorities'
+
+const yes = async () => ({ picks: [1], reason: '适合接续' })
+
+it('论文询问不能挤掉更早的演示提醒。同刻合并，错开分别兑现，模型离线不丢约定', async () => {
+  for (const delay of [0, 90]) {
+    const { sent, book } = await runNight(await night(student, warning + delay))
+    expect(sent.map((m) => m.at)).toEqual(delay ? [warning, warning + delay] : [warning])
+    expect(sent[0]?.text).toMatch(/演示.*90 分钟.*19:30/)
+    expect(sent.at(-1)?.text).toContain('期末论文')
+    expect(book.state.contacts.map((c) => [c.startBy, c.checkIn])).toEqual([
+      [warning + 65, undefined],
+      [undefined, 'essay'],
+    ])
+    expect(outstanding(book.state, book.facts, gap)).toMatchObject([{ matterId: 'audio' }])
+  }
+})
+
+it('改变完成证据、许可或工作量后重算，错过起点不补发过时的最晚开始时间', async () => {
+  for (const variant of ['done', 'off', 'quiet', 'late', 'more', 'revoked']) {
+    const data = await night()
+    if (variant === 'done') data.facts.matters[1]!.done = true
+    if (variant === 'off') delete data.facts.startWarning
+    if (variant === 'quiet') data.facts.quietUntil = warning + 20
+    if (variant === 'late') data.facts.quietUntil = warning + 66
+    if (variant === 'more') data.facts.matters[1]!.remaining![0]!.minutes = 60
+    if (variant === 'revoked') data.prefs.allowed = false
+    const { sent } = await runNight(data)
+    const contacts = sent.filter((r) => r.text.includes('演示'))
+    if (variant === 'more') {
+      expect(contacts).toEqual([{ at: warning + 30, text: expect.stringContaining('20:00') }])
+    } else if (variant === 'quiet') {
+      expect(contacts).toEqual([{ at: warning + 20, text: expect.stringContaining('19:30') }])
+    } else expect(contacts).toHaveLength(0)
+    expect(sent.filter((r) => r.text.includes('期末论文'))).toHaveLength(
+      variant === 'revoked' ? 0 : 1,
+    )
+  }
+})
+
+it('同晚暂缓目标后在下个空档再看，模型只看到可用的邀请，不得读取或代写其他内容', async () => {
+  const data = await night()
+  data.facts.grants.push({
+    id: 'other',
+    matterId: 'report',
+    sources: ['其他资料'],
+    until: gap + 30,
+    reads: 1,
+  })
+  const ask = vi.fn(async (_s: string, prompt: string) => {
+    const input = JSON.parse(prompt)
+    expect(input.资料).toEqual([])
+    expect(input.选项).toHaveLength(1)
+    expect(input.选项[0].动作).toContain('雨声')
+    if (input.当前工作最晚起点) {
+      expect(input.当前工作最晚起点).toContain('19:30')
+      return { picks: [], reason: '先留出时间' }
+    }
+    expect(input.选项[0].上次暂缓).toContain('19:00')
+    expect(input.到期后仍未确认完成).toEqual(['演示'])
+    return yes()
+  })
+  const { sent, book } = await runNight(data, ask)
+  expect(ask).toHaveBeenCalledTimes(2)
+  expect(sent.map((m) => m.at)).toEqual([warning, gap])
+  expect(outstanding(book.state, book.facts, gap)).toEqual([])
+  expect(book.state.readings).toEqual([])
+  expect(book.facts.matters.find((m) => m.id === 'audio')?.done).toBe(false)
+})
+
+it('定时转达、明确风险和询问合成一次，执行前任何依据变化都要重评整条', async () => {
+  const data = await night()
+  const group = scheduled(mixed())
+  data.facts.matters.push(group.matters.find((m) => m.id === 'project')!)
+  data.facts.watches = group.watches!
+  const w = data.facts.watches[0]!
+  Object.assign(w.rule.relay!, { at: warning, until: warning + 10 })
+  w.roster!.until = gap
+  const store = memory(data)
+  await arrange(store)
+  const { book } = await store.load(student)
+  const offline = vi.fn(async () => {
+    throw new Error('模型离线')
+  })
+  const turn = await review(initial(student, warning), book.facts, warning, offline)
+  const sent = settle(turn!.state, book.facts, warning, new Map())
+  expect(sent.message).toMatch(/验收[\s\S]*演示[\s\S]*期末论文/)
+  expect(offline).not.toHaveBeenCalled()
+  expect(settle(turn!.state, book.facts, warning + 10, new Map()).message).toBeUndefined()
+  book.facts.version++
+  book.facts.matters[1]!.done = true
+  expect(settle(turn!.state, book.facts, warning, new Map()).message).toBeUndefined()
+})
+
+it('论文改口待处理时演示照常提醒，恢复后不重发', async () => {
+  const store = memory(await night())
+  await arrange(store)
+  const turn = { owner: student, conversation: 'main', id: 'cancel', text: '期末论文不用再问了' }
+  await receive(store, turn, warning - 1, async () => ({}))
+  const sent = await wake(store, student, warning)
+  expect(sent).toContain('演示')
+  expect(sent).not.toContain('期末论文')
+  await receive(store, turn, warning + 1, async () => ({
+    date: false,
+    scope: 'current',
+    follow: { kind: 'cancel' },
+  }))
+  expect(await wake(store, student, warning + 1)).toBeUndefined()
+})
+
+it('慢判断不能挤掉期间到点的约定。用户改口后旧结果也不能写入', async () => {
+  for (const change of [false, true]) {
+    const start = at(2, 19)
+    const store = memory(await night(student, start + 1))
+    await arrange(store)
+    await wake(store, student, warning)
+    const result = await wake(
+      store,
+      student,
+      start,
+      async () => {
+        if (change) {
+          const { book, revision } = await store.load(student)
+          book.facts.version++
+          book.facts.invitations = []
+          await store.save(student, revision, book)
+        }
+        return yes()
+      },
+      () => (change ? start : start + 1),
+    )
+    expect(result).toBeUndefined()
+    expect(await wake(store, student, start + 1)).toContain('期末论文')
+  }
+})
+
+it('评测最多十四次判断，格式错误和一律静默都不能冒充理解了偏好', async () => {
+  for (const valid of [false, true]) {
+    const ask = vi.fn(async () => (valid ? { picks: [], reason: '暂缓' } : {}))
+    const rows = vi.fn()
+    await eveningReview(ask, rows)
+    expect(ask).toHaveBeenCalledTimes(14)
+    expect(rows.mock.calls.filter(([r]) => r.match)).toHaveLength(valid ? 3 : 0)
+  }
+})

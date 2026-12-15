@@ -13,6 +13,7 @@ import { opening } from './opening'
 import { discussion } from './discussion'
 import { directRequest, mixedRequest } from './direct'
 import { dialogue } from './dialogue'
+import { eveningReview } from './night'
 
 export const experiments = [
   'original',
@@ -36,6 +37,7 @@ export const experiments = [
   'directRequest',
   'mixedRequest',
   'dialogue',
+  'eveningReview',
 ] as const
 
 // 换日期、工作量、提前量、事项和个人约定。名字只交给记录器。
@@ -178,7 +180,8 @@ export async function compare(
     experiment === 'discussion' ||
     experiment === 'directRequest' ||
     experiment === 'mixedRequest' ||
-    experiment === 'dialogue'
+    experiment === 'dialogue' ||
+    experiment === 'eveningReview'
   ) {
     let receipts: object[] = []
     const run = {
@@ -195,6 +198,7 @@ export async function compare(
       directRequest,
       mixedRequest,
       dialogue,
+      eveningReview,
       direct: compareAgreements.bind(null, 'direct'),
       separate: compareAgreements.bind(null, 'separate'),
     }[experiment]

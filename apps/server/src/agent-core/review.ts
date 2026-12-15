@@ -1,3 +1,4 @@
+import { createBusinessTimeZone } from '@tm/shared'
 import { createHash } from 'node:crypto'
 import { z } from 'zod'
 import { assess } from './availability'
@@ -23,6 +24,7 @@ import {
   personal,
   proposal,
   relayLimit,
+  startNotice,
   type Action,
   type Contact,
   type Part,
@@ -35,6 +37,7 @@ export { settle, margin, type Snapshot, type State, type Action } from './action
 
 // 提议方只获得可选择的内容。名单、授权标识和实际动作保留在回顾内部。
 export type Offer = {
+  invitation?: true
   matterId: string
   description: string
   agreement: string
@@ -85,7 +88,8 @@ function nextReview(state: State, { now, facts, capacity }: Context) {
   for (const limit of facts.limits ?? [])
     if (limit.until !== null) consider(limit.until, '单次暂停结束')
   if (facts.roundup) consider(facts.roundup.start, '约定简报')
-  for (const q of facts.checkIns ?? []) consider(q.start, '约定询问')
+  for (const q of facts.checkIns ?? [])
+    if (!q.awaiting && !q.needsTime) consider(q.start, '约定询问')
   for (const i of facts.invitations ?? []) {
     if (
       i.when !== 'free' ||
@@ -126,33 +130,6 @@ function nextReview(state: State, { now, facts, capacity }: Context) {
     consider(plan.latestStart + 1, '可行起点已过')
   }
   return wake
-}
-
-// 到点仍欠本人的原文转达不依赖模型。只采用来源能证明的分工，缺失时保留疑点。
-// 按补发窗口结束的先后处理。每次执行后都重新核对其余事项。
-function dueRelay(state: State, facts: Snapshot, now: number) {
-  let first: Extract<Action, { kind: 'notice' }> | undefined
-  let end = Infinity
-  for (const watch of facts.watches ?? []) {
-    const relay = watch.rule.relay
-    if (
-      !relay ||
-      relay.at > now ||
-      relay.until >= end ||
-      (previousNotice(state, watch)?.revision ?? -1) >= watch.notice.revision
-    )
-      continue
-    const action = {
-      kind: 'notice',
-      matterId: watch.matterId,
-      revision: watch.notice.revision,
-      duty: assigned(watch, now) ?? 'unknown',
-    } as const
-    if (blocked(state, facts, action, now)) continue
-    first = action
-    end = relay.until
-  }
-  return first && { action: first, until: end }
 }
 
 // 同一依据只判断一次。原话或角色资料不重复保存在判断记录中。
@@ -276,28 +253,6 @@ async function inspectNotices(state: State, context: Context, ask?: Ask) {
   return { actions, checks, findings }
 }
 
-// 简报窗口内只收取用户已经要求转达的普通原文。未知责任、临时安静和单独定时约定另行处理。
-function roundup(state: State, facts: Snapshot, now: number) {
-  const window = facts.roundup
-  if (!window || now < window.start || now >= window.end) return
-  const parts: Part[] = []
-  for (const w of facts.watches ?? []) {
-    if (w.rule.mode !== 'updates' || w.rule.relay) continue
-    const duty = assigned(w, now)
-    if (duty !== 'others' && duty !== 'none') continue
-    const action = {
-      kind: 'notice',
-      matterId: w.matterId,
-      revision: w.notice.revision,
-      duty,
-    } as const
-    if (!blocked(state, facts, action, now, 'roundup')) parts.push(action)
-  }
-  const [action, ...rest] = parts
-  if (action) return { action, rest, until: window.end }
-  return undefined
-}
-
 function includeInvitations(state: State, context: Context, actions: Action[]) {
   const { facts, now, capacity, exchange } = context
   for (const i of facts.invitations ?? []) {
@@ -310,6 +265,7 @@ function includeInvitations(state: State, context: Context, actions: Action[]) {
     actions.push(action)
     context.offers.push({
       matterId: i.matterId,
+      invitation: true,
       agreement: i.original,
       description: invitationText(i, slot.start, title),
     })
@@ -398,21 +354,51 @@ function prepareMessage(
   return '等待执行'
 }
 
-// 定时询问与普通回顾复用同一套时段、限制和执行复核，不需要开放任何读取工具。
-export function dueCheckIn(state: State, facts: Snapshot, now: number) {
-  const due = (facts.checkIns ?? []).toSorted((a, b) => a.end - b.end)
-  const parts: Part[] = []
-  let expires = Infinity
-  for (const q of due) {
-    const action = { kind: 'checkIn', id: q.id, matterId: q.matterId } as const
-    if (blocked(state, facts, action, now)) continue
-    parts.push(action)
-    expires = Math.min(expires, q.end)
+// 所有已到点、可直接兑现的约定共用一次执行。合并不推迟任何一项，也不等待额外推理。
+function scheduled(state: State, { facts, now, capacity }: Context, next: number) {
+  const due: { part: Part; until: number; source: 'start' | 'relay' | 'checkIn' | 'roundup' }[] = []
+  const rule = facts.startWarning
+  const plan = capacity.plan
+  if (rule && plan.kind === 'feasible' && now >= plan.latestStart - facts.lead - margin) {
+    const zone = createBusinessTimeZone(rule.timeZone)
+    const part = startNotice(facts, now, plan, (t) => zone.format(new Date(t * 60000)).slice(0, 16))
+    if (part && !blocked(state, facts, part, now))
+      due.push({ part, until: plan.latestStart + 1, source: 'start' })
   }
-  // 合并同一轮到点的询问，每个问题仍独立复核、记账和接受引用。
-  const [action, ...rest] = parts
-  if (action) return { action, rest, scheduled: 'checkIn' as const, resume: true, expires }
-  return undefined
+  for (const q of facts.checkIns ?? []) {
+    const part = { kind: 'checkIn', id: q.id, matterId: q.matterId } as const
+    if (!blocked(state, facts, part, now)) due.push({ part, until: q.end, source: 'checkIn' })
+  }
+  for (const watch of facts.watches ?? []) {
+    const { rule, notice, matterId } = watch
+    if (rule.mode !== 'updates') continue
+    const duty = assigned(watch, now) ?? 'unknown'
+    const part = { kind: 'notice', matterId, revision: notice.revision, duty } as const
+    if (rule.relay) {
+      if (
+        rule.relay.at <= now &&
+        (previousNotice(state, watch)?.revision ?? -1) < notice.revision &&
+        !blocked(state, facts, part, now)
+      )
+        due.push({ part, until: rule.relay.until, source: 'relay' })
+    } else if (
+      facts.roundup &&
+      facts.roundup.start <= now &&
+      now < facts.roundup.end &&
+      (duty === 'others' || duty === 'none') &&
+      !blocked(state, facts, part, now, 'roundup')
+    )
+      due.push({ part, until: facts.roundup.end, source: 'roundup' })
+  }
+  const [first, ...rest] = due.sort((a, b) => a.until - b.until)
+  if (!first) return
+  return {
+    action: first.part,
+    rest: rest.map((r) => r.part),
+    scheduled: due.some((r) => r.source === 'roundup') ? ('roundup' as const) : first.source,
+    expires: Math.min(next, first.until),
+    resume: true,
+  }
 }
 
 export async function review(
@@ -460,33 +446,20 @@ export async function review(
     updated.next = state.version !== facts.version ? now : state.next
     updated.reason = state.version !== facts.version ? '事实变化' : state.reason
   }
-  const relay = !exchange && (dueRelay(state, facts, now) ?? roundup(state, facts, now))
-  if (!exchange && !relay) {
-    const pending = dueCheckIn(state, facts, now)
-    if (pending) {
-      updated.pending = { ...pending, expires: Math.min(updated.next, pending.expires) }
-      return {
-        context,
-        output: pending.action,
-        checks: undefined,
-        state: updated,
-        result: '约定询问待执行',
-      }
-    }
-  }
-  if (relay) {
-    updated.pending = {
-      action: relay.action,
-      ...('rest' in relay && { rest: relay.rest, resume: true }),
-      expires: Math.min(updated.next, relay.until),
-      scheduled: 'rest' in relay ? 'roundup' : 'relay',
-    }
+  const agreed = !exchange && scheduled(state, context, updated.next)
+  if (agreed) {
+    updated.pending = agreed
     return {
       context,
-      output: relay.action,
+      output: agreed.action,
       checks: undefined,
       state: updated,
-      result: '约定转达待执行',
+      result:
+        agreed.scheduled === 'checkIn'
+          ? '约定询问待执行'
+          : agreed.scheduled === 'start'
+            ? '排期提醒待执行'
+            : '约定转达待执行',
     }
   }
   const inspection = await inspectNotices(state, context, ask)

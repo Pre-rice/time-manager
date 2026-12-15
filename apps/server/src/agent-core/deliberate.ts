@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { describeSubmission } from './submission'
 import type { Ask } from './agreements'
-import { blocked, losesStart, margin, type Action, type Snapshot, type State } from './actions'
+import { blocked, startNotice, margin, type Action, type Snapshot, type State } from './actions'
 import type { Exchange } from './commitments'
 import { review, type Context } from './review'
 
@@ -42,7 +42,7 @@ function options(
   if (exchange) return offers.map((_, index): Option => ({ action: { kind: 'offer', index } }))
   const active = facts.matters.filter((m) => !m.done && (m.due === null || m.due > now))
   const blocks = active.flatMap((m) => m.remaining?.map((b) => ({ ...b, matter: m })) ?? [])
-  function contact(ids: string[], text: string, wait?: number) {
+  function contact(ids: string[], text: string) {
     if (ids.some((id) => watched.includes(id))) return
     const evidence = active
       .filter((m) => ids.includes(m.id))
@@ -54,39 +54,12 @@ function options(
         kind: 'contact',
         matters: [...new Set(ids)],
         text: message,
-        ...(wait !== undefined && { startBy: now + wait + facts.lead + margin }),
       },
-      wait,
     })
   }
   const { plan, unplaceable, unknown, unverified } = capacity
-  if (plan.kind === 'feasible') {
-    const involved = blocks.filter((b) => plan.binding.includes(b.id))
-    const first = blocks.filter((b) => plan.firstOptions.includes(b.id))
-    const titles = [...new Set(involved.map((b) => b.matter.title))].join('、')
-    const names = [...new Set(first.map((b) => b.matter.title + '（' + b.minutes + ' 分钟）'))]
-    const when = time(plan.latestStart)
-    const earlier = involved.flatMap(({ matter }) => {
-      const f = facts.followUps.find((f) => f.matterId === matter.id && f.at > now)
-      return f &&
-        ((matter.due !== null && matter.due <= f.at) || losesStart(matter, facts, now, plan))
-        ? [f.at]
-        : []
-    })
-    const moved = earlier.length
-      ? `原本约好 ${time(Math.min(...earlier))} 再聊，但按目前的空档等到那时就来不及了。`
-      : ''
-    const detail =
-      names.length > 1
-        ? `到时先做${names.join('或')}都行。你想先做哪个？`
-        : `到时可以先做${names[0]}。要一起看看怎么安排吗？`
-    contact(
-      involved.map((b) => b.matter.id),
-      moved +
-        `按你估计的用时和目前的空档，想按时做完${titles}，最晚得在 ${when} 开始第一段。${detail}`,
-      plan.latestStart - now - facts.lead - margin,
-    )
-  }
+  const notice = startNotice(facts, now, plan, time)
+  if (notice) list.push({ action: notice, wait: notice.startBy - now - facts.lead - margin })
   if (plan.kind === 'infeasible') {
     const group = blocks.filter((b) => plan.conflict.includes(b.id))
     const needs = group.map((b) => b.matter.title + '（' + b.minutes + ' 分钟）').join('、')
@@ -135,6 +108,8 @@ export type DecideFromOptions = (input: {
   此刻: string
   本人原话: string[]
   本人这次说?: string
+  当前工作最晚起点?: string
+  到期后仍未确认完成?: string[]
   之前的联系: { 时间: string; 涉及: string[] }[]
   资料: { 编号: number; 来源: string; 原文: string[] | null }[]
   选项: {
@@ -154,7 +129,7 @@ export async function deliberate(
   facts: Snapshot,
   now: number,
   timeZone: string,
-  decide: DecideFromOptions,
+  decide: DecideFromOptions | { invitations: DecideFromOptions },
   checkCitation?: CheckCitation,
   ask?: Ask,
   exchange?: Exchange,
@@ -176,9 +151,14 @@ export async function deliberate(
     now,
     async (context) => {
       const snapshot = context.facts
-      const available = options(context, time).filter(
-        ({ action }) => action.kind === 'offer' || !blocked(state, snapshot, action, now),
-      )
+      const invitations = typeof decide !== 'function'
+      const available = invitations
+        ? context.offers.flatMap((offer, index): Option[] =>
+            offer.invitation ? [{ action: { kind: 'offer', index } }] : [],
+          )
+        : options(context, time).filter(
+            ({ action }) => action.kind === 'offer' || !blocked(state, snapshot, action, now),
+          )
       if (!available.length)
         return exchange
           ? { kind: 'message', parts: [], reason: '无待接续内容' }
@@ -189,12 +169,23 @@ export async function deliberate(
         来源: r.source,
         原文: r.material?.split(/\r?\n/).filter((line) => line.trim()) ?? null,
       }))
-      decision = await decide({
+      const choose = invitations ? decide.invitations : decide
+      const plan = context.capacity.plan
+      decision = await choose({
+        ...(invitations && {
+          到期后仍未确认完成: snapshot.matters
+            .filter(
+              (m) => !m.done && m.due !== null && m.due <= now && m.due > now - snapshot.cadence,
+            )
+            .map((m) => m.title),
+        }),
+        ...(invitations &&
+          plan.kind === 'feasible' && { 当前工作最晚起点: time(plan.latestStart) }),
         此刻: time(now),
         本人原话: snapshot.wishes,
         ...(context.exchange && { 本人这次说: context.exchange.text }),
-        资料: context.exchange ? [] : structuredClone(documents),
-        之前的联系: context.contacts.map((c) => ({
+        资料: context.exchange || invitations ? [] : structuredClone(documents),
+        之前的联系: (invitations ? context.contacts.slice(-4) : context.contacts).map((c) => ({
           时间: time(c.at),
           涉及: snapshot.matters
             .filter((m) => !m.done && c.subjects.some((s) => s.id === m.id))
@@ -229,6 +220,7 @@ export async function deliberate(
       })
       const batch = ordered.safeParse(decision)
       if (batch.success) {
+        if (invitations && batch.data.picks.length > 1) return null
         const parts = []
         for (const index of batch.data.picks) {
           const option = available[index - 1]
@@ -237,6 +229,7 @@ export async function deliberate(
         }
         return { kind: 'message', parts, reason: batch.data.reason }
       }
+      if (invitations) return null
       const parsed = choice.safeParse(decision)
       if (!parsed.success) return null
       const { pick, reason, paragraph } = parsed.data

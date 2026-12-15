@@ -14,6 +14,7 @@ import {
 } from './commitments'
 import { assess, type Calendar, type Matter, type Period } from './availability'
 import { assigned, noticeAction, quote, type Watch } from './agreements'
+import { describeSubmission } from './submission'
 import { checkInText, type CheckIn } from './checkIn'
 
 // 版本由事实提供方递增，包括授权、偏好及日历的改变。模型无权写入。
@@ -22,6 +23,8 @@ export type Snapshot = Calendar & {
   version: number
   cadence: number
   lead: number
+  // 仅限本人已明确约定按剩余空档提醒。仅有提前量或偏好文字不足以启用。
+  startWarning?: { original: string; timeZone: string }
   quietUntil?: number
   wishes: string[]
   invitations?: Invitation[]
@@ -62,6 +65,7 @@ export type Contact = {
   text: string
   invitation?: string
   checkIn?: string
+  startBy?: number
   notice?: {
     source: string
     id: string
@@ -94,7 +98,7 @@ export type State = {
     rest?: Part[]
     expires: number
     resume?: boolean
-    scheduled?: 'relay' | 'roundup' | 'checkIn'
+    scheduled?: 'start' | 'relay' | 'roundup' | 'checkIn'
     exchange?: string
   } | null
 }
@@ -111,6 +115,11 @@ export function check(state: State, facts: Snapshot, now: number) {
     facts.lead < 0
   )
     throw new Error('版本或时间设置无效')
+  if (
+    facts.startWarning &&
+    (!facts.startWarning.original.trim() || !facts.startWarning.timeZone.trim())
+  )
+    throw new Error('排期提醒缺少依据或时区')
   const window = facts.roundup
   if (
     window &&
@@ -212,6 +221,55 @@ export function losesStart(
     plan.latestStart < later.at &&
     plan.latestStart - facts.lead - margin <= now
   )
+}
+
+// 试排依据和给本人的解释来自同一份计算，模型建议与明确约好的提醒共用。
+export function startNotice(
+  facts: Snapshot,
+  now: number,
+  plan: ReturnType<typeof assess>['plan'],
+  time: (minute: number) => string,
+) {
+  if (plan.kind !== 'feasible') return
+  const blocks = facts.matters.flatMap((m) =>
+    active(m, now) ? (m.remaining?.map((b) => ({ ...b, matter: m })) ?? []) : [],
+  )
+  const involved = blocks.filter((b) => plan.binding.includes(b.id))
+  const first = blocks.filter((b) => plan.firstOptions.includes(b.id))
+  const titles = [...new Set(involved.map((b) => b.matter.title))].join('、')
+  const names = [...new Set(first.map((b) => b.matter.title + '（' + b.minutes + ' 分钟）'))]
+  const when = time(plan.latestStart)
+  const earlier = involved.flatMap(({ matter }) => {
+    const f = facts.followUps.find((f) => f.matterId === matter.id && f.at > now)
+    return f &&
+      ((matter.due !== null && matter.due <= f.at) || losesStart(matter, facts, now, plan))
+      ? [f.at]
+      : []
+  })
+  const moved = earlier.length
+    ? `原本约好 ${time(Math.min(...earlier))} 再聊，但按目前的空档等到那时就来不及了。`
+    : ''
+  const detail =
+    names.length > 1
+      ? `到时先做${names.join('或')}都行。你想先做哪个？`
+      : `到时可以先做${names[0]}。要一起看看怎么安排吗？`
+
+  const matters = [...new Set([...involved, ...first].map((b) => b.matter.id))]
+  const evidence = facts.matters
+    .filter((m) => matters.includes(m.id))
+    .map((m) => describeSubmission(m, time))
+    .filter(Boolean)
+  const text =
+    moved +
+    (involved.length === 1 && first.length === 1 && first[0] === involved[0]
+      ? `「${titles}」预计还需要连续 ${first[0]!.minutes} 分钟。按目前的空档，最晚要在 ${when} 开始。`
+      : `按你估计的用时和目前的空档，想按时做完${titles}，最晚得在 ${when} 开始第一段。${detail}`)
+  return {
+    kind: 'contact' as const,
+    matters,
+    startBy: plan.latestStart,
+    text: [text, ...evidence].join('\n'),
+  }
 }
 
 // 仅记录已通过核验的对象。执行时重新核验一次，渲染与去重不重复试排。
@@ -340,6 +398,12 @@ export function blocked(
     }
     if (facts.watches?.some((w) => ids.includes(w.matterId))) return '此事项需先判断本人责任'
     if (facts.invitations?.some((i) => ids.includes(i.matterId))) return '请核对具体邀请'
+    if (
+      action.startBy !== undefined &&
+      facts.startWarning &&
+      now < action.startBy - facts.lead - margin
+    )
+      return '还没到约定的提醒时机'
     const targets = subjects(facts, ids)
     if (
       targets.every((t) =>
@@ -347,6 +411,7 @@ export function blocked(
           (c) =>
             !c.notice &&
             !c.checkIn &&
+            (action.startBy === undefined || c.startBy === action.startBy) &&
             c.subjects.some((s) => s.id === t.id && s.due === t.due && s.followUp === t.followUp),
         ),
       )
@@ -427,6 +492,7 @@ function renderPart(state: State, facts: Snapshot, action: Part, now: number): C
   return {
     at: now,
     text: action.text,
+    ...(action.startBy !== undefined && { startBy: action.startBy }),
     subjects: subjects(facts, action.matters),
   }
 }
