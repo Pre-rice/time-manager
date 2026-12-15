@@ -218,7 +218,8 @@ export async function combined(ask: Ask, record: (row: object) => void) {
           outcome.range === 'once' &&
           outcome.rule?.goal === 'audio' &&
           outcome.rule.wait.event === event &&
-          outcome.rule.wait.matterId === 'talk'
+          outcome.rule.wait.matterId === 'talk' &&
+          (text !== deadline || !!outcome.rule.firstQuote)
         : finished
           ? outcome.kind === 'report' && outcome.basis === 'finished'
           : outcome.kind === 'none'
@@ -242,7 +243,7 @@ export async function combined(ask: Ask, record: (row: object) => void) {
       sent[0][1].includes('19:30') === !finished &&
       (expected === null
         ? !choices.length && !invited.length && sent.length === 1
-        : choices.length === 1 &&
+        : choices.length === (text === deadline ? 0 : 1) &&
           invited.length === 1 &&
           invited[0]!.at === expected &&
           sent.length === 2 &&

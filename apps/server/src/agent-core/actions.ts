@@ -101,7 +101,7 @@ export type State = {
     rest?: Part[]
     expires: number
     resume?: boolean
-    scheduled?: 'start' | 'relay' | 'roundup' | 'checkIn'
+    scheduled?: 'invite' | 'start' | 'relay' | 'roundup' | 'checkIn'
     roundup?: string[]
     exchange?: string
   } | null

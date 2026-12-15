@@ -8,9 +8,11 @@ export const timing = z.strictObject({
   kind: z.literal('timing'),
   range: z.enum(['once', 'today', 'ongoing']),
   event: z.enum(['deadline', 'reported', 'platform', 'pause', 'forget']),
+  firstQuote: z.string().trim().min(1).nullish(),
   rangeQuote: z.string().trim().min(1).nullable(),
 })
 export type Timing = {
+  firstQuote?: string
   goal: string
   turn: string
   original: string
@@ -20,7 +22,7 @@ export type Timing = {
   wait: { event: 'pause' } | { event: 'deadline' | 'reported' | 'platform'; matterId: string }
 }
 
-export const timingInstruction = `本轮有已约好的目标邀请。本人明确调整何时可以提起这个目标，用 {"kind":"timing","range":"once 或 today 或 ongoing","rangeQuote":"范围原话或null","event":"deadline 或 reported 或 platform 或 pause 或 forget"}，scope 用 current。另一个事项可以是要等的条件。不要把提到的条件记为已发生的进度。
+export const timingInstruction = `本轮有已约好的目标邀请。本人明确调整何时可以提起这个目标，用 {"kind":"timing","range":"once 或 today 或 ongoing","rangeQuote":"范围原话或null","event":"deadline 或 reported 或 platform 或 pause 或 forget"}，scope 用 current。另一个事项可以是要等的条件。只有本人明确指定这次要在条件满足后第一个空档联系时，额外用 firstQuote 逐字摘录“第一个空档”这类时间短语。普通有空再提、排除第一个空档或只说前置条件时省略。不要把提到的条件记为已发生的进度。
 只限这一回或未明说持续多久用 once。只在今天例外用 today。明确长期如此才用 ongoing。后两者必须逐字摘录表示范围的短语。deadline 等到截止，reported 等本人说做完，platform 等平台记录已交，pause 暂不提起，forget 撤销所指的时机偏好。不能分清要等什么用 unsupported。转述、假设或征求意见用 none。`
 
 export function currentTiming(
@@ -83,7 +85,17 @@ export function proposeTiming(
   now: number,
 ): TimingChange | { kind: 'clarify'; reply: string } {
   const { goal, dependency, invitation } = context
-  const { event, range, rangeQuote } = change
+  const { event, range, rangeQuote, firstQuote } = change
+  if (
+    firstQuote &&
+    (invitation.when !== 'free' ||
+      range !== 'once' ||
+      event === 'pause' ||
+      event === 'forget' ||
+      !turn.text.includes(firstQuote) ||
+      !/^(?:第一(?:个|段)|最早(?:的)?)(?:可用的?|合适的?)?(?:空档|空闲时间)$/.test(firstQuote))
+  )
+    return { kind: 'clarify', reply: '还没改动。你想在这次约定允许的第一个空档收到邀请吗？' }
   if (range !== 'once' && (!rangeQuote || !turn.text.includes(rangeQuote)))
     return { kind: 'clarify', reply: '这个偏好只用在这次，还是以后也一样？我还没改。' }
   const scope = { today: '今天', once: '这次', ongoing: '今后' }[range]
@@ -124,6 +136,7 @@ export function proposeTiming(
   const until =
     zone.businessDayRange(zone.businessDate(new Date(now * 60000))).end.getTime() / 60000
   const rule: Timing = {
+    ...(firstQuote && { firstQuote }),
     goal: goal.id,
     turn: turn.id,
     original: turn.text,
@@ -132,5 +145,6 @@ export function proposeTiming(
     ...(range === 'today' && { until }),
     ...(range === 'once' && { invitation: invitation.id }),
   }
+  if (firstQuote) description += '，选满足条件的第一个可用空档'
   return { ...base, rule, reply: `${scope}「${goal.title}」${description}。原邀请的限制仍然有效。` }
 }

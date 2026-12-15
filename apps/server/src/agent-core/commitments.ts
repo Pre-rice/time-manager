@@ -163,7 +163,7 @@ function checkCondition(
   now: number,
   timeZone: string,
 ) {
-  if (after.event === 'pause') return { ready: false }
+  if (after.event === 'pause' || facts.awaiting?.includes(after.matterId)) return { ready: false }
   const item = facts.matters.find((m) => m.id === after.matterId)
   if (!item) return { ready: false }
   if (after.event === 'completion')

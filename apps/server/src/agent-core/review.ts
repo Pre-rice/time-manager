@@ -267,7 +267,7 @@ async function inspectNotices(state: State, context: Context, ask?: Ask) {
 function includeInvitations(state: State, context: Context, actions: Action[]) {
   const { facts, now, capacity, exchange } = context
   for (const i of facts.invitations ?? []) {
-    if (!exchange && i.when !== 'free') continue
+    if ((!exchange && i.when !== 'free') || currentTiming(facts, i, now)?.firstQuote) continue
     const slot = opportunity(facts, now, capacity, i)
     if (!slot) continue
     const action = { kind: 'invite', matterId: i.matterId, id: i.id, start: slot.start } as const
@@ -407,7 +407,16 @@ function scheduled(state: State, { facts, now, capacity }: Context, next: number
       due.push({ part, until: facts.roundup.end, source: 'roundup' })
   }
   const [first, ...rest] = due.sort((a, b) => a.until - b.until)
-  if (!first) return
+  if (!first) {
+    // 本人指定了首个空档时，按已保存的约定执行。紧急事项和其他到点联系优先。
+    for (const i of facts.invitations ?? []) {
+      if (i.when !== 'free' || !currentTiming(facts, i, now)?.firstQuote) continue
+      const action = { kind: 'invite', id: i.id, matterId: i.matterId, start: now } as const
+      if (!blocked(state, facts, action, now))
+        return { action, rest: [], scheduled: 'invite' as const, expires: now + 1 }
+    }
+    return
+  }
   return {
     action: first.part,
     rest: rest.map((r) => r.part),
@@ -475,11 +484,13 @@ export async function review(
       checks: undefined,
       state: updated,
       result:
-        agreed.scheduled === 'checkIn'
-          ? '约定询问待执行'
-          : agreed.scheduled === 'start'
-            ? '排期提醒待执行'
-            : '约定转达待执行',
+        agreed.scheduled === 'invite'
+          ? '首个可用空档待邀请'
+          : agreed.scheduled === 'checkIn'
+            ? '约定询问待执行'
+            : agreed.scheduled === 'start'
+              ? '排期提醒待执行'
+              : '约定转达待执行',
     }
   }
   const inspection =

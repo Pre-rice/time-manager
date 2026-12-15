@@ -5,6 +5,7 @@ import type { Snapshot } from './actions'
 import type { Period } from './availability'
 import { describeSubmission } from './submission'
 import {
+  currentTiming,
   timing,
   timingContext,
   proposeTiming,
@@ -142,6 +143,12 @@ export async function interpret(
   const progress = facts.progress?.find((p) => p.matterId === focus)
   const context = last && last.matterId === focus ? last : undefined
   const matter = matters.find((m) => m.id === focus)
+  // 约定可从任一侧接续。本人在说前置工作时，需要知道之前对进度的交代。
+  const waiting = facts.invitations?.flatMap((i) => {
+    const rule = currentTiming(facts, i, now)
+    if (i.until <= now || rule?.wait.event !== 'reported' || rule.wait.matterId !== focus) return []
+    return [rule.original]
+  })
   const parsed = intent.safeParse(
     await ask(
       [
@@ -160,6 +167,7 @@ export async function interpret(
           关联事项: target.dependency?.title,
           当前偏好: target.active?.original,
         },
+        等本人报告本事项做完的约定: waiting?.length ? waiting : undefined,
         本人先前自报: progress?.status,
         本人回复的询问: turn.quoted,
         上一轮: context && {

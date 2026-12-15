@@ -48,7 +48,7 @@ it('七段合成对话核对保存的原话、依赖事项及每一次实际联�
   const results = vi.fn()
   await conditions(async (system, input) => {
     expect(system + input).not.toMatch(
-      /first|second|wanted|expected|once\.deadline|report\.submitted/,
+      /\b(first|second)\b|wanted|expected|once\.deadline|report\.submitted/,
     )
     return interpret(answers.shift())
   }, results)
@@ -228,7 +228,7 @@ it('一次暂停撤掉后仍须满足原邀请的前提，未授权新的主动�
 it('同晚实测核对所有候选、条件和风险提醒，最后一句简称未绑定时必须计为失败', async () => {
   const rows = vi.fn()
   const answers = [
-    timing('deadline'),
+    { ...timing('deadline'), firstQuote: '第一个空档' },
     timing('reported'),
     finished,
     timing('reported'),
@@ -244,8 +244,36 @@ it('同晚实测核对所有候选、条件和风险提醒，最后一句简称�
     return interpret(answers.shift())
   }, rows)
   expect(answers).toHaveLength(0)
-  expect(options[0]).toContain('演示的截止时间一过')
-  expect(options[0]).toContain('已到截止时间')
-  expect(options[1]).toContain('本人说「演示」做完了')
+  expect(options[0]).toContain('本人说「演示」做完了')
   expect(rows.mock.calls.map(([row]) => row.match)).toEqual([true, true, true, false])
+})
+
+it('明确首个空档的约定不需要再问模型。进度撤回正在处理时，即使已有可用空档也不能打扰', async () => {
+  const store = memory(await project())
+  const follow = { ...timing('reported'), firstQuote: '第一个空档' }
+  const text = '毕业短片等我说期末论文写完了，在第一个空档叫我。'
+  const result = await say(store, text, follow)
+  expect(result.reply).toContain('第一个可用空档')
+  await say(store, '期末论文写完了。', finished, monday + 2)
+  const sent = memory((await store.load(owner)).book)
+  expect(await wake(sent, owner, evening)).toContain('毕业短片')
+  expect(await wake(sent, owner, late)).toBeUndefined()
+  await say(store, '期末论文没写完，刚说错了。', {}, evening - 1)
+  expect(await wake(store, owner, evening)).toBeUndefined()
+  await resume(store, owner, evening + 1, async () =>
+    interpret({ kind: 'retract', restore: false }),
+  )
+  expect(await wake(store, owner, late, choose)).toBeUndefined()
+})
+
+it('不能凭模型杜撰的时间或只许顺带聊的邀请许诺主动联系', async () => {
+  const data = await project()
+  const follow = { ...timing('deadline'), firstQuote: '最早的空档' }
+  expect((await say(memory(data), deadline, follow)).outcome.kind).toBe('clarify')
+  data.facts.invitations![0]!.when = 'conversation'
+  const store = memory(data)
+  expect((await say(store, '期末论文截止后最早的空档就提毕业短片', follow)).outcome.kind).toBe(
+    'clarify',
+  )
+  expect(await advance(store, owner, monday + 2)).toEqual([])
 })
