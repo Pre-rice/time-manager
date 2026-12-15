@@ -85,6 +85,7 @@ function nextReview(state: State, { now, facts, capacity }: Context) {
   for (const limit of facts.limits ?? [])
     if (limit.until !== null) consider(limit.until, '单次暂停结束')
   if (facts.roundup) consider(facts.roundup.start, '约定简报')
+  for (const q of facts.checkIns ?? []) consider(q.start, '约定询问')
   for (const i of facts.invitations ?? []) {
     if (
       i.when !== 'free' ||
@@ -397,6 +398,17 @@ function prepareMessage(
   return '等待执行'
 }
 
+// 定时询问与普通回顾复用同一套时段、限制和执行复核，不需要开放任何读取工具。
+export function dueCheckIn(state: State, facts: Snapshot, now: number) {
+  const due = (facts.checkIns ?? []).toSorted((a, b) => a.end - b.end)
+  for (const q of due) {
+    const action = { kind: 'checkIn', id: q.id, matterId: q.matterId } as const
+    if (blocked(state, facts, action, now)) continue
+    return { action, scheduled: 'checkIn' as const, resume: true, expires: q.end }
+  }
+  return undefined
+}
+
 export async function review(
   state: State,
   current: Snapshot,
@@ -443,6 +455,19 @@ export async function review(
     updated.reason = state.version !== facts.version ? '事实变化' : state.reason
   }
   const relay = !exchange && (dueRelay(state, facts, now) ?? roundup(state, facts, now))
+  if (!exchange && !relay) {
+    const pending = dueCheckIn(state, facts, now)
+    if (pending) {
+      updated.pending = { ...pending, expires: Math.min(updated.next, pending.expires) }
+      return {
+        context,
+        output: pending.action,
+        checks: undefined,
+        state: updated,
+        result: '约定询问待执行',
+      }
+    }
+  }
   if (relay) {
     updated.pending = {
       action: relay.action,

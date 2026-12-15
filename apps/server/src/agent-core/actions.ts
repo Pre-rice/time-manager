@@ -14,6 +14,7 @@ import {
 } from './commitments'
 import { assess, type Calendar, type Matter, type Period } from './availability'
 import { assigned, noticeAction, quote, type Watch } from './agreements'
+import { checkInText, type CheckIn } from './checkIn'
 
 // 版本由事实提供方递增，包括授权、偏好及日历的改变。模型无权写入。
 export type Snapshot = Calendar & {
@@ -30,6 +31,7 @@ export type Snapshot = Calendar & {
   roundup?: Period
   watches?: Watch[]
   followUps: { id: string; matterId: string; at: number; warnBeforeLostStart?: boolean }[]
+  checkIns?: CheckIn[]
   grants: { id: string; matterId: string; sources: string[]; until: number; reads: number }[]
 }
 
@@ -51,12 +53,15 @@ export const proposal = z.discriminatedUnion('kind', [
   }),
 ])
 type Proposal = z.infer<typeof proposal>
-export type Action = Exclude<Proposal, { kind: 'quiet' }>
+// 明确约好的询问由回顾产生，模型不能在提议中自行拼装。
+export type Action =
+  Exclude<Proposal, { kind: 'quiet' }> | { kind: 'checkIn'; id: string; matterId: string }
 export type Part = Exclude<Action, { kind: 'read' }>
 export type Contact = {
   at: number
   text: string
   invitation?: string
+  checkIn?: string
   notice?: {
     source: string
     id: string
@@ -89,7 +94,7 @@ export type State = {
     rest?: Part[]
     expires: number
     resume?: boolean
-    scheduled?: 'relay' | 'roundup'
+    scheduled?: 'relay' | 'roundup' | 'checkIn'
     exchange?: string
   } | null
 }
@@ -267,6 +272,12 @@ export function blocked(
       action.kind === 'contact' ? action.startBy : undefined,
     )
     if (limit) return limit
+    if (action.kind === 'checkIn') {
+      const q = facts.checkIns?.find((q) => q.id === action.id && q.matterId === action.matterId)
+      if (!q || now < q.start || now >= q.end) return '询问已取消或不在约定时段'
+      if (state.contacts.some((c) => c.checkIn === q.id)) return '已经问过'
+      return null
+    }
     if (action.kind === 'invite') {
       const inConversation = channel === 'conversation'
       const i = facts.invitations?.find((i) => i.id === action.id && i.matterId === action.matterId)
@@ -316,6 +327,7 @@ export function blocked(
         state.contacts.some(
           (c) =>
             !c.notice &&
+            !c.checkIn &&
             c.subjects.some((s) => s.id === t.id && s.due === t.due && s.followUp === t.followUp),
         ),
       )
@@ -349,6 +361,16 @@ export function blocked(
 }
 
 function renderPart(state: State, facts: Snapshot, action: Part, now: number): Contact {
+  if (action.kind === 'checkIn') {
+    const q = facts.checkIns!.find((q) => q.id === action.id)!
+    const title = facts.matters.find((m) => m.id === q.matterId)!.title
+    return {
+      at: now,
+      checkIn: q.id,
+      subjects: subjects(facts, [q.matterId]),
+      text: checkInText(q, title),
+    }
+  }
   if (action.kind === 'invite') {
     const i = facts.invitations!.find((i) => i.matterId === action.matterId && i.id === action.id)!
     return {

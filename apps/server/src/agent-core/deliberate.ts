@@ -28,7 +28,8 @@ export type CheckCitation = (input: {
   同一事项的资料: { 来源: string; 原文: string | null }[]
 }) => Promise<unknown>
 type Option = {
-  action: Exclude<Action, { kind: 'notice' | 'invite' }> | { kind: 'offer'; index: number }
+  action:
+    Exclude<Action, { kind: 'notice' | 'invite' | 'checkIn' }> | { kind: 'offer'; index: number }
   wait?: number | undefined
   evidence?: number
 }
