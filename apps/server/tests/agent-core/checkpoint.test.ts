@@ -8,6 +8,8 @@ import { receive, wake } from '../../src/agent-core/durable'
 import { accept, message, fresh, monday, evening } from './direct'
 import { courses, morning } from './dialogue'
 import { checkpoint } from './checkpoint'
+import { arrange, night, warning } from './night'
+import { outstanding } from '../../src/agent-core/commitments'
 
 const local =
   process.env.TEST_DATABASE_DRIVER === 'postgres' &&
@@ -161,4 +163,26 @@ describe.skipIf(!local)('隔离库的约定、唤醒与回执', () => {
     expect(book.state.contacts).toEqual([])
     expect(book.facts.matters[0]!.done).toBe(false)
   })
+  it('同晚多项约定重启后合并，两个进程只记一次，另一个空档仍可接续目标', async () => {
+    const { store } = db
+    const owner = 'evening'
+    await db.seed(await night(owner))
+    await arrange(store, owner)
+    expect(await restart(warning - 1)).toEqual([])
+    expect(await store.due(warning)).toEqual([owner])
+    const messages = await Promise.all([restart(warning), restart(warning)])
+    expect(messages.flat()).toEqual([expect.stringMatching(/演示[\s\S]*期末论文/)])
+    expect(await restart(warning + 1)).toEqual([])
+    const { book, revision } = await store.load(owner)
+    expect(book.state.contacts).toMatchObject([{ startBy: warning + 65 }, { checkIn: 'essay' }])
+    expect(outstanding(book.state, book.facts, warning)).toMatchObject([{ matterId: 'audio' }])
+    expect(await store.due(warning + 34)).toEqual([])
+    expect(await store.due(warning + 35)).toEqual([owner])
+    book.facts.version++
+    book.facts.quietUntil = warning + 45
+    expect(await store.save(owner, revision, book)).toBe(true)
+    expect(await store.due(warning + 2)).toEqual([owner])
+    expect(await restart(warning + 2)).toEqual([])
+    expect((await store.load(owner)).book.state.contacts).toHaveLength(2)
+  }, 30000)
 })

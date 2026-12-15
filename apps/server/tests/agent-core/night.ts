@@ -14,7 +14,7 @@ export async function night(owner = student, start = warning) {
   const book = fresh(owner)
   const { state, facts, prefs } = book
   prefs.periods = [{ part: 'evening', start, end: at(2, 20, 30) }]
-  facts.startWarning = { original: facts.wishes[0]!, timeZone: prefs.timeZone }
+  facts.startWarning = { original: facts.wishes.shift()!, timeZone: prefs.timeZone }
   facts.matters[0]!.remaining = []
   facts.matters[1]!.due = at(2, 21)
   facts.matters.push({

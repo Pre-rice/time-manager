@@ -37,7 +37,7 @@ export { settle, margin, type Snapshot, type State, type Action } from './action
 
 // 提议方只获得可选择的内容。名单、授权标识和实际动作保留在回顾内部。
 export type Offer = {
-  invitation?: true
+  invitation?: { minutesToLatestStart: number | undefined }
   matterId: string
   description: string
   agreement: string
@@ -265,7 +265,7 @@ function includeInvitations(state: State, context: Context, actions: Action[]) {
     actions.push(action)
     context.offers.push({
       matterId: i.matterId,
-      invitation: true,
+      invitation: { minutesToLatestStart: slot.minutesToLatestStart },
       agreement: i.original,
       description: invitationText(i, slot.start, title),
     })
@@ -395,9 +395,11 @@ function scheduled(state: State, { facts, now, capacity }: Context, next: number
   return {
     action: first.part,
     rest: rest.map((r) => r.part),
-    scheduled: due.some((r) => r.source === 'roundup') ? ('roundup' as const) : first.source,
+    scheduled: first.source,
+    roundup: due.flatMap(({ source, part }) =>
+      source === 'roundup' && part.kind === 'notice' ? [part.matterId] : [],
+    ),
     expires: Math.min(next, first.until),
-    resume: true,
   }
 }
 
@@ -408,6 +410,7 @@ export async function review(
   decide: Decide,
   ask?: Ask,
   exchange?: Exchange,
+  scope: 'all' | 'agreements' = 'all',
 ) {
   check(state, current, now)
   if (state.pending) throw new Error('先核对上一次待执行的动作')
@@ -448,7 +451,8 @@ export async function review(
   }
   const agreed = !exchange && scheduled(state, context, updated.next)
   if (agreed) {
-    updated.pending = agreed
+    // 只兑现已约事项时，本轮已一次收齐。普通回顾还需要继续看尚未判断的事情。
+    updated.pending = { ...agreed, resume: scope === 'all' }
     return {
       context,
       output: agreed.action,
@@ -462,8 +466,11 @@ export async function review(
             : '约定转达待执行',
     }
   }
-  const inspection = await inspectNotices(state, context, ask)
-  updated.findings = inspection.findings
+  const inspection =
+    scope === 'all'
+      ? await inspectNotices(state, context, ask)
+      : { actions: [], checks: [], findings: undefined }
+  if (inspection.findings) updated.findings = inspection.findings
   includeInvitations(state, context, inspection.actions)
   for (const [index, offer] of context.offers.entries()) {
     const action = inspection.actions[index]

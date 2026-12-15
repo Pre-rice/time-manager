@@ -110,7 +110,7 @@ export type DecideFromOptions = (input: {
   本人这次说?: string
   当前工作最晚起点?: string
   到期后仍未确认完成?: string[]
-  之前的联系: { 时间: string; 涉及: string[] }[]
+  之前的联系: { 时间: string; 涉及: string[]; 排期提醒对应的最晚起点?: string }[]
   资料: { 编号: number; 来源: string; 原文: string[] | null }[]
   选项: {
     编号: number
@@ -121,6 +121,7 @@ export type DecideFromOptions = (input: {
     本项约定?: string
     上次暂缓?: string
     本人任务截止?: string
+    做完这一步距其余工作最晚起点还有几分钟?: number
   }[]
 }) => Promise<unknown>
 
@@ -171,11 +172,20 @@ export async function deliberate(
       }))
       const choose = invitations ? decide.invitations : decide
       const plan = context.capacity.plan
+      const recent = invitations ? context.contacts.slice(-4) : context.contacts
       decision = await choose({
         ...(invitations && {
           到期后仍未确认完成: snapshot.matters
             .filter(
-              (m) => !m.done && m.due !== null && m.due <= now && m.due > now - snapshot.cadence,
+              (m) =>
+                !m.done &&
+                m.due !== null &&
+                m.due <= now &&
+                recent.some(
+                  (c) =>
+                    c.startBy !== undefined &&
+                    c.subjects.some((s) => s.id === m.id && s.due === m.due),
+                ),
             )
             .map((m) => m.title),
         }),
@@ -185,8 +195,9 @@ export async function deliberate(
         本人原话: snapshot.wishes,
         ...(context.exchange && { 本人这次说: context.exchange.text }),
         资料: context.exchange || invitations ? [] : structuredClone(documents),
-        之前的联系: (invitations ? context.contacts.slice(-4) : context.contacts).map((c) => ({
+        之前的联系: recent.map((c) => ({
           时间: time(c.at),
+          ...(c.startBy !== undefined && { 排期提醒对应的最晚起点: time(c.startBy) }),
           涉及: snapshot.matters
             .filter((m) => !m.done && c.subjects.some((s) => s.id === m.id))
             .map((m) => m.title),
@@ -199,6 +210,9 @@ export async function deliberate(
               动作: item.description,
               涉及: snapshot.matters.filter((m) => m.id === item.matterId).map((m) => m.title),
               本项约定: item.agreement,
+              ...(item.invitation?.minutesToLatestStart !== undefined && {
+                做完这一步距其余工作最晚起点还有几分钟: item.invitation.minutesToLatestStart,
+              }),
               ...(item.wait && { 上次暂缓: time(item.wait.last) }),
               距希望提醒时刻还有几分钟: undefined,
               ...(item.by !== undefined && { 本人任务截止: time(item.by) }),
@@ -249,6 +263,7 @@ export async function deliberate(
     },
     ask,
     exchange,
+    typeof decide === 'function' ? 'all' : 'agreements',
   )
   if (!turn) return null
   const { context, state: updated } = turn

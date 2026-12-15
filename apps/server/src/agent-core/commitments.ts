@@ -148,7 +148,7 @@ export function opportunity(
   capacity: ReturnType<typeof assess>,
   i: Invitation,
   future = false,
-): Period | undefined {
+): (Period & { minutesToLatestStart?: number }) | undefined {
   if (
     capacity.unknown.length ||
     capacity.unverified.length ||
@@ -161,11 +161,12 @@ export function opportunity(
     const end = slot.start + i.minutes
     if (end > Math.min(slot.end, i.until)) continue
     const trial = { start: slot.start, end }
-    if (
-      capacity.plan.kind === 'empty' ||
-      assess({ ...facts, bookings: [...facts.bookings, trial] }, now).plan.kind === 'feasible'
-    )
-      return trial
+    if (capacity.plan.kind === 'empty') return trial
+    const after = assess({ ...facts, bookings: [...facts.bookings, trial] }, now)
+    // 试排会隔离单独也排不下的工作。剩下的可行，不代表邀请没有挤掉工作。
+    if (after.unplaceable.length || after.plan.kind !== 'feasible') continue
+    if (slot.start !== now) return trial
+    return { ...trial, minutesToLatestStart: after.plan.latestStart - end }
   }
   return undefined
 }

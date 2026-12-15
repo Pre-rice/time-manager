@@ -26,6 +26,7 @@ export type Snapshot = Calendar & {
   // 仅限本人已明确约定按剩余空档提醒。仅有提前量或偏好文字不足以启用。
   startWarning?: { original: string; timeZone: string }
   quietUntil?: number
+  awaiting?: string[]
   wishes: string[]
   invitations?: Invitation[]
   discussion?: Discussion
@@ -99,6 +100,7 @@ export type State = {
     expires: number
     resume?: boolean
     scheduled?: 'start' | 'relay' | 'roundup' | 'checkIn'
+    roundup?: string[]
     exchange?: string
   } | null
 }
@@ -318,6 +320,7 @@ export function relayLimit({ rule, notice }: Watch, now: number) {
 
 export function contactLimit(facts: Snapshot, ids: string[], now: number, startBy?: number) {
   if (facts.quietUntil !== undefined && now < facts.quietUntil) return '本人要求安静'
+  if (facts.awaiting?.some((id) => ids.includes(id))) return '本人消息尚待处理'
   if (!eligible(facts, ids, now, startBy)) return '对象无效、已结束或约定稍后'
   for (const w of facts.watches ?? []) {
     if (!ids.includes(w.matterId)) continue
@@ -517,13 +520,13 @@ export function settle(
   if (state.pending.exchange && state.pending.exchange !== exchangeId)
     return { state: updated, result: '原对话已结束，不能转成主动联系' }
   const { rest } = state.pending
-  const channel = state.pending.exchange
-    ? 'conversation'
-    : state.pending.scheduled === 'roundup'
-      ? 'roundup'
-      : 'background'
   // 有 rest（包括空数组）表示已一次选完本轮内容。单选策略仍需回到剩余选项。
   for (const part of [action, ...(rest ?? [])]) {
+    const channel = state.pending.exchange
+      ? 'conversation'
+      : part.kind === 'notice' && state.pending.roundup?.includes(part.matterId)
+        ? 'roundup'
+        : 'background'
     const reason = blocked(state, facts, part, now, channel)
     if (reason) {
       updated.next = now

@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest'
 import { outstanding } from '../../src/agent-core/commitments'
-import { receive, wake } from '../../src/agent-core/durable'
+import { receive, resume, wake, wakeAt } from '../../src/agent-core/durable'
 import { initial, review, settle } from '../../src/agent-core/review'
 import { memory } from './direct'
 import { at } from './week'
@@ -59,11 +59,15 @@ it('同晚暂缓目标后在下个空档再看，模型只看到可用的邀请�
     expect(input.资料).toEqual([])
     expect(input.选项).toHaveLength(1)
     expect(input.选项[0].动作).toContain('雨声')
+    expect(input.本人原话).toEqual([])
+    expect(input.之前的联系[0].排期提醒对应的最晚起点).toContain('19:30')
     if (input.当前工作最晚起点) {
       expect(input.当前工作最晚起点).toContain('19:30')
+      expect(input.选项[0].做完这一步距其余工作最晚起点还有几分钟).toBe(10)
       return { picks: [], reason: '先留出时间' }
     }
     expect(input.选项[0].上次暂缓).toContain('19:00')
+    expect(input.选项[0].做完这一步距其余工作最晚起点还有几分钟).toBeUndefined()
     expect(input.到期后仍未确认完成).toEqual(['演示'])
     return yes()
   })
@@ -73,6 +77,19 @@ it('同晚暂缓目标后在下个空档再看，模型只看到可用的邀请�
   expect(outstanding(book.state, book.facts, gap)).toEqual([])
   expect(book.state.readings).toEqual([])
   expect(book.facts.matters.find((m) => m.id === 'audio')?.done).toBe(false)
+})
+
+it('邀请挤掉唯一连续空档时，其他任务排得下也不能推荐', async () => {
+  const data = await night()
+  data.facts.matters[1]!.remaining![0]!.minutes = 110
+  data.facts.matters[0]!.remaining = [{ id: 'proof', minutes: 10 }]
+  const ask = vi.fn(yes)
+  const store = memory(data)
+  await arrange(store)
+  await wake(store, student, warning)
+  await wake(store, student, at(2, 19), ask)
+  expect(ask).not.toHaveBeenCalled()
+  expect((await store.load(student)).book.state.contacts.some((c) => c.invitation)).toBe(false)
 })
 
 it('定时转达、明确风险和询问合成一次，执行前任何依据变化都要重评整条', async () => {
@@ -149,4 +166,57 @@ it('评测最多十四次判断，格式错误和一律静默都不能冒充理�
     expect(ask).toHaveBeenCalledTimes(14)
     expect(rows.mock.calls.filter(([r]) => r.match)).toHaveLength(valid ? 3 : 0)
   }
+})
+
+it('正在理解演示的消息时只问论文。理解后如未改约，及时重新检查演示', async () => {
+  const store = memory(await night())
+  await arrange(store)
+  await receive(
+    store,
+    { owner: student, id: 'talk', text: '演示好难啊' },
+    warning - 1,
+    async () => ({}),
+  )
+  const sent = await wake(store, student, warning)
+  expect(sent).toContain('期末论文')
+  expect(sent).not.toContain('演示')
+  await resume(store, student, warning + 1, async () => ({
+    date: false,
+    scope: 'current',
+    follow: { kind: 'none' },
+  }))
+  expect(await store.due(warning + 1)).toEqual([student])
+  expect(await wake(store, student, warning + 1)).toContain('演示')
+})
+
+it('模型异常不原地重试，也不吞掉稍后到点的询问。过期后不再空转', async () => {
+  const start = at(2, 19)
+  const store = memory(await night(student, start + 1))
+  await arrange(store)
+  await wake(store, student, warning)
+  const down = vi.fn(async () => {
+    throw new Error('离线')
+  })
+  await expect(wake(store, student, start, down)).rejects.toThrow('离线')
+  expect(await store.due(start)).toEqual([])
+  expect(await wake(store, student, start + 1, down)).toContain('期末论文')
+  expect(down).toHaveBeenCalledTimes(1)
+  await wake(store, student, gap)
+  expect(wakeAt((await store.load(student)).book)).toBeNull()
+})
+
+it('询问被同一事项的稍后再说挡住时，不在原地反复扫描', async () => {
+  const data = await night()
+  delete data.facts.startWarning
+  data.facts.invitations = []
+  const store = memory(data)
+  await arrange(store)
+  const { book, revision } = await store.load(student)
+  book.facts.followUps.push({ id: 'wait', matterId: 'report', at: warning + 12 })
+  book.facts.version++
+  await store.save(student, revision, book)
+  expect(await wake(store, student, warning)).toBeUndefined()
+  expect(await store.due(warning + 11)).toEqual([])
+  expect(await store.due(warning + 12)).toEqual([student])
+  expect(await wake(store, student, warning + 12)).toContain('期末论文')
 })

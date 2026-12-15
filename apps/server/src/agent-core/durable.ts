@@ -1,7 +1,7 @@
 import { createBusinessTimeZone } from '@tm/shared'
 import type { Ask } from './agreements'
-import type { Exchange } from './commitments'
-import { active, check, type Snapshot, type State } from './actions'
+import { outstanding, type Exchange } from './commitments'
+import { active, check, contactLimit, type Snapshot, type State } from './actions'
 import { interpret, targetOf, type Outcome, type Preferences } from './checkIn'
 import { review, settle } from './review'
 import { deliberate } from './deliberate'
@@ -196,7 +196,7 @@ export async function receive(store: Store, input: Turn, now: number, ask: Ask) 
       reply: [decision.answer, apply(book, outcome)].filter(Boolean).join('\n'),
     }
     book.receipts.push(receipt)
-    schedule(book, now)
+    schedule(book, now, true)
     if (await store.save(owner, revision, book)) return receipt
   }
   throw new Error('记录持续变化，消息仍待判断')
@@ -210,28 +210,41 @@ export async function resume(store: Store, owner: string, now: number, ask: Ask)
 }
 
 // 保存的回顾只执行明确的主动联系约定，不从用户随口说的偏好推导权限。
-function hasReview({ facts }: Book) {
-  return !!(
-    facts.startWarning ||
-    facts.roundup ||
-    facts.watches?.some((w) => w.rule.relay) ||
-    facts.invitations?.some((i) => i.when === 'free')
+function hasReview({ facts, state }: Book, at: number) {
+  if (
+    facts.startWarning &&
+    facts.matters.some((m) => m.due !== null && active(m, at) && m.remaining?.length)
   )
+    return true
+  return outstanding(state, facts, at).some(({ matterId, purpose }) => {
+    if (purpose === '提议下一步')
+      return facts.invitations?.some((i) => i.matterId === matterId && i.when === 'free')
+    const watch = facts.watches?.find((w) => w.matterId === matterId)
+    return (
+      watch?.rule.relay ||
+      (facts.roundup && facts.roundup.end > at && watch?.rule.informational !== 'conversation')
+    )
+  })
 }
 
 export function wakeAt(book: Book) {
-  if (!book.prefs.allowed || (!hasReview(book) && !book.facts.checkIns?.some((q) => !q.awaiting)))
-    return null
-  return book.facts.version !== book.state.version ? 0 : book.state.next
+  if (!book.prefs.allowed) return null
+  const changed = book.facts.version !== book.state.version
+  const at = changed ? 0 : book.state.next
+  return book.facts.checkIns?.some((q) => !q.awaiting) || hasReview(book, at) ? at : null
 }
 
-function schedule(book: Book, now: number) {
-  const { facts, state, prefs } = book
-  if (state.pending) throw new Error('不能接管其他待执行动作')
-  const waiting = book.inbox.map((entry) => ({
-    target: targetOf(facts.matters, statement(entry)),
+function waitingFor(book: Book) {
+  return book.inbox.map((entry) => ({
+    target: targetOf(book.facts.matters, statement(entry)),
     at: entry.at,
   }))
+}
+
+function schedule(book: Book, now: number, resumed = false) {
+  const { facts, state, prefs } = book
+  if (state.pending) throw new Error('不能接管其他待执行动作')
+  const waiting = waitingFor(book)
   facts.checkIns = (facts.checkIns ?? []).flatMap((q) => {
     // 窗口内收到的改口，等处理完才清理原约定。窗口过后发来的消息不能让旧询问复活。
     const incoming = waiting.find(({ target }) => !target || target === q.matterId)
@@ -248,16 +261,19 @@ function schedule(book: Book, now: number) {
     .filter((q) => !q.awaiting)
     .map((q) => {
       const start = Math.max(q.start, now, facts.quietUntil ?? now)
+      if (start === now && contactLimit(facts, [q.matterId], now))
+        return Math.min(q.end, Math.max(state.next, now))
       return Math.min(q.end, start)
     })
-  if (!hasReview(book)) {
+  const more = hasReview(book, now)
+  if (!more) {
     state.next = now + facts.cadence
     state.reason = '暂无待询问事项'
-  } else if (state.version !== facts.version) {
+  } else if (state.version !== facts.version || resumed) {
     state.next = now
     state.reason = '事实变化'
   }
-  if (times.length && (!hasReview(book) || Math.min(...times) < state.next)) {
+  if (times.length && (!more || Math.min(...times) <= state.next)) {
     state.next = Math.min(...times)
     state.reason = '约定询问'
   }
@@ -273,27 +289,51 @@ export async function wake(store: Store, owner: string, now: number, ask?: Ask, 
   schedule(book, now)
   if (!book.prefs.allowed) return
   const ready = { ...book.state, next: now }
+  // 收件后到理解完成前，所有相关主动联系都要等，不能从另一类约定绕过。
+  const waiting = waitingFor(book)
+  const facts = waiting.length
+    ? {
+        ...book.facts,
+        awaiting: book.facts.matters
+          .filter((m) => waiting.some(({ target }) => !target || m.id === target))
+          .map((m) => m.id),
+      }
+    : book.facts
+  let failure: { cause: unknown } | undefined
   const turn =
-    ask && !book.inbox.length
-      ? await deliberate(ready, book.facts, now, book.prefs.timeZone, {
-          invitations: (input) => ask(instruction, JSON.stringify(input)),
+    ask && !waiting.length
+      ? await deliberate(ready, facts, now, book.prefs.timeZone, {
+          invitations: async (input) => {
+            try {
+              return await ask(instruction, JSON.stringify(input))
+            } catch (cause) {
+              // 保住下一次约定的唤醒，再将故障交给调用者。不能原地重试同一次邀请。
+              failure = { cause }
+              return null
+            }
+          },
         })
-      : await review(ready, book.facts, now, async () => ({
-          kind: 'quiet',
-          reason: '仅履行到点约定',
-        }))
+      : await review(
+          ready,
+          facts,
+          now,
+          async () => ({
+            kind: 'quiet',
+            reason: '仅履行到点约定',
+          }),
+          undefined,
+          undefined,
+          'agreements',
+        )
   if (!turn) return
   const at = clock()
   if (!Number.isSafeInteger(at) || at < now) throw new Error('无效的执行时间')
-  const { state, message } = settle(turn.state, book.facts, at, new Map())
+  const { state, message } = settle(turn.state, facts, at, new Map())
   book.state = state
-  // 同一次扫描已合并到点内容。弹性的邀请留到下一次机会，避免马上再发一条。
-  if (message && turn.state.pending?.scheduled) {
-    state.next = turn.state.next
-    state.reason = turn.state.reason
-  }
   schedule(book, at)
-  if (await store.save(owner, revision, book)) return message
+  const saved = await store.save(owner, revision, book)
+  if (failure) throw failure.cause
+  if (saved) return message
   // 竞争失败的模拟消息不得返回。仍然到期的记录由下一轮扫描继续处理。
   return
 }
