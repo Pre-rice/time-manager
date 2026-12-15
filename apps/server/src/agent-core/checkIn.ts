@@ -2,6 +2,8 @@ import { createBusinessTimeZone, formatBusinessDate, shiftBusinessDate } from '@
 import { z } from 'zod'
 import type { Ask } from './agreements'
 import type { Snapshot } from './actions'
+import { identify, references, type PendingTiming } from './references'
+import type { Invitation } from './commitments'
 import type { Period } from './availability'
 import { describeSubmission } from './submission'
 import {
@@ -105,26 +107,28 @@ export type Outcome =
   | { kind: 'stop'; id: string; basis: 'cancel' | 'finished' | 'submitted' }
   | { kind: 'answered'; id: string; basis: 'finished' | 'submitted' }
   | { kind: 'report'; basis: 'finished' | 'submitted'; reply: string }
-  | { kind: 'clarify'; reply: string; draft?: Terms; pause?: string; unresolved?: true }
+  | { kind: 'dismiss'; turn: string; reply: string }
+  | {
+      kind: 'clarify'
+      reply: string
+      questionFor?: PendingTiming
+      repeat?: string
+      draft?: Terms
+      pause?: string
+      unresolved?: true
+    }
   | { kind: 'none' | 'date' | 'invalid' | 'denied'; reply: string }
 
 const unclear = { kind: 'clarify', reply: '你指的是哪件事？我还没改动安排。' } as const
 const none = { kind: 'none', reply: '' } as const
 
-// 收件时就能核对的依据。只有解释当前发言时才允许用上轮话题补缺。
-export function references(matters: Snapshot['matters'], turn: { text: string; focus?: string }) {
-  const named = matters.filter((m) => m.title.trim() && turn.text.includes(m.title))
-  const ids = new Set(named.map((m) => m.id))
-  if (turn.focus) ids.add(turn.focus)
-  return { named, ids }
-}
-
 export async function interpret(
   facts: Snapshot,
   prefs: Preferences,
   now: number,
-  turn: { id: string; text: string; focus?: string; quoted?: string },
+  turn: { id: string; text: string; focus?: string; quoted?: string; conversation?: string },
   ask: Ask,
+  possible: Invitation[],
   previous?: Previous,
 ): Promise<{ answer: string; outcome: Outcome; matterId?: string }> {
   const { matters, checkIns = [] } = facts
@@ -135,7 +139,7 @@ export async function interpret(
     previous && previous.at <= now && local(previous.at).slice(0, 10) === local(now).slice(0, 10)
       ? previous
       : undefined
-  const { named, ids } = references(matters, turn)
+  const { named, ids } = references(facts, turn)
   const focus = ids.size === 0 ? last?.matterId : ids.size === 1 ? [...ids][0] : undefined
   const target = turn.quoted
     ? undefined
@@ -144,7 +148,9 @@ export async function interpret(
   const context = last && last.matterId === focus ? last : undefined
   const matter = matters.find((m) => m.id === focus)
   // 约定可从任一侧接续。本人在说前置工作时，需要知道之前对进度的交代。
-  const waiting = facts.invitations?.flatMap((i) => {
+  const canIdentify =
+    !turn.quoted && !turn.focus && !!turn.conversation?.trim() && !!possible.length
+  const waiting = possible.flatMap((i) => {
     const rule = currentTiming(facts, i, now)
     if (i.until <= now || rule?.wait.event !== 'reported' || rule.wait.matterId !== focus) return []
     return [rule.original]
@@ -153,7 +159,7 @@ export async function interpret(
     await ask(
       [
         instruction,
-        target && timingInstruction,
+        (target || canIdentify) && timingInstruction,
         progress &&
           '本人明确纠正或撤回之前报告的进度，用 {"kind":"retract","restore":布尔值}。只有还明确要求恢复原询问时 restore 才是 true。转述或假设不撤回。',
       ]
@@ -162,6 +168,8 @@ export async function interpret(
       JSON.stringify({
         此刻: local(now),
         当前事项: matter?.title ?? null,
+        另有已约好的目标邀请:
+          !target && canIdentify ? '可按本句原话摘录目标，由系统核对。' : undefined,
         目标邀请: target && {
           目标: target.goal.title,
           关联事项: target.dependency?.title,
@@ -200,8 +208,20 @@ export async function interpret(
     reply: '没能核对你指的事情和时间。能说一下是哪件事、什么时候再提吗？还没改动约定。',
   } as const
   if (d?.kind === 'timing') {
-    if (!target) return { answer: '', outcome: unresolved }
-    if (scope !== 'current' || date) return { answer: '', outcome: unclear }
+    if (scope !== 'current' || date) return { answer: '', outcome: target ? unclear : unresolved }
+    if (d.goalQuote && !turn.text.includes(d.goalQuote)) return { answer: '', outcome: unresolved }
+    // 新句有独立称呼时，不能直接套用上轮话题，或把唯一点名的前置事项当作目标。
+    if (
+      !target ||
+      (d.goalQuote &&
+        !d.goalQuote.includes(target.goal.title) &&
+        !turn.focus &&
+        (!named.some((m) => m.id === target.goal.id) ||
+          target.dependency?.title.includes(d.goalQuote)))
+    ) {
+      const result = canIdentify && identify(facts, possible, d, turn, now)
+      return { answer: '', ...(result || { outcome: unresolved }) }
+    }
     return { answer: '', matterId: target.goal.id, outcome: proposeTiming(d, target, turn, now) }
   }
   if (!date && d?.kind === 'none') return { answer: '', outcome: none }

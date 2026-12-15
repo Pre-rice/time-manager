@@ -1,0 +1,262 @@
+import { expect, it, vi } from 'vitest'
+import { receive, resume, wake, type Store } from '../../src/agent-core/durable'
+import { invitationCondition } from '../../src/agent-core/commitments'
+import { advance, choose, late, project, tomorrow } from './conditions'
+import { evening, memory, monday } from './direct'
+import { arrange, night, warning } from './night'
+import { returning } from './returning'
+import { at } from './week'
+
+const owner = 'first'
+const main = { owner, conversation: 'main' }
+const first = { ...main, id: 'request', text: '等期末论文截止了再喊我剪片子。' }
+function timing(goalQuote: string, event = 'deadline') {
+  return { kind: 'timing', event, range: 'once', rangeQuote: null, goalQuote }
+}
+const model = (follow: unknown) => async () => ({ date: false, scope: 'current', follow })
+const never = async () => {
+  throw new Error('无需再问模型')
+}
+const add = (store: Store) => receive(store, first, monday + 1, model(timing('剪片子')))
+const answer = (store: Store, text: string, now = monday + 2) =>
+  receive(store, { ...main, id: String(now), text }, now, never)
+
+it('能核对步骤的简称只绑定本次邀请，条件满足后只交给模型判断空档', async () => {
+  const store = memory(await project())
+  const result = await receive(
+    store,
+    { ...first, text: '等期末论文截止了再叫我选出片头的三个镜头。' },
+    monday + 1,
+    model(timing('片头的三个镜头')),
+  )
+  expect(result.outcome).toMatchObject({
+    kind: 'timing',
+    rule: { goal: 'film', wait: { event: 'deadline', matterId: 'report' } },
+  })
+  const judge = vi.fn(async (_system: string, input: string) => {
+    expect(input).not.toMatch(/再叫我|这样可以吗|剪片子/)
+    expect(JSON.parse(input).选项[0]).toMatchObject({
+      本项约定: expect.stringContaining('已同意'),
+      已满足的条件: expect.stringContaining('期末论文'),
+    })
+    return choose()
+  })
+  expect((await advance(store, owner, monday + 2, tomorrow, judge)).map(([time]) => time)).toEqual([
+    late,
+  ])
+  expect(judge).toHaveBeenCalledTimes(1)
+})
+
+it('条件留到本人回答。插入闲聊、排期、提交询问后仍不抢先提，引用原问题只答项目名即可', async () => {
+  const store = memory(await night(owner))
+  await arrange(store, owner)
+  const request = { ...first, text: '演示截止以后再喊我剪录音。' }
+  const result = await receive(store, request, warning - 4, model(timing('剪录音')))
+  expect(result.reply).toMatch(/剪录音.*校园声音档案.*两段雨声/)
+  expect(result.outcome).toMatchObject({
+    kind: 'clarify',
+    questionFor: { dependency: 'talk', turn: 'request' },
+  })
+  await receive(
+    store,
+    { ...main, id: 'chat', text: '我在路上了。' },
+    warning - 2,
+    model({ kind: 'none' }),
+  )
+  expect(await advance(store, owner, warning - 1, evening, never)).toEqual([
+    [warning, expect.stringMatching(/演示[\s\S]*期末论文/)],
+  ])
+  const reply = { ...main, id: 'choose', replyToTiming: 'request', text: '校园声音档案。' }
+  await expect(
+    receive(store, { ...reply, conversation: 'other' }, evening + 1, never),
+  ).rejects.toThrow('无法核对')
+  const done = await receive(store, reply, evening + 1, never)
+  expect(done.outcome).toMatchObject({
+    kind: 'timing',
+    rule: {
+      original: request.text,
+      turn: 'request',
+      wait: { event: 'deadline', matterId: 'talk' },
+    },
+  })
+  expect(await receive(store, reply, evening + 2, never)).toEqual(done)
+  await expect(
+    receive(store, { ...reply, replyToTiming: 'other' }, evening + 2, never),
+  ).rejects.toThrow('内容不一致')
+  expect((await advance(store, owner, evening + 2, late)).map(([time]) => time)).toEqual([late])
+  expect((await store.load(owner)).book.facts.pendingTimings).toEqual([])
+})
+
+it('确认过的叫法仅供原会话和这次邀请使用，前置工作改期后仍跟新时间走', async () => {
+  const store = memory(await project())
+  await add(store)
+  expect((await answer(store, '毕业短片')).outcome.kind).toBe('timing')
+  const { book, revision } = await store.load(owner)
+  expect(book.facts.invitations![0]!.names).toEqual([
+    { conversation: 'main', name: '剪片子', turn: String(monday + 2) },
+  ])
+  const other = memory(structuredClone(book))
+  const text = '等我说期末论文写好了，再叫我剪片子。'
+  for (const conversation of ['main', 'else']) {
+    const response = await receive(
+      memory(structuredClone(book)),
+      { owner, id: 'again', conversation, text },
+      monday + 3,
+      model(timing('剪片子', 'reported')),
+    )
+    expect(response.outcome.kind).toBe(conversation === 'main' ? 'timing' : 'clarify')
+  }
+  expect((await advance(other, owner, monday + 3)).map(([time]) => time)).toEqual([late])
+  book.facts.matters[0]!.submission!.due = tomorrow + 5
+  book.facts.matters[0]!.due = tomorrow + 5
+  book.facts.version++
+  await store.save(owner, revision, book)
+  expect((await advance(store, owner, monday + 3, tomorrow + 10)).map(([time]) => time)).toEqual([
+    tomorrow + 5,
+  ])
+})
+
+it('拒绝或转述不能代选。否认所有选项解除暂缓，原邀请仍有效', async () => {
+  const store = memory(await project())
+  await add(store)
+  await receive(
+    store,
+    { ...main, id: 'no', text: '室友说是毕业短片，我没这么说。' },
+    monday + 2,
+    model({ kind: 'none' }),
+  )
+  const { book } = await store.load(owner)
+  expect(book.facts.timings).toBeUndefined()
+  expect(invitationCondition(book.facts, book.facts.invitations![0]!, evening).ready).toBe(false)
+  const dismissed = await receive(
+    store,
+    { ...main, id: 'cancel', text: '都不是', replyToTiming: first.id },
+    monday + 3,
+    never,
+  )
+  expect(dismissed.outcome.kind).toBe('dismiss')
+  expect((await advance(store, owner, monday + 4)).map(([time]) => time)).toEqual([evening])
+})
+
+it.each(['替换', '到期', '完成', '新决定'])('旧问题不能改动后来已%s的邀请', async (change) => {
+  const store = memory(await project())
+  await add(store)
+  if (change === '新决定') {
+    await receive(
+      store,
+      { ...main, id: 'new', text: '毕业短片暂时别提。' },
+      monday + 2,
+      model(timing('毕业短片', 'pause')),
+    )
+    expect((await store.load(owner)).book.facts.pendingTimings).toEqual([])
+    await expect(
+      receive(
+        store,
+        { ...main, id: 'old', text: '毕业短片', replyToTiming: 'request' },
+        monday + 3,
+        never,
+      ),
+    ).rejects.toThrow('无法核对')
+    return
+  }
+  const { book, revision } = await store.load(owner)
+  if (change === '替换') book.facts.invitations![0]!.id = 'replacement'
+  if (change === '完成') book.facts.matters[1]!.done = true
+  book.facts.version++
+  await store.save(owner, revision, book)
+  const response = await answer(store, '毕业短片', change === '到期' ? at(4, 0) : monday + 3)
+  expect(response.outcome.kind).toBe('dismiss')
+  expect((await store.load(owner)).book.facts.timings).toBeUndefined()
+})
+
+it('两个同名项目只暂停匹配的步骤。调换排列后，按原编号或原步骤回答', async () => {
+  const data = await project()
+  const { facts } = data
+  const step = '选出片头的两段旁白'
+  for (const [id, title, action] of [
+    ['dub', '毕业短片', step],
+    ['sport', '训练', '练习折返跑'],
+  ] as const) {
+    facts.matters.push({ ...facts.matters[1]!, id, title })
+    facts.invitations!.push({ ...facts.invitations![0]!, id, matterId: id, step: action })
+  }
+  const store = memory(data)
+  await receive(
+    store,
+    { ...first, text: '等期末论文截止再喊我选出片头。' },
+    monday + 1,
+    model(timing('选出片头')),
+  )
+  const { book, revision } = await store.load(owner)
+  expect(
+    book.facts.invitations!.map((i) => invitationCondition(book.facts, i, evening).ready),
+  ).toEqual([false, false, true])
+  book.facts.invitations!.reverse()
+  book.facts.version++
+  await store.save(owner, revision, book)
+  expect((await answer(store, '毕业短片')).outcome.kind).toBe('clarify')
+  for (const text of ['2', step]) {
+    const selected = await answer(memory((await store.load(owner)).book), text, monday + 3)
+    expect(selected.outcome).toMatchObject({ kind: 'timing', rule: { goal: 'dub' } })
+  }
+})
+
+it('今天的待澄清只暂停到本地午夜，不自动写成以后都不提', async () => {
+  const store = memory(await project())
+  const now = at(2, 17)
+  await receive(
+    store,
+    { ...first, text: '今天不想剪片子，别提醒。' },
+    now,
+    model({ ...timing('剪片子', 'pause'), range: 'today', rangeQuote: '今天' }),
+  )
+  expect((await advance(store, owner, now + 1)).map(([time]) => time)).toEqual([tomorrow])
+  expect((await store.load(owner)).book.facts.timings).toBeUndefined()
+})
+
+it('无依据的摘录不能建立指认，模型失败时原先明确指定的首个空档也要等改口处理完', async () => {
+  const store = memory(await project())
+  expect((await receive(store, first, monday + 1, model(timing('三个镜头')))).outcome.kind).toBe(
+    'clarify',
+  )
+  const { book } = await store.load(owner)
+  expect(book.facts.pendingTimings).toBeUndefined()
+  await receive(
+    store,
+    { ...main, id: 'new', text: '期末论文截止后第一个空档提毕业短片。' },
+    monday + 2,
+    model({ ...timing('毕业短片'), firstQuote: '第一个空档' }),
+  )
+  const request = { ...main, id: 'change', text: '改成等我说期末论文搞定了再提剪片子。' }
+  expect((await receive(store, request, late - 1, model({}))).outcome.kind).toBe('invalid')
+  expect(await wake(store, owner, late)).toBeUndefined()
+  expect(
+    (await resume(store, owner, late + 1, model(timing('剪片子', 'reported'))))?.outcome.kind,
+  ).toBe('clarify')
+  expect(await wake(store, owner, late + 2)).toBeUndefined()
+})
+
+it('新日历中名称、已同意的步骤、口语简称和转述分开验收，不能靠全程沉默通过', async () => {
+  const run = async (silent: boolean) => {
+    const report = timing('社团年鉴', 'reported')
+    const answers = [
+      report,
+      { kind: 'report', status: 'finished' },
+      timing('迎新摊位的照片'),
+      timing('修图'),
+      { kind: 'none' },
+      report,
+      { kind: 'none' },
+    ]
+    const rows = vi.fn()
+    await returning(async (_system, input) => {
+      expect(input).not.toMatch(/campus|expected|album|lab|wanted|questionFor/)
+      if (JSON.parse(input).选项) return silent ? { picks: [], reason: '暂不联系' } : choose()
+      return model(answers.shift())()
+    }, rows)
+    expect(answers).toHaveLength(0)
+    return rows.mock.calls.map(([row]) => row.match)
+  }
+  expect(await run(false)).toEqual([true, true, true, true])
+  expect(await run(true)).toEqual([false, false, false, true])
+})

@@ -17,8 +17,8 @@ export type Invitation = {
   timeZone: string
   when: 'conversation' | 'free'
   after?: { matterId: string; event: 'deadline' | 'completion' }
-  // 展示时另附过可撤回的偏好时，保留不含该偏好的原约定供后续判断。
-  agreement?: string
+  // 只记录本人在同一会话里为这一次邀请确认过的称呼。
+  names?: { conversation: string; name: string; turn: string }[]
   acceptance?: { turn: string; text: string; at: number }
 }
 
@@ -146,6 +146,12 @@ export function outstanding(state: State, facts: Snapshot, now: number) {
 
 // 条件跟随同一事项的最新记录。已从待办中消失，不代表截止已过或已经完成。
 export function invitationCondition(facts: Snapshot, i: Invitation, now: number) {
+  if (
+    facts.pendingTimings?.some((p) =>
+      p.options.some((o) => o.id === i.id && o.goal === i.matterId && o.until > now),
+    )
+  )
+    return { ready: false }
   const preference = currentTiming(facts, i, now)
   const evidence: string[] = []
   for (const after of [i.after, preference?.wait]) {

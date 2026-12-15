@@ -6,7 +6,7 @@ import type { Ask } from './agreements'
 import { outstanding, type Exchange, type Invitation } from './commitments'
 import { currentTiming } from './timing'
 
-type Terms = Omit<Invitation, 'id' | 'original' | 'acceptance'>
+type Terms = Omit<Invitation, 'id' | 'original' | 'acceptance' | 'names'>
 
 // 用同一份数据生成展示文本和可接受的提议。只有实际展示后，调用方才保存这份快照。
 export function discuss(state: State, current: Snapshot, now: number, terms: Terms): Snapshot {
@@ -49,7 +49,6 @@ export function discuss(state: State, current: Snapshot, now: number, terms: Ter
     timeZone,
     when,
     original,
-    ...(preference && { agreement }),
     ...(after && { after }),
   }
   check(state, { ...current, invitations: replacing(current, invitation) }, now)

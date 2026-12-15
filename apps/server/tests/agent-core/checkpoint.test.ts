@@ -222,4 +222,46 @@ describe.skipIf(!local)('隔离库的约定、唤醒与回执', () => {
     )
     expect(times).toEqual([[late], [evening]])
   })
+
+  it('回答已收下但尚未解释时中断，重启只用原问题和本人短答接续', async () => {
+    const { store } = db
+    const owner = 'pending'
+    await db.seed(await project(owner))
+    const base = { owner, conversation: 'main' }
+    const text = '等期末论文截止再提醒我剪片子。'
+    await receive(store, { ...base, id: 'when', text }, monday + 1, async () => ({
+      date: false,
+      scope: 'current',
+      follow: {
+        kind: 'timing',
+        range: 'once',
+        rangeQuote: null,
+        event: 'deadline',
+        goalQuote: '剪片子',
+      },
+    }))
+    const interrupted = {
+      ...store,
+      save: async (...args: Parameters<typeof store.save>) => {
+        if (await store.save(...args)) throw new Error('模拟收件后退出')
+        return false
+      },
+    }
+    await expect(
+      receive(
+        interrupted,
+        { ...base, id: 'reply', text: '毕业短片' },
+        monday + 2,
+        async () => null,
+      ),
+    ).rejects.toThrow('收件后退出')
+    await restart(monday + 3, 'resume')
+    const { book } = await store.load(owner)
+    expect(book.facts.pendingTimings).toEqual([])
+    expect(book.facts.timings).toMatchObject([
+      { goal: 'film', original: text, wait: { event: 'deadline', matterId: 'report' } },
+    ])
+    expect(book.receipts).toHaveLength(2)
+    expect((await advance(store, owner, monday + 4)).map(([time]) => time)).toEqual([late])
+  })
 })

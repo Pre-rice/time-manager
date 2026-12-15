@@ -102,6 +102,10 @@ function nextReview(state: State, { now, facts, capacity }: Context) {
       !facts.matters.some((m) => m.id === i.matterId && active(m, now))
     )
       continue
+    for (const p of facts.pendingTimings ?? [])
+      for (const o of p.options)
+        if (o.id === i.id && o.goal === i.matterId && o.until < i.until)
+          consider(o.until, '待澄清的时机条件到期')
     const timing = currentTiming(facts, i, now)
     if (timing?.until !== undefined && timing.until < i.until)
       consider(timing.until, '今天的例外结束')
@@ -280,9 +284,8 @@ function includeInvitations(state: State, context: Context, actions: Action[]) {
         minutesToLatestStart: slot.minutesToLatestStart,
         evidence: invitationCondition(facts, i, now).evidence,
       },
-      agreement: [i.agreement ?? i.original, currentTiming(facts, i, now)?.original]
-        .filter(Boolean)
-        .join('\n'),
+      // 已核实的条件只传结果。把当初协商的问句再交给模型，会让它重新裁决已生效的约定。
+      agreement: i.when === 'free' ? '已同意有合适空档时主动提一次' : '仅在本人来聊时提一次',
       description: invitationText(i, slot.start, title),
     })
   }
@@ -408,6 +411,8 @@ function scheduled(state: State, { facts, now, capacity }: Context, next: number
   }
   const [first, ...rest] = due.sort((a, b) => a.until - b.until)
   if (!first) {
+    // 收件时可能只点名了前置事项，等理解后再履行首个空档的邀请。
+    if (facts.awaiting?.length) return
     // 本人指定了首个空档时，按已保存的约定执行。紧急事项和其他到点联系优先。
     for (const i of facts.invitations ?? []) {
       if (i.when !== 'free' || !currentTiming(facts, i, now)?.firstQuote) continue

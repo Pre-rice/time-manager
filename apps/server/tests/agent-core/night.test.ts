@@ -94,8 +94,9 @@ it('原样同意的邀请条件随事项核对。永远同意的模型也不能�
       data.facts.matters[1]!.done = done
       const ask = vi.fn(async (_system: string, prompt: string) => {
         const offer = JSON.parse(prompt).选项[0]
-        expect(offer.本项约定).toContain(event === 'deadline' ? '提前做完也等到那时' : '确认完成')
-        expect(offer.本项条件依据).toContain(event === 'deadline' ? '21:00' : '已记为完成')
+        expect(offer.本项约定).toContain('已同意')
+        expect(offer.本项约定).not.toContain('这样可以吗')
+        expect(offer.已满足的条件).toContain(event === 'deadline' ? '21:00' : '已记为完成')
         return yes()
       })
       const { book } = await runNight(data, ask)
