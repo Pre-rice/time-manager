@@ -85,15 +85,19 @@ export function proposeTiming(
   now: number,
 ): TimingChange | { kind: 'clarify'; reply: string } {
   const { goal, dependency, invitation } = context
-  const { event, range, rangeQuote, firstQuote } = change
+  const { event, range, rangeQuote } = change
+  const firstQuote =
+    change.firstQuote &&
+    /^(?:第一(?:个|段)|最早(?:的)?)(?:可用的?|合适的?)?(?:空档|空闲时间)$/.test(change.firstQuote)
+      ? change.firstQuote
+      : undefined
   if (
-    firstQuote &&
+    change.firstQuote &&
     (invitation.when !== 'free' ||
       range !== 'once' ||
       event === 'pause' ||
       event === 'forget' ||
-      !turn.text.includes(firstQuote) ||
-      !/^(?:第一(?:个|段)|最早(?:的)?)(?:可用的?|合适的?)?(?:空档|空闲时间)$/.test(firstQuote))
+      !turn.text.includes(change.firstQuote))
   )
     return { kind: 'clarify', reply: '还没改动。你想在这次约定允许的第一个空档收到邀请吗？' }
   if (range !== 'once' && (!rangeQuote || !turn.text.includes(rangeQuote)))
@@ -145,6 +149,7 @@ export function proposeTiming(
     ...(range === 'today' && { until }),
     ...(range === 'once' && { invitation: invitation.id }),
   }
+  if (change.firstQuote && !firstQuote) description += '，具体选哪个空档还没定'
   if (firstQuote) description += '，选满足条件的第一个可用空档'
   return { ...base, rule, reply: `${scope}「${goal.title}」${description}。原邀请的限制仍然有效。` }
 }

@@ -105,7 +105,7 @@ export type Outcome =
   | { kind: 'stop'; id: string; basis: 'cancel' | 'finished' | 'submitted' }
   | { kind: 'answered'; id: string; basis: 'finished' | 'submitted' }
   | { kind: 'report'; basis: 'finished' | 'submitted'; reply: string }
-  | { kind: 'clarify'; reply: string; draft?: Terms; pause?: string }
+  | { kind: 'clarify'; reply: string; draft?: Terms; pause?: string; unresolved?: true }
   | { kind: 'none' | 'date' | 'invalid' | 'denied'; reply: string }
 
 const unclear = { kind: 'clarify', reply: '你指的是哪件事？我还没改动安排。' } as const
@@ -193,8 +193,15 @@ export async function interpret(
   const { date, scope } = parsed.data
   const change = follow.safeParse(parsed.data.follow)
   const d = change.data
+  // 未核对的指向或时间不能保存成待补时间的草稿，另有可答的日期问题仍正常回答。
+  const unresolved = {
+    kind: 'clarify',
+    unresolved: true,
+    reply: '没能核对你指的事情和时间。能说一下是哪件事、什么时候再提吗？还没改动约定。',
+  } as const
   if (d?.kind === 'timing') {
-    if (!target || scope !== 'current' || date) return { answer: '', outcome: unclear }
+    if (!target) return { answer: '', outcome: unresolved }
+    if (scope !== 'current' || date) return { answer: '', outcome: unclear }
     return { answer: '', matterId: target.goal.id, outcome: proposeTiming(d, target, turn, now) }
   }
   if (!date && d?.kind === 'none') return { answer: '', outcome: none }
@@ -206,6 +213,8 @@ export async function interpret(
       ? '按已有记录，' + detail + '没有查新。'
       : '现有记录里没有提交要求，我没有去查平台。'
   if (!d) return { answer, outcome: invalid }
+  if (d.kind === 'ask' && d.timeQuote && !turn.text.includes(d.timeQuote))
+    return { answer, outcome: unresolved }
   if (d.kind === 'retract')
     return progress
       ? {

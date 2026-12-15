@@ -396,8 +396,15 @@ export async function wake(store: Store, owner: string, now: number, ask?: Ask, 
       }
     : book.facts
   let failure: { cause: unknown } | undefined
+  // 交代的对象尚未厘清时，暂缓新建议。明确约好的联系继续由 scheduled 核验。
+  const last = book.receipts.at(-1)
+  const zone = createBusinessTimeZone(book.prefs.timeZone)
+  const undecided =
+    last?.outcome.kind === 'clarify' &&
+    last.outcome.unresolved &&
+    now < zone.businessDayRange(zone.businessDate(new Date(last.at * 60000))).end.getTime() / 60000
   const turn =
-    ask && !waiting.length
+    ask && !waiting.length && !undecided
       ? await deliberate(ready, facts, now, book.prefs.timeZone, {
           invitations: async (input) => {
             try {

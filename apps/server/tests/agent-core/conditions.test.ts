@@ -277,3 +277,33 @@ it('不能凭模型杜撰的时间或只许顺带聊的邀请许诺主动联系'
   )
   expect(await advance(store, owner, monday + 2)).toEqual([])
 })
+
+it('时间摘录并非原话时不留下错误委托，先履行排期和论文询问。本人点明目标后可继续', async () => {
+  const store = memory(await night(owner))
+  await arrange(store, owner)
+  const result = await say(
+    store,
+    '演示没过截止时间就别叫我剪录音。过了点就叫。',
+    { kind: 'ask', timeQuote: '过了截止时间', topic: 'progress', stop: 'none' },
+    warning - 6,
+  )
+  expect(result.outcome).toMatchObject({ kind: 'clarify', unresolved: true })
+  expect(result.outcome).not.toHaveProperty('draft')
+  const ask = vi.fn(choose)
+  const sent = await advance(store, owner, warning - 4, evening, ask)
+  expect(sent).toEqual([[warning, expect.stringMatching(/演示[\s\S]*期末论文/)]])
+  expect(ask).not.toHaveBeenCalled()
+  await say(store, '我是说校园声音档案，演示截止了再叫我。', timing('deadline'), evening + 1)
+  expect((await advance(store, owner, evening + 2, late, ask)).map(([t]) => t)).toEqual([late])
+})
+
+it('可核对的等待条件不因模型把普通空档误作首个空档丢失', async () => {
+  const store = memory(await project())
+  const reply = await say(store, '等我说期末论文做完再提毕业短片，有空就叫我。', {
+    ...timing('reported'),
+    firstQuote: '有空就叫我',
+  })
+  expect(reply.outcome).toMatchObject({ kind: 'timing', rule: { wait: { event: 'reported' } } })
+  expect(reply.reply).toContain('还没定')
+  expect(await advance(store, owner, monday + 2)).toEqual([])
+})
