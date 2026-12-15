@@ -98,6 +98,18 @@ export type Outcome =
 const unclear = { kind: 'clarify', reply: '你指的是哪件事？我还没改动安排。' } as const
 const none = { kind: 'none', reply: '' } as const
 
+// 收件时就能核对的依据。只有解释当前发言时才允许用上轮话题补缺。
+export function targetOf(
+  matters: Snapshot['matters'],
+  turn: { text: string; focus?: string },
+  fallback?: string,
+) {
+  const named = matters.filter((m) => m.title.trim() && turn.text.includes(m.title))
+  if (!named.length) return turn.focus ?? fallback
+  if (named.length !== 1 || (turn.focus && turn.focus !== named[0]!.id)) return
+  return named[0]!.id
+}
+
 export async function interpret(
   facts: Snapshot,
   prefs: Preferences,
@@ -114,12 +126,7 @@ export async function interpret(
     previous && previous.at <= now && local(previous.at).slice(0, 10) === local(now).slice(0, 10)
       ? previous
       : undefined
-  const named = matters.filter((m) => m.title.trim() && turn.text.includes(m.title))
-  const focus = named.length
-    ? named.length === 1 && (!turn.focus || turn.focus === named[0]!.id)
-      ? named[0]!.id
-      : undefined
-    : (turn.focus ?? last?.matterId)
+  const focus = targetOf(matters, turn, last?.matterId)
   const context = last && last.matterId === focus ? last : undefined
   const matter = matters.find((m) => m.id === focus)
   const parsed = intent.safeParse(
@@ -143,7 +150,10 @@ export async function interpret(
       }),
     ),
   )
-  const invalid = { kind: 'invalid', reply: '没有读懂这次交代，未更改安排。' } as const
+  const invalid = {
+    kind: 'invalid',
+    reply: '这条消息已经收到，但处理失败了。还没改动安排，需要重试。',
+  } as const
   if (!parsed.success) return { answer: '', outcome: invalid }
   const { date, scope } = parsed.data
   const change = follow.safeParse(parsed.data.follow)

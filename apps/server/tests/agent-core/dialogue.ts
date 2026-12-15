@@ -105,15 +105,23 @@ export async function dialogue(ask: Ask, record: (row: object) => void) {
         (!date || reply.includes(date)) &&
         (kind === 'none' || matterId === target)
       steps.push({ text, decision, reply, matterId, actual, match })
+      if (outcome.kind === 'invalid') break
     }
     for (const t of [evening, evening + 1, morning, morning + 1]) await wake(store, owner, t)
     const { book } = await store.load(owner)
     const messages = book.state.contacts.map((c) => [c.at, c.text])
     const match =
+      steps.length === scene.turns.length &&
       steps.every((r) => r.match) &&
       JSON.stringify(messages) === JSON.stringify(scene.messages) &&
       !book.state.readings.length &&
       JSON.stringify(book.facts.matters) === JSON.stringify(data.facts.matters)
-    record({ steps, messages, match, ms: Math.round(performance.now() - start) })
+    record({
+      steps,
+      skipped: scene.turns.length - steps.length,
+      messages,
+      match,
+      ms: Math.round(performance.now() - start),
+    })
   }
 }

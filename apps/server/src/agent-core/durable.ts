@@ -2,7 +2,7 @@ import { createBusinessTimeZone } from '@tm/shared'
 import type { Ask } from './agreements'
 import type { Exchange } from './commitments'
 import { active, check, type Snapshot, type State } from './actions'
-import { interpret, type Outcome, type Preferences } from './checkIn'
+import { interpret, targetOf, type Outcome, type Preferences } from './checkIn'
 import { dueCheckIn, settle } from './review'
 
 export type Turn = Exchange & { focus?: string; conversation?: string }
@@ -131,6 +131,14 @@ export async function receive(store: Store, input: Turn, now: number, ask: Ask) 
     if (saved) return saved
     if (book.facts.version !== before.facts.version || book.inbox[0]?.turn.id !== id)
       throw new Error('期间记录已变化，消息仍待判断')
+    // 结构损坏和模型不可用一样，不能当成「本人没有改口」。保留队首和上轮话题，显式恢复。
+    if (outcome.kind === 'invalid') {
+      const paused = book.facts.checkIns?.some((q) => q.awaiting && !q.needsTime)
+      const reply = [decision.answer, outcome.reply, paused && '相关询问已暂停，可能错过原时段。']
+        .filter(Boolean)
+        .join('\n')
+      return { ...first, outcome, reply, matterId: undefined }
+    }
     // 唤醒会清理过期询问，不能用慢返回的改约重建它。其他事项正常到点不影响本轮。
     const original = before.facts.checkIns?.find((q) => q.matterId === decision.matterId)
     if (original && !book.facts.checkIns?.some((q) => q.id === original.id))
@@ -164,9 +172,10 @@ export function wakeAt(book: Book) {
 function schedule(book: Book, now: number) {
   const { facts, state, prefs } = book
   if (state.pending) throw new Error('不能接管其他待执行动作')
+  const waiting = book.inbox.map(({ turn, at }) => ({ target: targetOf(facts.matters, turn), at }))
   facts.checkIns = (facts.checkIns ?? []).flatMap((q) => {
     // 窗口内收到的改口，等处理完才清理原约定。窗口过后发来的消息不能让旧询问复活。
-    const incoming = book.inbox.find(({ turn }) => !turn.focus || turn.focus === q.matterId)
+    const incoming = waiting.find(({ target }) => !target || target === q.matterId)
     if (
       !prefs.allowed ||
       (!q.needsTime && q.end <= (incoming?.at ?? now)) ||

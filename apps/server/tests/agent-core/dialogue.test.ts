@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest'
 import { receive, resume, wake } from '../../src/agent-core/durable'
 import { evening, memory, monday, accept } from './direct'
-import { courses, morning } from './dialogue'
+import { courses, dialogue, morning } from './dialogue'
 
 const turn = (id: string, text: string) => ({ owner: 'student', conversation: 'main', id, text })
 const date = { date: true, scope: 'current', follow: { kind: 'none' } }
@@ -12,6 +12,75 @@ const change = (timeQuote: string | null) => ({
 })
 const report = { date: false, scope: 'current', follow: { kind: 'report', status: 'finished' } }
 const submission = { topic: 'submitted', stop: 'none' }
+
+it('点名论文的改口处理失败，实验仍按时问，论文等恢复后再判断', async () => {
+  const store = memory(courses())
+  for (const title of ['期末论文', '统计实验']) {
+    await receive(
+      store,
+      turn(title, title + '明晚问我写完没，交了就别问。'),
+      monday,
+      async () => accept,
+    )
+  }
+  const result = await receive(store, turn('3', '期末论文别问了'), evening - 1, async () => ({}))
+  expect(result.outcome.kind).toBe('invalid')
+  expect(await wake(store, 'student', evening)).toBe('「统计实验」做完了吗？')
+  expect(await wake(store, 'student', evening + 1)).toBeUndefined()
+  const recovered = await resume(store, 'student', evening + 2, async () => ({
+    ...accept,
+    follow: { kind: 'cancel' },
+  }))
+  expect(recovered?.outcome).toMatchObject({ kind: 'stop', id: '期末论文' })
+  expect(await wake(store, 'student', evening + 3)).toBeUndefined()
+})
+
+it('模型只返回时间片段时保留原消息和上轮话题，恢复前后都不抢问', async () => {
+  const store = memory(courses())
+  await receive(store, turn('1', '期末论文哪天交？'), monday, async () => date)
+  await receive(
+    store,
+    turn('2', '明晚来问我一次写完没，之前我说交了就不用问了。'),
+    monday + 1,
+    async () => accept,
+  )
+  const move = turn('3', '等等，改到后天早上吧。')
+  const failure = await receive(store, move, monday + 2, async () => ({
+    kind: 'time',
+    timeQuote: '后天早上',
+  }))
+  expect(failure.outcome.kind).toBe('invalid')
+  expect(failure.reply).toMatch(/需要重试.*\n.*暂停/)
+  expect((await store.load('student')).book.receipts).toHaveLength(2)
+  await expect(
+    receive(store, turn('4', '我写完了，还没交。'), monday + 3, async () => report),
+  ).rejects.toThrow('消息已保存')
+  expect(await wake(store, 'student', evening)).toBeUndefined()
+  const recovered = await resume(store, 'student', evening + 1, async (_system, input) => {
+    expect(JSON.parse(input)).toMatchObject({ 当前事项: '期末论文', 本人这次说: move.text })
+    return change('后天早上')
+  })
+  expect(recovered?.outcome).toMatchObject({ kind: 'move', question: { start: morning } })
+  expect((await resume(store, 'student', evening + 2, async () => report))?.outcome.kind).toBe(
+    'answered',
+  )
+  expect(await store.pending()).toEqual([])
+  expect(await wake(store, 'student', morning)).toBeUndefined()
+})
+
+it('评测遇到结构损坏就停下该段，未运行的步骤不计为成功，也不追加调用', async () => {
+  const rows: object[] = []
+  let calls = 0
+  await dialogue(
+    async () => {
+      calls++
+      return {}
+    },
+    (row) => rows.push(row),
+  )
+  expect(calls).toBe(4)
+  expect(rows).toMatchObject([3, 3, 3, 1].map((skipped) => ({ skipped, match: false })))
+})
 
 it('补时间可以复述原条件，不能夹带新条件、覆盖问题或扩权', async () => {
   for (const extra of [submission, { stop: 'finished' }, { topic: 'progress' }, { read: true }]) {

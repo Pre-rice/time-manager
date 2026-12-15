@@ -84,9 +84,10 @@ export async function directRequest(ask: Ask, record: (row: object) => void) {
     const store = memory()
     const start = performance.now()
     const receipt = await receive(store, { ...message, text }, monday, ask)
-    const follow = second
-      ? await receive(store, { ...message, id: 'later', text: second }, monday + 30, ask)
-      : undefined
+    const follow =
+      second && receipt.outcome.kind !== 'invalid'
+        ? await receive(store, { ...message, id: 'later', text: second }, monday + 30, ask)
+        : undefined
     const { outcome } = receipt
     const due = outcome.kind === 'add' ? outcome.question.start : evening
     const sent = await wake(store, message.owner, due)
