@@ -109,7 +109,7 @@ function apply(book: Book, outcome: Outcome, first: Incoming, now: number, matte
     if (facts.pendingTimings?.length) {
       const pending = facts.pendingTimings.find((p) => p.turn === resolved)
       const current = facts.invitations?.find((i) => i.id === invitation && i.matterId === matterId)
-      if (pending && current) {
+      if (pending?.name && current) {
         const { conversation, name } = pending
         if (!current.names?.some((n) => n.conversation === conversation && n.name === name)) {
           current.names = [...(current.names ?? []), { conversation, name, turn: first.turn.id }]

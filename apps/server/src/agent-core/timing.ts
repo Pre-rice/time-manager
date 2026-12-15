@@ -11,7 +11,7 @@ export const timing = z.strictObject({
   dependencyQuote: z.string().trim().min(1).max(128).nullish(),
   goalQuote: z.string().trim().min(1).max(64).nullish(),
   firstQuote: z.string().trim().min(1).nullish(),
-  rangeQuote: z.string().trim().min(1).nullable(),
+  rangeQuote: z.string().trim().min(1).nullish(),
 })
 export type Timing = {
   firstQuote?: string
@@ -24,7 +24,7 @@ export type Timing = {
   wait: { event: 'pause' } | { event: 'deadline' | 'reported' | 'platform'; matterId: string }
 }
 
-export const timingInstruction = `本人已有目标邀请。本人明确调整何时可以提起这个目标，用 {"kind":"timing","range":"once 或 today 或 ongoing","rangeQuote":"范围原话或null","event":"deadline 或 reported 或 platform 或 pause 或 forget"}。目标和要等的事项可以不同，scope 仍描述与当前事项的关系。本人点名要等的事项时，用 dependencyQuote 逐字摘出它的名称。目标可能只说了简称或要做的动作。若本人在调整已有邀请，请用 goalQuote 逐字摘出本句的目标称呼或动作，省略目标才可不填。不要把前置事项当成要提醒的目标。只有本人明确指定这次要在条件满足后第一个空档联系时，额外用 firstQuote 逐字摘录“第一个空档”这类时间短语。普通有空再提、排除第一个空档或只说前置条件时省略。不要把提到的条件记为已发生的进度。
+export const timingInstruction = `本人已有目标邀请。本人明确调整何时可以提起这个目标，用 {"kind":"timing","range":"once 或 today 或 ongoing","rangeQuote":"范围原话或null","event":"deadline 或 reported 或 platform 或 pause 或 forget"}。目标和要等的事项可以不同，scope 仍描述与当前事项的关系。目标可能只说了简称或要做的动作。若本人在调整已有邀请，请用 goalQuote 逐字摘出本句的目标称呼或动作，省略目标才可不填。不要把前置事项当成要提醒的目标。只有本人明确指定这次要在条件满足后第一个空档联系时，额外用 firstQuote 逐字摘录“第一个空档”这类时间短语。普通有空再提、排除第一个空档或只说前置条件时省略。不要把提到的条件记为已发生的进度。
 只限这一回或未明说持续多久用 once。只在今天例外用 today。明确长期如此才用 ongoing。后两者必须逐字摘录表示范围的短语。deadline 等到截止，reported 等本人说做完，platform 等平台记录已交，pause 暂不提起，forget 撤销所指的时机偏好。不能分清要等什么用 unsupported。转述、假设或征求意见用 none。`
 
 export function currentTiming(

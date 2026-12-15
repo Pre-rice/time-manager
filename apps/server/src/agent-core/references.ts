@@ -10,7 +10,7 @@ export type PendingTiming = {
   conversation: string
   turn: string
   text: string
-  name: string
+  name?: string
   dependency?: string
   change: Change
   at: number
@@ -49,54 +49,56 @@ export function identify(
   change: Change,
   turn: Statement,
   now: number,
-  scope: 'current' | 'other',
+  scope: 'current' | 'other' | 'unclear',
 ) {
-  const name = change.goalQuote
-  if (
-    !turn.conversation?.trim() ||
-    turn.focus ||
-    !name ||
-    !turn.text.includes(name) ||
-    change.event === 'forget'
-  )
-    return
+  if (!turn.conversation?.trim() || turn.focus || change.event === 'forget') return
   const { named } = references(facts, turn)
-  // 一个项目也可以是另一个项目的前置工作。先按原话拆开两端，再分别核对。
-  const depends = change.dependencyQuote
-  const prerequisites = named.filter((m) =>
-    depends ? m.title === depends : !possible.some((i) => i.matterId === m.id),
-  )
-  if (prerequisites.length > 1 || (depends && !prerequisites.length)) return
+  // 摘录只帮助拆开前后两件事。多摘几个字时只认其中完整的标题，不能从错引中学习称呼。
+  const { goalQuote, dependencyQuote } = change
+  const name = goalQuote && turn.text.includes(goalQuote) ? goalQuote : undefined
+  const explicit =
+    dependencyQuote && turn.text.includes(dependencyQuote)
+      ? named.filter((m) => dependencyQuote.includes(m.title))
+      : []
+  const prerequisites = explicit.length
+    ? explicit
+    : named.filter((m) => !possible.some((i) => i.matterId === m.id))
+  if (prerequisites.length > 1) return
   const prior = prerequisites[0]
-  if (
-    prior &&
-    (change.event === 'pause' || prior.title.includes(name) || name.includes(prior.title))
-  )
-    return
+  if (prior && change.event === 'pause') return
   const dependency = prior?.id
   const goals = named.filter((m) => m.id !== dependency)
   const pool = possible.filter(
     (i) => i.matterId !== dependency && (!goals.length || goals.some((m) => m.id === i.matterId)),
   )
-  const matches = pool.filter(
-    (i) =>
-      goals.some((m) => m.id === i.matterId && name.includes(m.title)) ||
-      (name.length >= 3 && i.step.includes(name)) ||
-      i.names?.some((n) => n.conversation === turn.conversation && n.name === name),
-  )
-  // 当前事项是前置工作时，提醒对象确实是「另一件事」。两端必须各有唯一依据。
-  if (
-    scope === 'other' &&
-    (!prior || matches.length !== 1 || (!depends && matches[0]!.step !== name))
-  )
-    return
+  const verified =
+    name &&
+    (!dependencyQuote || explicit.length === 1) &&
+    !(prior && (prior.title.includes(name) || name.includes(prior.title)))
+  const matches = verified
+    ? pool.filter(
+        (i) =>
+          goals.some((m) => m.id === i.matterId && name.includes(m.title)) ||
+          (name.length >= 3 && i.step.includes(name)) ||
+          (i.step.length >= 3 && name.includes(i.step)) ||
+          i.names?.some((n) => n.conversation === turn.conversation && n.name === name),
+      )
+    : []
   const options: Option[] = []
   for (const i of matches.length ? matches : pool) {
     const target = context(facts, i, dependency, now)
     if (!target) continue
     const outcome = proposeTiming(change, target, turn, now)
     if (outcome.kind !== 'timing' || !outcome.rule) continue
-    if (matches.length === 1 && change.range === 'once' && (!goals.length || goals.length === 1))
+    // 当前事项是前置工作时，提醒的确可以是「另一件事」，两端须各有明确依据。
+    const linked =
+      scope === 'current' ||
+      (scope === 'other' &&
+        prior &&
+        (explicit.length === 1 ||
+          i.step === name ||
+          goals.some((m) => m.id === i.matterId && name?.includes(m.title))))
+    if (linked && matches.length === 1 && change.range === 'once' && goals.length <= 1)
       return { matterId: i.matterId, outcome }
     options.push({
       goal: i.matterId,
@@ -111,12 +113,23 @@ export function identify(
     conversation: turn.conversation,
     turn: turn.id,
     text: turn.text,
-    name,
+    ...(verified && { name }),
     at: now,
     ...(dependency && { dependency }),
-    change,
+    change: {
+      kind: 'timing',
+      event: change.event,
+      range: change.range,
+      ...(change.range !== 'once' && { rangeQuote: change.rangeQuote }),
+      ...(change.firstQuote && { firstQuote: change.firstQuote }),
+    },
     options,
   }
+  const condition = prior
+    ? { deadline: '到截止时间', reported: '由你确认做完', platform: '在平台显示已交', pause: '' }[
+        change.event
+      ]
+    : undefined
   const list =
     options.length === 1
       ? label(options[0]!)
@@ -126,10 +139,9 @@ export function identify(
       kind: 'clarify' as const,
       questionFor: question,
       reply:
-        '你说的“' +
-        name +
-        '”' +
-        (options.length > 4 ? '指的是哪个项目？' : '是' + list + '吗？') +
+        (condition ? '等「' + prior!.title + '」' + condition + '后再提，' : '') +
+        (verified ? '你说的“' + name + '”' : '你指的') +
+        (options.length > 4 ? '是哪个项目？' : '是' + list + '吗？') +
         '确认前我先不提' +
         (options.length === 1 ? '这个' : '这些') +
         '项目。回复' +

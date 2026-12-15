@@ -220,7 +220,9 @@ it('无依据的摘录不能建立指认，模型失败时原先明确指定的�
     'clarify',
   )
   const { book } = await store.load(owner)
-  expect(book.facts.pendingTimings).toBeUndefined()
+  expect(book.facts.timings).toBeUndefined()
+  expect(book.facts.pendingTimings?.[0]).not.toHaveProperty('name')
+  expect(JSON.stringify(book.facts.pendingTimings?.[0]?.change)).not.toContain('三个镜头')
   await receive(
     store,
     { ...main, id: 'new', text: '期末论文截止后第一个空档提毕业短片。' },
@@ -324,4 +326,40 @@ it('空档长度和预计用时分开提供，保留由模型暂缓的余地', a
   })
   expect(minutes).toEqual([120, 30])
   expect(sent).toEqual([])
+})
+
+it('模型错把说明当成目标、把目标当成条件时，展示待确认的理解，闲聊不能解除暂停或留下称呼', async () => {
+  const store = memory(await project())
+  const follow = { ...timing('按本句原话摘录目标，由系统核对。'), dependencyQuote: '剪片子' }
+  const question = await receive(store, first, monday + 1, model(follow))
+  expect(question.reply).toMatch(/期末论文.*截止时间.*毕业短片/)
+  expect(question.reply).not.toContain(follow.goalQuote)
+  await receive(
+    store,
+    { ...main, id: 'chat', text: '我下课了。' },
+    monday + 2,
+    model({ kind: 'none' }),
+  )
+  expect(await advance(store, owner, monday + 3, evening, never)).toEqual([])
+  const reply = { ...main, id: 'choice', replyToTiming: 'request', text: '毕业短片' }
+  expect((await receive(store, reply, evening + 1, never)).outcome.kind).toBe('timing')
+  expect((await store.load(owner)).book.facts.invitations![0]!.names).toBeUndefined()
+  expect((await advance(store, owner, evening + 2, late)).map(([t]) => t)).toEqual([late])
+})
+
+it('一次条件无需范围摘录。两端原话带有动词或语气词时只使用唯一且完整的名称', async () => {
+  for (const goalQuote of ['选出片头的三个镜头这事儿', '毕业短片']) {
+    const store = memory(await project())
+    const dependencyQuote = '期末论文过了截止时间'
+    const text = goalQuote + '，等' + dependencyQuote + '，有空再叫我。'
+    const result = await receive(store, { ...first, text }, monday + 1, async () => ({
+      date: false,
+      scope: 'other',
+      follow: { kind: 'timing', event: 'deadline', range: 'once', goalQuote, dependencyQuote },
+    }))
+    expect(result.outcome).toMatchObject({
+      kind: 'timing',
+      rule: { goal: 'film', wait: { event: 'deadline', matterId: 'report' } },
+    })
+  }
 })

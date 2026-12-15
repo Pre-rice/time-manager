@@ -160,6 +160,9 @@ export async function interpret(
       [
         instruction,
         (target || canIdentify) && timingInstruction,
+        canIdentify &&
+          named.filter((m) => possible.some((i) => i.matterId === m.id)).length > 1 &&
+          '当两个目标互为前后条件时，再用 dependencyQuote 逐字摘出要等的那个目标名。',
         progress &&
           '本人明确纠正或撤回之前报告的进度，用 {"kind":"retract","restore":布尔值}。只有还明确要求恢复原询问时 restore 才是 true。转述或假设不撤回。',
       ]
@@ -168,8 +171,7 @@ export async function interpret(
       JSON.stringify({
         此刻: local(now),
         当前事项: matter?.title ?? null,
-        另有已约好的目标邀请:
-          !target && canIdentify ? '可按本句原话摘录目标，由系统核对。' : undefined,
+        另有已约好的目标邀请: !target && canIdentify ? true : undefined,
         目标邀请: target && {
           目标: target.goal.title,
           关联事项: target.dependency?.title,
@@ -208,20 +210,17 @@ export async function interpret(
     reply: '没能核对你指的事情和时间。能说一下是哪件事、什么时候再提吗？还没改动约定。',
   } as const
   if (d?.kind === 'timing') {
-    if (scope === 'unclear' || date) return { answer: '', outcome: target ? unclear : unresolved }
+    if (date) return { answer: '', outcome: target ? unclear : unresolved }
     const { goalQuote, dependencyQuote } = d
-    if (
-      (goalQuote && !turn.text.includes(goalQuote)) ||
-      (dependencyQuote && !turn.text.includes(dependencyQuote))
-    )
-      return { answer: '', outcome: unresolved }
     const direct =
       target &&
       scope === 'current' &&
       (!goalQuote ||
-        goalQuote.includes(target.goal.title) ||
-        (turn.focus && target.invitation.step.includes(goalQuote))) &&
-      (!dependencyQuote || target.dependency?.title === dependencyQuote)
+        (turn.text.includes(goalQuote) &&
+          (goalQuote.includes(target.goal.title) ||
+            (turn.focus && target.invitation.step.includes(goalQuote))))) &&
+      (!dependencyQuote ||
+        (turn.text.includes(dependencyQuote) && target.dependency?.title === dependencyQuote))
     if (!direct) {
       const result = canIdentify && identify(facts, possible, d, turn, now, scope)
       return { answer: '', ...(result || { outcome: unresolved }) }
