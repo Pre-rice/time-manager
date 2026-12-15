@@ -211,7 +211,7 @@ export function opportunity(
   capacity: ReturnType<typeof assess>,
   i: Invitation,
   future = false,
-): (Period & { minutesToLatestStart?: number }) | undefined {
+): (Period & { freeMinutes: number; minutesToLatestStart?: number }) | undefined {
   if (
     !invitationCondition(facts, i, now).ready ||
     capacity.unknown.length ||
@@ -225,12 +225,13 @@ export function opportunity(
     const end = slot.start + i.minutes
     if (end > Math.min(slot.end, i.until)) continue
     const trial = { start: slot.start, end }
-    if (capacity.plan.kind === 'empty') return trial
+    const freeMinutes = slot.end - slot.start
+    if (capacity.plan.kind === 'empty') return { ...trial, freeMinutes }
     const after = assess({ ...facts, bookings: [...facts.bookings, trial] }, now)
     // 试排会隔离单独也排不下的工作。剩下的可行，不代表邀请没有挤掉工作。
     if (after.unplaceable.length || after.plan.kind !== 'feasible') continue
-    if (slot.start !== now) return trial
-    return { ...trial, minutesToLatestStart: after.plan.latestStart - end }
+    if (slot.start !== now) return { ...trial, freeMinutes }
+    return { ...trial, freeMinutes, minutesToLatestStart: after.plan.latestStart - end }
   }
   return undefined
 }
@@ -239,5 +240,5 @@ export function invitationText(i: Invitation, start: number, title: string) {
   const time = createBusinessTimeZone(i.timeZone)
     .format(new Date(start * 60000))
     .slice(0, 16)
-  return `「${title}」上次留的下一步是${i.step}。按目前的安排，${time} 起有 ${i.minutes} 分钟空档。想用这段时间接着做吗？`
+  return `「${title}」上次留的下一步是${i.step}。按目前的安排，${time} 起有空，这一步预计要 ${i.minutes} 分钟。想接着做吗？`
 }

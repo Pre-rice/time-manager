@@ -39,7 +39,11 @@ export { settle, margin, type Snapshot, type State, type Action } from './action
 
 // 提议方只获得可选择的内容。名单、授权标识和实际动作保留在回顾内部。
 export type Offer = {
-  invitation?: { minutesToLatestStart: number | undefined; evidence: string | undefined }
+  invitation?: {
+    freeMinutes: number
+    minutesToLatestStart: number | undefined
+    evidence: string | undefined
+  }
   matterId: string
   description: string
   agreement: string
@@ -281,6 +285,7 @@ function includeInvitations(state: State, context: Context, actions: Action[]) {
     context.offers.push({
       matterId: i.matterId,
       invitation: {
+        freeMinutes: slot.freeMinutes,
         minutesToLatestStart: slot.minutesToLatestStart,
         evidence: invitationCondition(facts, i, now).evidence,
       },

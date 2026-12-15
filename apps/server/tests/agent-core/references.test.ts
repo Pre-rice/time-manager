@@ -260,3 +260,68 @@ it('新日历中名称、已同意的步骤、口语简称和转述分开验收�
   expect(await run(false)).toEqual([true, true, true, true])
   expect(await run(true)).toEqual([false, false, false, true])
 })
+
+it('当前事项充当前置工作时，另一件事必须有独立的指认依据', async () => {
+  const run = async (goalQuote: string, dependencyQuote?: string) => {
+    const store = memory(await project())
+    const text = '选出片头的三个镜头这事儿，等期末论文过了截止时间再叫我。'
+    return receive(store, { ...first, text }, monday + 1, async () => ({
+      scope: 'other',
+      date: false,
+      follow: { ...timing(goalQuote), ...(dependencyQuote && { dependencyQuote }) },
+    }))
+  }
+  expect((await run('选出片头的三个镜头')).outcome).toMatchObject({
+    kind: 'timing',
+    rule: { goal: 'film', wait: { matterId: 'report' } },
+  })
+  expect((await run('选出片头', '期末论文')).outcome.kind).toBe('timing')
+  expect((await run('期末论文', '期末论文')).outcome.kind).toBe('clarify')
+  expect((await run('选出片头的三个镜头', '别的课')).outcome.kind).toBe('clarify')
+  expect((await run('选出片头')).outcome.kind).toBe('clarify')
+})
+
+it('两个项目都有邀请时，按说话人的指向区分要等的项目和要提的项目', async () => {
+  const data = await project()
+  const { facts } = data
+  facts.matters.push({ ...facts.matters[1]!, id: 'music', title: '原创配乐' })
+  facts.invitations!.push({
+    ...facts.invitations![0]!,
+    id: 'music',
+    matterId: 'music',
+    step: '录制过门',
+  })
+  const store = memory(data)
+  const text = '我告诉你原创配乐做完之后再叫我做毕业短片。'
+  const result = await receive(
+    store,
+    { ...first, text },
+    monday + 1,
+    model({ ...timing('毕业短片', 'reported'), dependencyQuote: '原创配乐' }),
+  )
+  expect(result.outcome).toMatchObject({
+    kind: 'timing',
+    rule: { goal: 'film', wait: { matterId: 'music', event: 'reported' } },
+  })
+  expect(await wake(store, owner, evening, choose)).toContain('原创配乐')
+  expect((await store.load(owner)).book.state.contacts[0]?.invitation).toBe('music')
+})
+
+it('空档长度和预计用时分开提供，保留由模型暂缓的余地', async () => {
+  const store = memory(await night(owner))
+  await receive(
+    store,
+    { ...main, id: 'done', text: '演示做完了。' },
+    warning - 1,
+    model({ kind: 'report', status: 'finished' }),
+  )
+  const minutes: number[] = []
+  const sent = await advance(store, owner, warning, late, async (_system, input) => {
+    const item = JSON.parse(input).选项[0]
+    minutes.push(item.日历连续空闲分钟)
+    expect(item.动作).toContain('预计要 20 分钟')
+    return { picks: [], reason: '刚刚联系过' }
+  })
+  expect(minutes).toEqual([120, 30])
+  expect(sent).toEqual([])
+})

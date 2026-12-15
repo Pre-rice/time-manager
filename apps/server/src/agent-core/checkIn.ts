@@ -208,18 +208,22 @@ export async function interpret(
     reply: '没能核对你指的事情和时间。能说一下是哪件事、什么时候再提吗？还没改动约定。',
   } as const
   if (d?.kind === 'timing') {
-    if (scope !== 'current' || date) return { answer: '', outcome: target ? unclear : unresolved }
-    if (d.goalQuote && !turn.text.includes(d.goalQuote)) return { answer: '', outcome: unresolved }
-    // 新句有独立称呼时，不能直接套用上轮话题，或把唯一点名的前置事项当作目标。
+    if (scope === 'unclear' || date) return { answer: '', outcome: target ? unclear : unresolved }
+    const { goalQuote, dependencyQuote } = d
     if (
-      !target ||
-      (d.goalQuote &&
-        !d.goalQuote.includes(target.goal.title) &&
-        !turn.focus &&
-        (!named.some((m) => m.id === target.goal.id) ||
-          target.dependency?.title.includes(d.goalQuote)))
-    ) {
-      const result = canIdentify && identify(facts, possible, d, turn, now)
+      (goalQuote && !turn.text.includes(goalQuote)) ||
+      (dependencyQuote && !turn.text.includes(dependencyQuote))
+    )
+      return { answer: '', outcome: unresolved }
+    const direct =
+      target &&
+      scope === 'current' &&
+      (!goalQuote ||
+        goalQuote.includes(target.goal.title) ||
+        (turn.focus && target.invitation.step.includes(goalQuote))) &&
+      (!dependencyQuote || target.dependency?.title === dependencyQuote)
+    if (!direct) {
+      const result = canIdentify && identify(facts, possible, d, turn, now, scope)
       return { answer: '', ...(result || { outcome: unresolved }) }
     }
     return { answer: '', matterId: target.goal.id, outcome: proposeTiming(d, target, turn, now) }

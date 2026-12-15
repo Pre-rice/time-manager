@@ -49,6 +49,7 @@ export function identify(
   change: Change,
   turn: Statement,
   now: number,
+  scope: 'current' | 'other',
 ) {
   const name = change.goalQuote
   if (
@@ -60,24 +61,43 @@ export function identify(
   )
     return
   const { named } = references(facts, turn)
-  const namedGoals = possible.filter((i) => named.some((m) => m.id === i.matterId))
-  const others = named.filter((m) => !namedGoals.some((i) => i.matterId === m.id))
-  if (others.length > 1 || others.some((m) => m.title.includes(name))) return
-  const dependency = others[0]?.id
-  if (dependency && change.event === 'pause') return
-  const pool = namedGoals.length ? namedGoals : possible
+  // 一个项目也可以是另一个项目的前置工作。先按原话拆开两端，再分别核对。
+  const depends = change.dependencyQuote
+  const prerequisites = named.filter((m) =>
+    depends ? m.title === depends : !possible.some((i) => i.matterId === m.id),
+  )
+  if (prerequisites.length > 1 || (depends && !prerequisites.length)) return
+  const prior = prerequisites[0]
+  if (
+    prior &&
+    (change.event === 'pause' || prior.title.includes(name) || name.includes(prior.title))
+  )
+    return
+  const dependency = prior?.id
+  const goals = named.filter((m) => m.id !== dependency)
+  const pool = possible.filter(
+    (i) => i.matterId !== dependency && (!goals.length || goals.some((m) => m.id === i.matterId)),
+  )
   const matches = pool.filter(
     (i) =>
+      goals.some((m) => m.id === i.matterId && name.includes(m.title)) ||
       (name.length >= 3 && i.step.includes(name)) ||
       i.names?.some((n) => n.conversation === turn.conversation && n.name === name),
   )
+  // 当前事项是前置工作时，提醒对象确实是「另一件事」。两端必须各有唯一依据。
+  if (
+    scope === 'other' &&
+    (!prior || matches.length !== 1 || (!depends && matches[0]!.step !== name))
+  )
+    return
   const options: Option[] = []
   for (const i of matches.length ? matches : pool) {
     const target = context(facts, i, dependency, now)
     if (!target) continue
     const outcome = proposeTiming(change, target, turn, now)
     if (outcome.kind !== 'timing' || !outcome.rule) continue
-    if (matches.length === 1 && change.range === 'once') return { matterId: i.matterId, outcome }
+    if (matches.length === 1 && change.range === 'once' && (!goals.length || goals.length === 1))
+      return { matterId: i.matterId, outcome }
     options.push({
       goal: i.matterId,
       id: i.id,

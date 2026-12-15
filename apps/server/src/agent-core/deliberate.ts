@@ -120,6 +120,7 @@ export type DecideFromOptions = (input: {
     引用资料编号?: number
     本项约定?: string
     已满足的条件?: string
+    日历连续空闲分钟?: number
     上次暂缓?: string
     本人任务截止?: string
     做完这一步距其余工作最晚起点还有几分钟?: number
@@ -211,6 +212,7 @@ export async function deliberate(
               动作: item.description,
               涉及: snapshot.matters.filter((m) => m.id === item.matterId).map((m) => m.title),
               本项约定: item.agreement,
+              ...(item.invitation && { 日历连续空闲分钟: item.invitation.freeMinutes }),
               ...(item.invitation?.evidence && { 已满足的条件: item.invitation.evidence }),
               ...(item.invitation?.minutesToLatestStart !== undefined && {
                 做完这一步距其余工作最晚起点还有几分钟: item.invitation.minutesToLatestStart,
