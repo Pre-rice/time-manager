@@ -9,7 +9,7 @@ try {
     for (const owner of await store.pending()) {
       await resume(store, owner, now, async (_system, input) => {
         if (JSON.parse(input).本人这次说 !== '刚交了') throw new Error('恢复的原话与样例不符')
-        return { date: false, item: 1, follow: { kind: 'report', status: 'submitted' } }
+        return { date: false, scope: 'current', follow: { kind: 'report', status: 'submitted' } }
       })
     }
   }

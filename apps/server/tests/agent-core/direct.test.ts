@@ -37,7 +37,7 @@ it('交代和撤回连着到达，按收件先后恢复，中间不发问。跨�
     expect(await store.due(evening + 100)).toEqual([])
     const second = await resume(store, owner, now, async () => ({
       date: false,
-      item: 1,
+      scope: 'current',
       follow: { kind: 'cancel' },
     }))
     expect(second?.outcome.kind).toBe(now < evening ? 'stop' : 'none')
@@ -72,7 +72,6 @@ it('收到撤回到理解完成之间，后台不能抢问，也不应暂停另�
     monday,
     async () => ({
       ...accept,
-      item: 2,
       follow: { ...accept.follow, topic: 'progress', stop: 'none' },
     }),
   )
@@ -86,7 +85,7 @@ it('收到撤回到理解完成之间，后台不能抢问，也不应暂停另�
     ).toBe('本人消息尚待处理')
     expect(await wake(store, owner, evening)).toContain('演示')
     expect(await wake(store, owner, evening)).toBeUndefined()
-    return { date: false, item: 1, follow: { kind: 'cancel' } }
+    return { date: false, scope: 'current', follow: { kind: 'cancel' } }
   })
   expect(result.outcome.kind).toBe('stop')
   expect(await store.due(evening + 1)).toEqual([])
@@ -135,7 +134,7 @@ it('按自报条件收回约定。不会把写完认作已交，不动来源或�
       store,
       { ...message, id: status, text: status === 'finished' ? '写完了还没交' : '已交' },
       monday + 2,
-      async () => ({ date: false, item: 1, follow: { kind: 'report', status } }),
+      async () => ({ date: false, scope: 'current', follow: { kind: 'report', status } }),
     )
     expect(result.outcome.kind).toBe(status === 'finished' ? 'report' : 'stop')
     if (status === 'finished') expect(await store.due(evening)).toEqual([owner])
@@ -167,13 +166,13 @@ it('联系许可、原话证据、话题、时段、截止和模型格式不符�
       variant === 'time'
         ? { ...accept, follow: { ...accept.follow, timeQuote: '后天晚上' } }
         : variant === 'item'
-          ? { ...accept, item: 2 }
+          ? { ...accept, scope: 'other' }
           : variant === 'extra'
             ? { ...accept, read: true }
             : variant === 'bad'
               ? {}
               : variant === 'ambiguous'
-                ? { ...accept, item: null }
+                ? { ...accept, scope: 'unclear' }
                 : accept
     const result = await receive(store, message, monday, async () => decision)
     expect(result.reply).not.toContain('已安排')
@@ -194,7 +193,7 @@ it('已约定的事到点无需再请模型同意。计划中途改口、超过�
   await receive(store, { ...message, id: 'stop', text: '先别问了' }, evening, async () => ({
     date: false,
     follow: { kind: 'cancel' },
-    item: 1,
+    scope: 'current',
   }))
   expect(
     settle(pending!.state, (await store.load(owner)).book.facts, evening, new Map()).message,
@@ -224,14 +223,14 @@ it('提问日期只用已有证据，能看到应交、关闭和考核时间', a
   const result = await receive(store, { ...message, text: '到底哪天应交？' }, monday, async () => ({
     date: true,
     follow: { kind: 'none' },
-    item: 1,
+    scope: 'current',
   }))
   expect(result.reply).toMatch(/应交时间为.*18 09:00.*入口.*19 22:00.*考核.*17 12:00.*没有查新/)
   expect(await store.due(evening)).toEqual([])
 })
 
 it('实测只有十四次语义判断，不能把没有动作一律算对', async () => {
-  const ask = vi.fn(async () => ({ date: false, item: null, follow: { kind: 'none' } }))
+  const ask = vi.fn(async () => ({ date: false, scope: 'unclear', follow: { kind: 'none' } }))
   const rows = vi.fn()
   await directRequest(ask, rows)
   expect(ask).toHaveBeenCalledTimes(14)

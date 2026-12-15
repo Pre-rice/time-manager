@@ -110,7 +110,11 @@ describe.skipIf(!local)('隔离库的约定、唤醒与回执', () => {
         store,
         { ...message, owner, id: 'stop', text: '交过了' },
         evening,
-        async () => ({ date: false, item: 1, follow: { kind: 'report', status: 'submitted' } }),
+        async () => ({
+          date: false,
+          scope: 'current',
+          follow: { kind: 'report', status: 'submitted' },
+        }),
       )
       expect(result.outcome.kind).toBe('stop')
     } finally {

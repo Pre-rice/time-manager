@@ -14,7 +14,7 @@ export const message = {
 }
 export const accept = {
   date: false,
-  item: 1,
+  scope: 'current',
   follow: { kind: 'ask', timeQuote: '明晚', topic: 'finished', stop: 'submitted' },
 }
 

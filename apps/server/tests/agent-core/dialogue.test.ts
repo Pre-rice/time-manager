@@ -4,13 +4,13 @@ import { evening, memory, monday, accept } from './direct'
 import { courses, morning } from './dialogue'
 
 const turn = (id: string, text: string) => ({ owner: 'student', conversation: 'main', id, text })
-const date = { date: true, item: 1, follow: { kind: 'none' } }
+const date = { date: true, scope: 'current', follow: { kind: 'none' } }
 const change = (timeQuote: string | null) => ({
   date: false,
-  item: 1,
+  scope: 'current',
   follow: { kind: 'time', timeQuote },
 })
-const report = { date: false, item: 1, follow: { kind: 'report', status: 'finished' } }
+const report = { date: false, scope: 'current', follow: { kind: 'report', status: 'finished' } }
 
 it('不预填话题，改约只变时段，已回答的问题不再问，学校记录保持原样', async () => {
   const data = courses()
@@ -75,7 +75,7 @@ it('同编号不能换会话重放，其他会话、跨日或无关话题都不�
       await receive(store, turn('2', '讲个笑话'), monday + 1, async () => ({
         ...date,
         date: false,
-        item: null,
+        scope: 'unclear',
       }))
     const next = turn('3', '明晚问我有没有写完。')
     if (variant === 'conversation') next.conversation = 'second'
