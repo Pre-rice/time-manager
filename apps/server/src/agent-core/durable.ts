@@ -65,8 +65,13 @@ export async function receive(store: Store, input: Turn, now: number, ask: Ask) 
   const { revision, book } = await read(store, owner, now)
   const prior = existing(book, turn)
   if (prior) return prior
-  const outcome = await interpret(book.facts, book.prefs, now, turn, ask)
-  const receipt = { turn, at: now, outcome, reply: apply(book, outcome) }
+  const { answer, outcome } = await interpret(book.facts, book.prefs, now, turn, ask)
+  const receipt = {
+    turn,
+    at: now,
+    outcome,
+    reply: [answer, apply(book, outcome)].filter(Boolean).join('\n'),
+  }
   book.receipts.push(receipt)
   // 更新唤醒，不能等用户下次打开才发现约定。其余主动服务不在这个实验进程里执行。
   if (outcome.kind === 'add' || outcome.kind === 'stop') schedule(book, now)

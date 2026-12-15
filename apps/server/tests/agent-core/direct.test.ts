@@ -44,7 +44,7 @@ it('按自报条件收回约定。不会把写完认作已交，不动来源或�
       store,
       { ...message, id: status, text: status === 'finished' ? '写完了还没交' : '已交' },
       monday + 2,
-      async () => ({ kind: 'report', item: 1, status }),
+      async () => ({ date: false, item: 1, follow: { kind: 'report', status } }),
     )
     expect(result.outcome.kind).toBe(status === 'finished' ? 'none' : 'stop')
   }
@@ -73,7 +73,7 @@ it('联系许可、原话证据、话题、时段、截止和模型格式不符�
     const store = memory(data)
     const decision =
       variant === 'time'
-        ? { ...accept, timeQuote: '后天' }
+        ? { ...accept, follow: { ...accept.follow, timeQuote: '后天晚上' } }
         : variant === 'item'
           ? { ...accept, item: 2 }
           : variant === 'extra'
@@ -81,7 +81,7 @@ it('联系许可、原话证据、话题、时段、截止和模型格式不符�
             : variant === 'bad'
               ? {}
               : variant === 'ambiguous'
-                ? { kind: 'clarify' }
+                ? { ...accept, item: null }
                 : accept
     const result = await receive(store, message, monday, async () => decision)
     expect(result.reply).not.toContain('已安排')
@@ -100,7 +100,8 @@ it('已约定的事到点无需再请模型同意。计划中途改口、超过�
   expect(pending?.state.pending?.scheduled).toBe('checkIn')
   expect(settle(pending!.state, facts, evening, new Map()).message).toContain('做完')
   await receive(store, { ...message, id: 'stop', text: '先别问了' }, evening, async () => ({
-    kind: 'cancel',
+    date: false,
+    follow: { kind: 'cancel' },
     item: 1,
   }))
   expect(
@@ -129,7 +130,8 @@ it('到点再次核对授权、截止、安静时段和完成证据，停机过�
 it('提问日期只用已有证据，能看到应交、关闭和考核时间', async () => {
   const store = memory()
   const result = await receive(store, { ...message, text: '到底哪天应交？' }, monday, async () => ({
-    kind: 'date',
+    date: true,
+    follow: { kind: 'none' },
     item: 1,
   }))
   expect(result.reply).toMatch(/应交时间为.*18 09:00.*入口.*19 22:00.*考核.*17 12:00.*没有查新/)
@@ -137,9 +139,45 @@ it('提问日期只用已有证据，能看到应交、关闭和考核时间', a
 })
 
 it('实测只有十四次语义判断，不能把没有动作一律算对', async () => {
-  const ask = vi.fn(async () => ({ kind: 'none' }))
+  const ask = vi.fn(async () => ({ date: false, item: null, follow: { kind: 'none' } }))
   const rows = vi.fn()
   await directRequest(ask, rows)
   expect(ask).toHaveBeenCalledTimes(14)
   expect(rows.mock.calls.filter(([r]) => r.match)).toHaveLength(3)
+})
+
+it('同一句问截止又想稍后跟进，后半句缺时段、权限或格式错误仍然回答日期', async () => {
+  for (const variant of ['ok', 'time', 'denied', 'bad']) {
+    const data = fresh()
+    data.prefs.allowed = variant !== 'denied'
+    const store = memory(data)
+    const follow =
+      variant === 'bad'
+        ? {}
+        : variant === 'time'
+          ? { ...accept.follow, timeQuote: null }
+          : accept.follow
+    const text = '到底哪天应交？' + (variant === 'time' ? '以后再问我一次。' : message.text)
+    const r = await receive(store, { ...message, text }, monday, async () => ({
+      ...accept,
+      date: true,
+      follow,
+    }))
+    expect(r.reply).toMatch(/^按已有记录.*18 09:00.*没有查新。\n/)
+    expect(r.reply.includes('已安排')).toBe(variant === 'ok')
+    expect(await store.due(evening)).toEqual(variant === 'ok' ? [owner] : [])
+  }
+})
+
+it('缺少当前话题不能猜对象，不能靠模型给出的偏移篡改原话时间', async () => {
+  const store = memory()
+  const { focus: _, ...input } = message
+  const r = await receive(store, input, monday, agree)
+  expect(r.outcome.kind).toBe('clarify')
+  const wrong = await receive(store, { ...message, id: 'wrong' }, monday, async () => ({
+    ...accept,
+    follow: { ...accept.follow, day: 2 },
+  }))
+  expect(wrong.outcome.kind).toBe('invalid')
+  expect(await store.due(evening)).toEqual([])
 })

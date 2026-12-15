@@ -13,13 +13,9 @@ export const message = {
   text: '明晚问我一次写完没，之前我说交了就别问，不要去查平台。',
 }
 export const accept = {
-  kind: 'ask',
+  date: false,
   item: 1,
-  day: 1,
-  part: 'evening',
-  timeQuote: '明晚',
-  topic: 'finished',
-  stop: 'submitted',
+  follow: { kind: 'ask', timeQuote: '明晚', topic: 'finished', stop: 'submitted' },
 }
 
 export function fresh(owner = message.owner): Book {
