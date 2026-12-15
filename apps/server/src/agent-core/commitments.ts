@@ -15,6 +15,7 @@ export type Invitation = {
   until: number
   timeZone: string
   when: 'conversation' | 'free'
+  after?: { matterId: string; event: 'deadline' | 'completion' }
   acceptance?: { turn: string; text: string; at: number }
 }
 
@@ -140,6 +141,28 @@ export function outstanding(state: State, facts: Snapshot, now: number) {
   return open
 }
 
+// 条件跟随同一事项的最新记录。已从待办中消失，不代表截止已过或已经完成。
+export function invitationCondition(facts: Snapshot, i: Invitation, now: number) {
+  const { after } = i
+  if (!after) return { ready: true }
+  const item = facts.matters.find((m) => m.id === after.matterId)
+  if (!item) return { ready: false }
+  if (after.event === 'completion')
+    return item.done
+      ? { ready: true, evidence: '「' + item.title + '」已记为完成' }
+      : { ready: false }
+  // 试排会取应交与入口关闭的较早者。本人指定的截止时间只认应交。
+  const source = item.submission
+  if (source && (source.unavailable || source.checked === null)) return { ready: false }
+  const due = source ? source.due : item.due
+  if (due === null) return { ready: false }
+  if (now < due) return { ready: false, next: due }
+  const time = createBusinessTimeZone(i.timeZone)
+    .format(new Date(due * 60000))
+    .slice(0, 16)
+  return { ready: true, evidence: '「' + item.title + '」已到截止时间 ' + time }
+}
+
 // 试排只用于证明可行。给下一步留出时间后，所有有截止的已知工作仍需排得下。
 // 有用时或进度缺口就先不主动建议。空档不等于本人有精力。
 export function opportunity(
@@ -150,6 +173,7 @@ export function opportunity(
   future = false,
 ): (Period & { minutesToLatestStart?: number }) | undefined {
   if (
+    !invitationCondition(facts, i, now).ready ||
     capacity.unknown.length ||
     capacity.unverified.length ||
     capacity.unplaceable.length ||

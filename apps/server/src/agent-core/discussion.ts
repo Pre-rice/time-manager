@@ -19,8 +19,28 @@ export function discuss(state: State, current: Snapshot, now: number, terms: Ter
     .slice(0, 16)
   const scope =
     when === 'free' ? '有合适的空档时主动叫你一次' : '只在你来聊时顺带提一次，不主动联系'
-  const original = `「${matter.title}」的下一步是${step}，预计 ${minutes} 分钟。在 ${end}（${timeZone}）之前，${scope}。这样可以吗？`
-  const invitation = { id, matterId, step, minutes, until, timeZone, when, original }
+  const after = structuredClone(terms.after)
+  let condition = ''
+  if (after) {
+    const item = current.matters.find((m) => m.id === after.matterId)
+    if (!item) throw new Error('无法核对邀请的前置事项')
+    condition =
+      after.event === 'completion'
+        ? `等「${item.title}」确认完成后，`
+        : `等「${item.title}」到截止时间后（改期就按新时间，提前做完也等到那时），`
+  }
+  const original = `「${matter.title}」的下一步是${step}，预计 ${minutes} 分钟。在 ${end}（${timeZone}）之前，${condition}${scope}。这样可以吗？`
+  const invitation = {
+    id,
+    matterId,
+    step,
+    minutes,
+    until,
+    timeZone,
+    when,
+    original,
+    ...(after && { after }),
+  }
   check(state, { ...current, invitations: [...(current.invitations ?? []), invitation] }, now)
   const version = current.version + 1
   return { ...current, version, discussion: { version, shownAt: now, terms: invitation } }

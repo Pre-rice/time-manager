@@ -1,6 +1,7 @@
 import { answerDiscussion, discuss } from '../../src/agent-core/discussion'
 import { receive, wake, wakeAt, type Book, type Store } from '../../src/agent-core/durable'
 import type { Ask } from '../../src/agent-core/agreements'
+import type { Invitation } from '../../src/agent-core/commitments'
 import { fresh, monday, memory } from './direct'
 import { at } from './week'
 import { z } from 'zod'
@@ -10,7 +11,7 @@ export const gap = at(2, 21, 15)
 export const student = 'student'
 
 // 论文只等提交。演示要在今晚九点前做完，另有一份本人原样接受的目标邀请。
-export async function night(owner = student, start = warning) {
+export async function night(owner = student, start = warning, after?: Invitation['after']) {
   const book = fresh(owner)
   const { state, facts, prefs } = book
   prefs.periods = [{ part: 'evening', start, end: at(2, 20, 30) }]
@@ -30,6 +31,7 @@ export async function night(owner = student, start = warning) {
     { start: gap, end: gap + 30 },
   ]
   const terms = {
+    ...(after && { after }),
     matterId: 'audio',
     when: 'free' as const,
     minutes: 20,

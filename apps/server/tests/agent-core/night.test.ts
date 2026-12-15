@@ -18,6 +18,66 @@ import { mixed, scheduled } from './priorities'
 
 const yes = async () => ({ picks: [1], reason: '适合接续' })
 
+it('原样同意的邀请条件随事项核对。永远同意的模型也不能提前叫人', async () => {
+  for (const event of ['completion', 'deadline'] as const) {
+    for (const done of [true, false]) {
+      const data = await night(student, warning, { matterId: 'talk', event })
+      data.facts.matters[1]!.done = done
+      const ask = vi.fn(async (_system: string, prompt: string) => {
+        const offer = JSON.parse(prompt).选项[0]
+        expect(offer.本项约定).toContain(event === 'deadline' ? '提前做完也等到那时' : '确认完成')
+        expect(offer.本项条件依据).toContain(event === 'deadline' ? '21:00' : '已记为完成')
+        return yes()
+      })
+      const { book } = await runNight(data, ask)
+      const expected = event === 'deadline' ? [gap] : done ? [at(2, 19)] : []
+      expect(ask).toHaveBeenCalledTimes(expected.length)
+      expect(book.state.contacts.filter((c) => c.invitation).map((c) => c.at)).toEqual(expected)
+    }
+  }
+})
+
+it('提前做完且截止改到空档中间，按新时间唤醒。撤销依据后不沿用旧提议', async () => {
+  const data = await night(student, warning, { matterId: 'talk', event: 'deadline' })
+  const store = memory(data)
+  await arrange(store)
+  await wake(store, student, warning)
+  const { book, revision } = await store.load(student)
+  const change = at(2, 19, 15)
+  Object.assign(book.facts.matters[1]!, { done: true, due: change })
+  book.facts.version++
+  await store.save(student, revision, book)
+  await wake(store, student, warning + 1, yes)
+  expect(await store.due(change - 1)).toEqual([])
+  expect(await store.due(change)).toEqual([student])
+  const before = (await store.load(student)).book
+  const turn = await review(before.state, before.facts, change, async () => ({
+    kind: 'offer',
+    index: 0,
+  }))
+  expect(turn?.state.pending?.action.kind).toBe('invite')
+  before.facts.matters[1]!.due = null
+  expect(settle(turn!.state, before.facts, change, new Map()).message).toBeUndefined()
+  expect(await wake(store, student, change, yes)).toContain('19:15')
+})
+
+it('入口关闭早于应交时不拿关门时间当截止。来源不可用或事项已移除也不猜', async () => {
+  for (const variant of ['lock', 'missing', 'unavailable']) {
+    const data = await night(student, warning, { matterId: 'report', event: 'deadline' })
+    const report = data.facts.matters[0]!
+    report.done = true
+    report.due = warning
+    report.submission!.due = gap
+    report.submission!.lock = warning
+    if (variant === 'missing') data.facts.matters.shift()
+    if (variant === 'unavailable') report.submission!.unavailable = true
+    const { book } = await runNight(data, yes)
+    expect(book.state.contacts.filter((c) => c.invitation).map((c) => c.at)).toEqual(
+      variant === 'lock' ? [gap] : [],
+    )
+  }
+})
+
 it('论文询问不能挤掉更早的演示提醒。同刻合并，错开分别兑现，模型离线不丢约定', async () => {
   for (const delay of [0, 90]) {
     const { sent, book } = await runNight(await night(student, warning + delay))

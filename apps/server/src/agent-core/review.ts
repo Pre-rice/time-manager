@@ -4,6 +4,7 @@ import { z } from 'zod'
 import { assess } from './availability'
 import {
   invitationKey,
+  invitationCondition,
   invitationText,
   noticeKey,
   previousNotice,
@@ -37,7 +38,7 @@ export { settle, margin, type Snapshot, type State, type Action } from './action
 
 // 提议方只获得可选择的内容。名单、授权标识和实际动作保留在回顾内部。
 export type Offer = {
-  invitation?: { minutesToLatestStart: number | undefined }
+  invitation?: { minutesToLatestStart: number | undefined; evidence: string | undefined }
   matterId: string
   description: string
   agreement: string
@@ -100,6 +101,12 @@ function nextReview(state: State, { now, facts, capacity }: Context) {
       !facts.matters.some((m) => m.id === i.matterId && active(m, now))
     )
       continue
+    const condition = invitationCondition(facts, i, now)
+    if (!condition.ready) {
+      if (condition.next !== undefined && condition.next < i.until)
+        consider(condition.next, '邀请约定的截止时间')
+      continue
+    }
     const slot = opportunity(facts, now, capacity, i, true)
     if (slot) consider(slot.start, '出现可以接续的空档')
   }
@@ -265,7 +272,10 @@ function includeInvitations(state: State, context: Context, actions: Action[]) {
     actions.push(action)
     context.offers.push({
       matterId: i.matterId,
-      invitation: { minutesToLatestStart: slot.minutesToLatestStart },
+      invitation: {
+        minutesToLatestStart: slot.minutesToLatestStart,
+        evidence: invitationCondition(facts, i, now).evidence,
+      },
       agreement: i.original,
       description: invitationText(i, slot.start, title),
     })

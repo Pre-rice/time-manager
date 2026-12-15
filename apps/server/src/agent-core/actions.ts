@@ -155,6 +155,10 @@ export function check(state: State, facts: Snapshot, now: number) {
       !i.original.trim() ||
       !i.step.trim() ||
       !i.timeZone.trim() ||
+      (i.after &&
+        (!i.after.matterId.trim() ||
+          i.after.matterId === i.matterId ||
+          !['deadline', 'completion'].includes(i.after.event))) ||
       (i.when !== 'conversation' && i.when !== 'free') ||
       !Number.isSafeInteger(i.minutes) ||
       i.minutes <= 0 ||
