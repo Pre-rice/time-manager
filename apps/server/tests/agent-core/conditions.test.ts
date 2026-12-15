@@ -1,0 +1,226 @@
+import { expect, it, vi } from 'vitest'
+import { invitationCondition } from '../../src/agent-core/commitments'
+import { discuss, answerDiscussion } from '../../src/agent-core/discussion'
+import { receive, resume, wake, type Store } from '../../src/agent-core/durable'
+import { advance, choose, conditions, late, project, tomorrow } from './conditions'
+import { evening, memory, monday } from './direct'
+import { arrange, night, warning } from './night'
+import { paper } from './priorities'
+import { at } from './week'
+
+const owner = 'first'
+const deadline = '这次毕业短片等期末论文截止后再说。'
+const timing = (event: string, range = 'once', rangeQuote: string | null = null) => ({
+  kind: 'timing',
+  range,
+  rangeQuote,
+  event,
+})
+const finished = { kind: 'report', status: 'finished' }
+const submitted = { kind: 'report', status: 'submitted' }
+const interpret = (follow: unknown) => ({ date: false, scope: 'current', follow })
+function say(store: Store, text: string, follow: unknown, now = monday + 1, focus?: string) {
+  return receive(
+    store,
+    { owner, conversation: 'main', id: String(now), text, ...(focus && { focus }) },
+    now,
+    async () => interpret(follow),
+  )
+}
+
+it('七段合成对话核对保存的原话、依赖事项及每一次实际联系，不把安静误算为理解', async () => {
+  const answers = [
+    timing('deadline'),
+    finished,
+    timing('reported'),
+    finished,
+    timing('platform'),
+    submitted,
+    timing('deadline', 'ongoing', '以后'),
+    timing('pause', 'today', '今天'),
+    timing('deadline'),
+    timing('reported'),
+    { kind: 'ask', topic: 'submitted', stop: 'none', timeQuote: '明晚' },
+    submitted,
+    { kind: 'retract', restore: true },
+    { kind: 'none' },
+  ]
+  const results = vi.fn()
+  await conditions(async (system, input) => {
+    expect(system + input).not.toMatch(
+      /first|second|wanted|expected|once\.deadline|report\.submitted/,
+    )
+    return interpret(answers.shift())
+  }, results)
+  expect(answers).toHaveLength(0)
+  expect(results.mock.calls.map(([row]) => row)).toEqual(
+    Array(7).fill(expect.objectContaining({ match: true })),
+  )
+  results.mockClear()
+  await conditions(async () => interpret({ kind: 'none' }), results)
+  expect(results.mock.calls.map(([row]) => row.match)).toEqual([
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    true,
+  ])
+})
+
+it('同一目标可以再约一次，只有长期条件跟随下一次邀请。原邀请不能被覆盖或再发', async () => {
+  const store = memory(await project())
+  await say(store, '以后毕业短片等我说期末论文写完。', timing('reported', 'ongoing', '以后'))
+  await say(store, deadline, timing('deadline'), monday + 2)
+  const { book: old } = await store.load(owner)
+  const terms = {
+    matterId: 'film',
+    step: '剪辑第二段',
+    minutes: 20,
+    when: 'free' as const,
+    timeZone: old.prefs.timeZone,
+    until: at(4, 0),
+  }
+  expect(() => discuss(old.state, old.facts, monday + 3, terms)).toThrow('原邀请仍有效')
+  expect((await advance(store, owner, monday + 3, late)).map(([t]) => t)).toEqual([late])
+  const { book } = await store.load(owner)
+  const proposal = discuss(book.state, book.facts, late + 1, terms)
+  const next = proposal.discussion!.terms
+  expect(next.original).toContain('以后毕业短片')
+  expect(next.original).not.toContain(deadline)
+  expect(next.id).not.toBe(book.state.contacts[0]!.invitation)
+  book.facts = (
+    await answerDiscussion(
+      book.state,
+      proposal,
+      late + 2,
+      { owner, id: 'again', text: '好', replyTo: next.id },
+      terms,
+      async () => ({ answer: 'accept' }),
+    )
+  ).facts
+  const renewed = memory(book)
+  expect(await advance(renewed, owner, late + 3)).toEqual([])
+  await say(renewed, '期末论文写完了', finished, tomorrow + 1)
+  expect(await wake(renewed, owner, tomorrow + 2, choose)).toContain('剪辑第二段')
+  expect((await renewed.load(owner)).book.state.contacts.map((c) => c.invitation)).toEqual([
+    book.state.contacts[0]!.invitation,
+    next.id,
+  ])
+  await say(
+    renewed,
+    '以后毕业短片不再按刚才的偏好来。',
+    timing('forget', 'ongoing', '以后'),
+    tomorrow + 3,
+  )
+  expect((await renewed.load(owner)).book.facts.timings?.some((r) => r.range === 'ongoing')).toBe(
+    false,
+  )
+})
+
+it('时区当天结束后恢复长期约定，依赖事项改期后继续等到新截止', async () => {
+  const store = memory(await project())
+  await say(store, '以后毕业短片等期末论文截止。', timing('deadline', 'ongoing', '以后'))
+  await say(store, '今天别提毕业短片。', timing('pause', 'today', '今天'), at(2, 16))
+  const { book, revision } = await store.load(owner)
+  expect(book.facts.timings?.at(-1)?.until).toBe(at(3, 0))
+  book.facts.matters[0] = { ...paper({ due: tomorrow + 10 }), remaining: [] }
+  book.facts.version++
+  await store.save(owner, revision, book)
+  expect((await advance(store, owner, evening, tomorrow + 15)).map(([t]) => t)).toEqual([
+    tomorrow + 10,
+  ])
+})
+
+it('平台已交必须有对应来源，手动完成、自报、未来、不可读和重新开放均不能冒充', async () => {
+  const store = memory(await project())
+  await say(store, '毕业短片等期末论文平台显示提交。', timing('platform'))
+  await say(store, '期末论文交完了。', submitted, monday + 2)
+  const {
+    book: { facts },
+  } = await store.load(owner)
+  const ready = () => invitationCondition(facts, facts.invitations![0]!, evening)
+  facts.matters[0]!.done = true
+  expect(ready().ready).toBe(false)
+  facts.matters[0] = paper({ completed: true })
+  expect(ready().evidence).toContain('eLearning')
+  const source = facts.matters[0].submission!
+  source.unavailable = true
+  expect(ready().ready).toBe(false)
+  source.unavailable = false
+  source.checked = evening + 1
+  expect(ready().ready).toBe(false)
+  facts.matters[0] = paper()
+  expect(ready().ready).toBe(false)
+})
+
+it('不能用猜的范围、过往话题或任意依赖写入偏好，页面明确指向目标时可以点名依赖', async () => {
+  const store = memory(await project())
+  expect((await say(store, deadline, timing('deadline', 'ongoing', '以后'))).outcome.kind).toBe(
+    'clarify',
+  )
+  expect(
+    (await say(store, '等期末论文截止后再说', timing('deadline'), monday + 2, 'film')).outcome.kind,
+  ).toBe('timing')
+  expect(
+    (await say(store, '毕业短片等我说做完再提', timing('reported'), at(2, 9))).outcome.kind,
+  ).toBe('clarify')
+  expect((await store.load(owner)).book.facts.timings).toMatchObject([
+    { range: 'once', wait: { event: 'deadline', matterId: 'report' } },
+  ])
+})
+
+it('理解双事项消息失败，仍要按时提醒第三件事，次日恢复不能套用昨天的暂停', async () => {
+  const store = memory(await night(owner))
+  const result = await say(store, '今天先别提校园声音档案，期末论文还没交。', {}, warning - 1)
+  expect(result.outcome.kind).toBe('invalid')
+  expect(await wake(store, owner, warning)).toContain('演示')
+  expect(
+    (await resume(store, owner, at(3, 1), async () => interpret(timing('pause', 'today', '今天'))))
+      ?.outcome.kind,
+  ).toBe('clarify')
+  expect((await store.load(owner)).book.facts.timings).toBeUndefined()
+})
+
+it.each([false, true])('撤回进度不能凭空恢复已结束的询问，撤权为 %s', async (revoked) => {
+  const store = memory(await project())
+  await arrange(store, owner)
+  await say(store, '期末论文已经交了。', submitted, monday + 2)
+  if (revoked) {
+    const { book, revision } = await store.load(owner)
+    book.prefs.allowed = false
+    book.facts.version++
+    await store.save(owner, revision, book)
+  }
+  await say(store, '我说错了期末论文没交。', { kind: 'retract', restore: revoked }, monday + 3)
+  const { book } = await store.load(owner)
+  expect(book.facts.progress).toEqual([])
+  expect(book.facts.checkIns).toEqual([])
+})
+
+it('先报写完再报提交仍有两条独立依据。改口只撤回最后一条，新增工作不能借旧报告放行', async () => {
+  const store = memory(await project())
+  await say(store, '毕业短片等我说期末论文写完。', timing('reported'))
+  await say(store, '期末论文写完了。', finished, monday + 2)
+  await say(store, '期末论文交了。', submitted, monday + 3)
+  const {
+    book: { facts },
+  } = await store.load(owner)
+  const ready = () => invitationCondition(facts, facts.invitations![0]!, evening).ready
+  expect(ready()).toBe(true)
+  facts.matters[0]!.remaining = [{ id: 'extra', minutes: 10, stage: 'work' }]
+  expect(ready()).toBe(false)
+  await say(store, '说错了，期末论文还没交。', { kind: 'retract', restore: false }, monday + 4)
+  expect((await store.load(owner)).book.facts.progress).toMatchObject([{ status: 'finished' }])
+})
+
+it('一次暂停撤掉后仍须满足原邀请的前提，未授权新的主动联系', async () => {
+  const data = await project()
+  data.facts.invitations![0]!.after = { event: 'completion', matterId: 'report' }
+  const store = memory(data)
+  await say(store, '这次毕业短片先别说。', timing('pause'))
+  await say(store, '取消毕业短片这次的暂停。', timing('forget'), monday + 2)
+  expect((await store.load(owner)).book.facts.timings).toEqual([])
+  expect(await advance(store, owner, monday + 3)).toEqual([])
+})

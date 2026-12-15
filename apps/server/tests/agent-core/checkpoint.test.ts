@@ -7,6 +7,7 @@ import { generateDrizzleJson, generateMigration } from 'drizzle-kit/api'
 import { receive, wake } from '../../src/agent-core/durable'
 import { accept, message, fresh, monday, evening } from './direct'
 import { courses, morning } from './dialogue'
+import { advance, late, project } from './conditions'
 import { checkpoint } from './checkpoint'
 import { arrange, night, warning } from './night'
 import { outstanding } from '../../src/agent-core/commitments'
@@ -185,4 +186,40 @@ describe.skipIf(!local)('隔离库的约定、唤醒与回执', () => {
     expect(await restart(warning + 2)).toEqual([])
     expect((await store.load(owner)).book.state.contacts).toHaveLength(2)
   }, 30000)
+  it('同库两人、同名同编号事项和相同进度，按各自约定选不同空档', async () => {
+    const { store } = db
+    for (const owner of ['deadline', 'reported']) {
+      await db.seed(await project(owner))
+      const text =
+        owner === 'deadline'
+          ? '毕业短片等期末论文截止后再叫我。'
+          : '毕业短片等我说期末论文做完再提。'
+      await receive(store, { owner, id: 'rule', text }, monday + 1, async () => ({
+        scope: 'current',
+        date: false,
+        follow: { kind: 'timing', range: 'once', rangeQuote: null, event: owner },
+      }))
+      await receive(
+        store,
+        { owner, id: 'report', text: '期末论文写完了。' },
+        monday + 2,
+        async () => ({
+          scope: 'current',
+          date: false,
+          follow: { kind: 'report', status: 'finished' },
+        }),
+      )
+    }
+    const times = await Promise.all(
+      ['deadline', 'reported'].map(async (owner) => {
+        expect(await store.due(monday + 3)).toContain(owner)
+        const sent = await advance(store, owner, monday + 3)
+        const { book } = await store.load(owner)
+        expect(book.facts.timings).toMatchObject([{ wait: { event: owner, matterId: 'report' } }])
+        expect(book.state.contacts).toHaveLength(1)
+        return sent.map(([at]) => at)
+      }),
+    )
+    expect(times).toEqual([[late], [evening]])
+  })
 })

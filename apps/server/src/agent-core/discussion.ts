@@ -3,7 +3,8 @@ import { createBusinessTimeZone } from '@tm/shared'
 import { z } from 'zod'
 import { check, type Snapshot, type State } from './actions'
 import type { Ask } from './agreements'
-import type { Exchange, Invitation } from './commitments'
+import { outstanding, type Exchange, type Invitation } from './commitments'
+import { currentTiming } from './timing'
 
 type Terms = Omit<Invitation, 'id' | 'original' | 'acceptance'>
 
@@ -14,6 +15,12 @@ export function discuss(state: State, current: Snapshot, now: number, terms: Ter
   const { matterId, step, minutes, until, timeZone, when } = terms
   const matter = current.matters.find((m) => m.id === matterId && !m.done)
   if (!matter || until <= now) throw new Error('无法就这一步继续商议')
+  if (
+    outstanding(state, current, now).some(
+      (o) => o.matterId === matterId && o.purpose === '提议下一步',
+    )
+  )
+    throw new Error('原邀请仍有效，不能另约一次')
   const end = createBusinessTimeZone(timeZone)
     .format(new Date(until * 60000))
     .slice(0, 16)
@@ -29,7 +36,9 @@ export function discuss(state: State, current: Snapshot, now: number, terms: Ter
         ? `等「${item.title}」确认完成后，`
         : `等「${item.title}」到截止时间后（改期就按新时间，提前做完也等到那时），`
   }
-  const original = `「${matter.title}」的下一步是${step}，预计 ${minutes} 分钟。在 ${end}（${timeZone}）之前，${condition}${scope}。这样可以吗？`
+  const preference = currentTiming(current, { id, matterId }, now)
+  const remembered = preference ? `仍按你说的「${preference.original}」来选时间。` : ''
+  const original = `「${matter.title}」的下一步是${step}，预计 ${minutes} 分钟。在 ${end}（${timeZone}）之前，${condition}${scope}。${remembered}这样可以吗？`
   const invitation = {
     id,
     matterId,
@@ -41,9 +50,14 @@ export function discuss(state: State, current: Snapshot, now: number, terms: Ter
     original,
     ...(after && { after }),
   }
-  check(state, { ...current, invitations: [...(current.invitations ?? []), invitation] }, now)
+  check(state, { ...current, invitations: replacing(current, invitation) }, now)
   const version = current.version + 1
   return { ...current, version, discussion: { version, shownAt: now, terms: invitation } }
+}
+
+// 直到本人答应下一次邀请才替换已结束的约定。旧联系仍按原编号留在记录中。
+function replacing(facts: Snapshot, next: Invitation) {
+  return [...(facts.invitations ?? []).filter((i) => i.matterId !== next.matterId), next]
 }
 
 const decision = z.strictObject({ answer: z.enum(['accept', 'decline', 'revise', 'unclear']) })
@@ -83,10 +97,7 @@ export async function answerDiscussion(
   if (answer === 'accept') {
     if (allowed?.matterId !== terms.matterId || allowed.when !== terms.when)
       return { facts, result: 'needsPermission' }
-    facts.invitations = [
-      ...(facts.invitations ?? []),
-      { ...terms, acceptance: { turn: id, text, at: now } },
-    ]
+    facts.invitations = replacing(facts, { ...terms, acceptance: { turn: id, text, at: now } })
     check(state, facts, now)
   }
   delete facts.discussion

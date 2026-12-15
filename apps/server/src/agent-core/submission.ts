@@ -6,6 +6,7 @@ export type Submission = {
   courseId: string
   assignmentId: string
   checked: number | null
+  submitted: boolean
   unavailable: boolean
   due: number | null
   lock: number | null
@@ -41,7 +42,17 @@ export function coursework(item: Omit<Matter, 'due' | 'submission'>, evidence: E
     ...item,
     due: limit,
     done: item.done || assignment?.completed === true,
-    submission: { courseId, assignmentId, checked, unavailable, due, lock, assessment, intended },
+    submission: {
+      courseId,
+      assignmentId,
+      checked,
+      submitted: assignment?.completed === true,
+      unavailable,
+      due,
+      lock,
+      assessment,
+      intended,
+    },
   }
 }
 

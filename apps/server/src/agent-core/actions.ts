@@ -16,6 +16,7 @@ import { assess, remainingWork, type Calendar, type Matter, type Period } from '
 import { assigned, noticeAction, quote, type Watch } from './agreements'
 import { describeSubmission } from './submission'
 import { checkInText, type CheckIn } from './checkIn'
+import type { Timing } from './timing'
 
 // 版本由事实提供方递增，包括授权、偏好及日历的改变。模型无权写入。
 export type Snapshot = Calendar & {
@@ -29,6 +30,7 @@ export type Snapshot = Calendar & {
   awaiting?: string[]
   wishes: string[]
   invitations?: Invitation[]
+  timings?: Timing[]
   discussion?: Discussion
   limits?: Limit[]
   // 本人已同意将未转达的普通通知并入这一次简报。窗口由调用方按本人的约定给出。

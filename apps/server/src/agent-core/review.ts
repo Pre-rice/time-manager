@@ -2,6 +2,7 @@ import { createBusinessTimeZone } from '@tm/shared'
 import { createHash } from 'node:crypto'
 import { z } from 'zod'
 import { assess } from './availability'
+import { currentTiming } from './timing'
 import {
   invitationKey,
   invitationCondition,
@@ -101,9 +102,12 @@ function nextReview(state: State, { now, facts, capacity }: Context) {
       !facts.matters.some((m) => m.id === i.matterId && active(m, now))
     )
       continue
+    const timing = currentTiming(facts, i, now)
+    if (timing?.until !== undefined && timing.until < i.until)
+      consider(timing.until, '今天的例外结束')
     const condition = invitationCondition(facts, i, now)
     if (!condition.ready) {
-      if (condition.next !== undefined && condition.next < i.until)
+      if ('next' in condition && condition.next !== undefined && condition.next < i.until)
         consider(condition.next, '邀请约定的截止时间')
       continue
     }

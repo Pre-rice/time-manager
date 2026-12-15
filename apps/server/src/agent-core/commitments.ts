@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto'
 import { createBusinessTimeZone } from '@tm/shared'
 import { z } from 'zod'
-import { assess, type Period } from './availability'
+import { assess, remainingWork, type Period } from './availability'
+import { currentTiming, type Timing } from './timing'
 import type { Snapshot, State } from './actions'
 import { assigned, type Watch } from './agreements'
 
@@ -143,21 +144,52 @@ export function outstanding(state: State, facts: Snapshot, now: number) {
 
 // 条件跟随同一事项的最新记录。已从待办中消失，不代表截止已过或已经完成。
 export function invitationCondition(facts: Snapshot, i: Invitation, now: number) {
-  const { after } = i
-  if (!after) return { ready: true }
+  const preference = currentTiming(facts, i, now)
+  const evidence: string[] = []
+  for (const after of [i.after, preference?.wait]) {
+    if (!after) continue
+    const result = checkCondition(facts, after, now, i.timeZone)
+    if (!result.ready) return result
+    if (result.evidence) evidence.push(result.evidence)
+  }
+  return { ready: true, ...(evidence.length && { evidence: evidence.join('。') }) }
+}
+
+function checkCondition(
+  facts: Snapshot,
+  after: Timing['wait'] | NonNullable<Invitation['after']>,
+  now: number,
+  timeZone: string,
+) {
+  if (after.event === 'pause') return { ready: false }
   const item = facts.matters.find((m) => m.id === after.matterId)
   if (!item) return { ready: false }
   if (after.event === 'completion')
     return item.done
       ? { ready: true, evidence: '「' + item.title + '」已记为完成' }
       : { ready: false }
-  // 试排会取应交与入口关闭的较早者。本人指定的截止时间只认应交。
+  if (after.event === 'reported') {
+    const report = facts.progress?.find((p) => p.matterId === item.id && p.status === 'finished')
+    if (
+      !report ||
+      report.at > now ||
+      remainingWork({ ...facts, progress: [report] }, item)?.some((b) => b.stage !== 'submission')
+    )
+      return { ready: false }
+    return { ready: true, evidence: '本人说「' + item.title + '」做完了' }
+  }
   const source = item.submission
-  if (source && (source.unavailable || source.checked === null)) return { ready: false }
+  if (source && (source.unavailable || source.checked === null || source.checked > now))
+    return { ready: false }
+  if (after.event === 'platform')
+    return source?.submitted
+      ? { ready: true, evidence: 'eLearning 记录显示「' + item.title + '」已交' }
+      : { ready: false }
+  // 试排会取应交与入口关闭的较早者。本人指定的截止时间只认应交。
   const due = source ? source.due : item.due
   if (due === null) return { ready: false }
   if (now < due) return { ready: false, next: due }
-  const time = createBusinessTimeZone(i.timeZone)
+  const time = createBusinessTimeZone(timeZone)
     .format(new Date(due * 60000))
     .slice(0, 16)
   return { ready: true, evidence: '「' + item.title + '」已到截止时间 ' + time }

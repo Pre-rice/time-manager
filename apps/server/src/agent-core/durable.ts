@@ -2,7 +2,7 @@ import { createBusinessTimeZone } from '@tm/shared'
 import type { Ask } from './agreements'
 import { outstanding, type Exchange } from './commitments'
 import { active, check, contactLimit, type Snapshot, type State } from './actions'
-import { interpret, targetOf, type Outcome, type Preferences } from './checkIn'
+import { interpret, references, type CheckIn, type Outcome, type Preferences } from './checkIn'
 import { review, settle } from './review'
 import { deliberate } from './deliberate'
 import { remainingWork } from './availability'
@@ -16,6 +16,7 @@ type Incoming = {
 }
 type Receipt = Incoming & {
   outcome: Outcome
+  stopped?: CheckIn
   reply: string
   matterId?: string
   contactCount: number
@@ -84,8 +85,45 @@ function statement({ turn, quoted }: Incoming) {
   return { id, text, ...(focus && { focus }) }
 }
 
-function apply(book: Book, outcome: Outcome, first: Incoming, matterId?: string) {
+function apply(book: Book, outcome: Outcome, first: Incoming, now: number, matterId?: string) {
   const { facts, prefs } = book
+  if (outcome.kind === 'timing') {
+    const { rule, range, invitation } = outcome
+    facts.timings = (facts.timings ?? []).filter(
+      (r) =>
+        r.goal !== matterId ||
+        r.range !== range ||
+        (range === 'once' && r.invitation !== invitation),
+    )
+    if (rule) facts.timings.push(rule)
+    facts.version++
+    return outcome.reply
+  }
+  if (outcome.kind === 'retract') {
+    const receipt = book.receipts.find((r) => r.turn.id === outcome.turn && r.matterId === matterId)
+    const q = receipt?.stopped
+    const restore =
+      outcome.restore &&
+      q &&
+      receipt.version + 1 === facts.version &&
+      receipt === book.receipts.at(-1) &&
+      !!first.turn.conversation?.trim() &&
+      first.turn.conversation === receipt.turn.conversation &&
+      (facts.quietUntil ?? now) < q.end &&
+      prefs.allowed &&
+      !q.needsTime &&
+      q.end > now &&
+      !facts.checkIns?.some((old) => old.matterId === matterId) &&
+      facts.matters.some((m) => m.id === matterId && active(m, now)) &&
+      !book.state.contacts.some((c) => c.checkIn === q.id)
+    facts.progress = facts.progress?.filter((p) => p.turn !== outcome.turn) ?? []
+    facts.version++
+    if (restore) facts.checkIns = [...(facts.checkIns ?? []), q]
+    return (
+      '已撤回上次自报的进度，按现有记录重新看时间。' +
+      (restore ? '会按原约定问一次。' : outcome.restore ? '未能恢复原询问，其他约定不变。' : '')
+    )
+  }
   // 回答约好的问题和更新工作量可以同时发生。恢复旧消息不能抹掉收件后追加的工作。
   if (
     matterId &&
@@ -100,7 +138,6 @@ function apply(book: Book, outcome: Outcome, first: Incoming, matterId?: string)
           outcome.basis === 'submitted' || b.stage === 'work' || (!b.stage && !item.submission),
       ) ?? []
     facts.progress = [
-      ...(facts.progress ?? []).filter((p) => p.matterId !== matterId),
       {
         matterId,
         turn: first.turn.id,
@@ -108,6 +145,11 @@ function apply(book: Book, outcome: Outcome, first: Incoming, matterId?: string)
         status: outcome.basis,
         blocks: structuredClone(blocks),
       },
+      // 后来报已交，不会抹掉之前亲口报过的写完。试排仍只用最新一条。
+      ...(facts.progress ?? []).filter(
+        (p) =>
+          p.matterId !== matterId || (outcome.basis === 'submitted' && p.status === 'finished'),
+      ),
     ]
     if (outcome.kind === 'report') facts.version++
   }
@@ -174,6 +216,7 @@ export async function receive(store: Store, input: Turn, now: number, ask: Ask) 
     last.matterId &&
     last.contactCount === before.state.contacts.length
       ? {
+          id: last.turn.id,
           at: last.at,
           matterId: last.matterId,
           text: last.turn.text,
@@ -190,15 +233,6 @@ export async function receive(store: Store, input: Turn, now: number, ask: Ask) 
     ask,
     previous,
   )
-  // 跨日恢复仍从收件时解释「明晚」。原时段已经开始，不把旧请求推到下一天。
-  const outcome: Outcome =
-    'question' in decision.outcome && now >= decision.outcome.question.start
-      ? {
-          kind: 'clarify',
-          reply: '处理时已经错过原定起点，还没安排。要改个时间吗？',
-          ...(decision.outcome.kind === 'move' && { pause: decision.outcome.question.id }),
-        }
-      : decision.outcome
   // 不持锁等待模型。允许其他消息排队、其他事项到点，事实变更则必须重新判断。
   for (let i = 0; i < 3; i++) {
     const { book, revision } = await read(store, owner, now)
@@ -206,6 +240,7 @@ export async function receive(store: Store, input: Turn, now: number, ask: Ask) 
     if (saved) return saved
     if (book.facts.version !== before.facts.version || book.inbox[0]?.turn.id !== id)
       throw new Error('期间记录已变化，消息仍待判断')
+    const outcome = applicable(book, first, now, decision.outcome)
     // 结构损坏和模型不可用一样，不能当成「本人没有改口」。保留队首和上轮话题，显式恢复。
     if (outcome.kind === 'invalid') {
       const paused = book.facts.checkIns?.some((q) => q.awaiting && !q.needsTime)
@@ -219,12 +254,17 @@ export async function receive(store: Store, input: Turn, now: number, ask: Ask) 
     if (original && !book.facts.checkIns?.some((q) => q.id === original.id))
       throw new Error('原询问已经失效，消息仍待判断')
     book.inbox.shift()
-    const receipt = {
+    const receipt: Receipt = {
       ...first,
+      ...(original &&
+        (outcome.kind === 'answered' ||
+          (outcome.kind === 'stop' && outcome.basis !== 'cancel')) && {
+          stopped: { ...original, awaiting: false },
+        }),
       contactCount: book.state.contacts.length,
       ...(decision.matterId && { matterId: decision.matterId }),
       outcome,
-      reply: [decision.answer, apply(book, outcome, first, decision.matterId)]
+      reply: [decision.answer, apply(book, outcome, first, now, decision.matterId)]
         .filter(Boolean)
         .join('\n'),
     }
@@ -233,6 +273,29 @@ export async function receive(store: Store, input: Turn, now: number, ask: Ask) 
     if (await store.save(owner, revision, book)) return receipt
   }
   throw new Error('记录持续变化，消息仍待判断')
+}
+
+// 跨日恢复仍从收件时解释「明晚」。旧消息不能修改后来才生效的约定。
+function applicable(book: Book, first: Incoming, now: number, outcome: Outcome): Outcome {
+  if ('question' in outcome && now >= outcome.question.start)
+    return {
+      kind: 'clarify',
+      reply: '处理时已经错过原定起点，还没安排。要改个时间吗？',
+      ...(outcome.kind === 'move' && { pause: outcome.question.id }),
+    }
+  if (outcome.kind !== 'timing' && outcome.kind !== 'retract') return outcome
+  if (first.version !== book.facts.version)
+    return { kind: 'clarify', reply: '这期间记录变了，还没改动。需要按现在的情况重新安排吗？' }
+  if (outcome.kind === 'timing' && outcome.rule) {
+    const rule = outcome.rule
+    const open = outstanding(book.state, book.facts, now)
+    if (
+      (rule.until ?? Infinity) <= now ||
+      !open.some((o) => o.matterId === rule.goal && o.purpose === '提议下一步')
+    )
+      return { kind: 'clarify', reply: '这次邀请或适用时段已经结束，没改动偏好。' }
+  }
+  return outcome
 }
 
 // 由恢复进程显式处理队首。模型不可用时停止，保留原话，不在这里循环重试。
@@ -269,7 +332,7 @@ export function wakeAt(book: Book) {
 
 function waitingFor(book: Book) {
   return book.inbox.map((entry) => ({
-    target: targetOf(book.facts.matters, statement(entry)),
+    ids: references(book.facts.matters, statement(entry)).ids,
     at: entry.at,
   }))
 }
@@ -280,7 +343,7 @@ function schedule(book: Book, now: number, resumed = false) {
   const waiting = waitingFor(book)
   facts.checkIns = (facts.checkIns ?? []).flatMap((q) => {
     // 窗口内收到的改口，等处理完才清理原约定。窗口过后发来的消息不能让旧询问复活。
-    const incoming = waiting.find(({ target }) => !target || target === q.matterId)
+    const incoming = waiting.find(({ ids }) => !ids.size || ids.has(q.matterId))
     if (
       !prefs.allowed ||
       (!q.needsTime && q.end <= (incoming?.at ?? now)) ||
@@ -328,7 +391,7 @@ export async function wake(store: Store, owner: string, now: number, ask?: Ask, 
     ? {
         ...book.facts,
         awaiting: book.facts.matters
-          .filter((m) => waiting.some(({ target }) => !target || m.id === target))
+          .filter((m) => waiting.some(({ ids }) => !ids.size || ids.has(m.id)))
           .map((m) => m.id),
       }
     : book.facts
