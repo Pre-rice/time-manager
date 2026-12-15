@@ -363,3 +363,64 @@ it('一次条件无需范围摘录。两端原话带有动词或语气词时只�
     })
   }
 })
+
+it.each([true, false])(
+  '改口可沿用紧邻的约定，模型重复上轮名称也不能继续按已被否定的截止时间提醒。先澄清 %s',
+  async (short) => {
+    const store = memory(await project())
+    if (short) {
+      await add(store)
+      await answer(store, '毕业短片')
+    } else {
+      await receive(
+        store,
+        { ...first, text: '这回毕业短片等期末论文截止了再说。' },
+        monday + 1,
+        model(timing('毕业短片')),
+      )
+    }
+    const text = '不对，改成我说写完了再找我，不用等到截止。'
+    const result = await receive(
+      store,
+      { ...main, id: 'correct', text },
+      monday + 3,
+      model(timing('毕业短片', 'reported')),
+    )
+    expect(result.outcome).toMatchObject({
+      kind: 'timing',
+      rule: {
+        original: text,
+        turn: 'correct',
+        goal: 'film',
+        wait: { event: 'reported', matterId: 'report' },
+      },
+    })
+    expect(await advance(store, owner, monday + 4, late, never)).toEqual([])
+    await receive(
+      store,
+      { ...main, id: 'work', text: '期末论文我写完了。' },
+      late + 1,
+      model({ kind: 'report', status: 'finished' }),
+    )
+    // 原空档还有 28 分钟，收到本人报告后仍放得下这一步。
+    expect((await advance(store, owner, late + 2, tomorrow)).map(([t]) => t)).toEqual([late + 2])
+  },
+)
+
+it('无关话题和另一会话不能凭模型补出的标题修改条件', async () => {
+  const store = memory(await project())
+  await add(store)
+  await answer(store, '毕业短片')
+  for (const conversation of ['else', 'main']) {
+    const result = await receive(
+      store,
+      { owner, conversation, id: conversation, text: '改成我说写完了再叫。' },
+      monday + 3,
+      model(timing('毕业短片', 'reported')),
+    )
+    expect(result.outcome.kind).toBe('clarify')
+  }
+  expect((await store.load(owner)).book.facts.timings).toMatchObject([
+    { wait: { event: 'deadline' } },
+  ])
+})

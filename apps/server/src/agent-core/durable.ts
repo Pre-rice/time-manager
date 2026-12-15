@@ -254,6 +254,7 @@ export async function receive(store: Store, input: Turn, now: number, ask: Ask) 
   const first = before.inbox[0]!
   if (first.turn.id !== id) throw new Error('消息已保存，需先处理此前的交代')
   const last = before.receipts.at(-1)
+  const lastInvitation = last?.outcome.kind === 'timing' ? last.outcome.invitation : undefined
   const previous =
     !first.quoted &&
     turn.conversation?.trim() &&
@@ -261,7 +262,11 @@ export async function receive(store: Store, input: Turn, now: number, ask: Ask) 
     last.matterId &&
     last.contactCount === before.state.contacts.length
       ? {
-          id: last.turn.id,
+          ...(last.outcome.kind === 'timing' &&
+            last.outcome.rule &&
+            before.facts.invitations?.some(
+              (i) => i.matterId === last.matterId && i.id === lastInvitation,
+            ) && { timingTurn: last.outcome.rule.turn }),
           at: last.at,
           matterId: last.matterId,
           text: last.turn.text,

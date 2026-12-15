@@ -29,7 +29,7 @@ export type CheckIn = Period & {
 }
 type Terms = Pick<CheckIn, 'original' | 'topic' | 'stop'>
 export type Previous = {
-  id: string
+  timingTurn?: string
   at: number
   matterId: string
   text: string
@@ -143,7 +143,7 @@ export async function interpret(
   const focus = ids.size === 0 ? last?.matterId : ids.size === 1 ? [...ids][0] : undefined
   const target = turn.quoted
     ? undefined
-    : timingContext(facts, named, turn.focus ?? focus, now, last?.id)
+    : timingContext(facts, named, turn.focus ?? focus, now, last?.timingTurn)
   const progress = facts.progress?.find((p) => p.matterId === focus)
   const context = last && last.matterId === focus ? last : undefined
   const matter = matters.find((m) => m.id === focus)
@@ -212,15 +212,19 @@ export async function interpret(
   if (d?.kind === 'timing') {
     if (date) return { answer: '', outcome: target ? unclear : unresolved }
     const { goalQuote, dependencyQuote } = d
+    // 模型可能把上轮的全名填回引文。只从刚刚生效的同一条约定继承，原话仍逐轮保留。
+    const continuing = !ids.size && !!last?.timingTurn && target?.active?.turn === last.timingTurn
     const direct =
       target &&
       scope === 'current' &&
       (!goalQuote ||
+        (continuing && goalQuote === target.goal.title) ||
         (turn.text.includes(goalQuote) &&
           (goalQuote.includes(target.goal.title) ||
             (turn.focus && target.invitation.step.includes(goalQuote))))) &&
       (!dependencyQuote ||
-        (turn.text.includes(dependencyQuote) && target.dependency?.title === dependencyQuote))
+        ((continuing || turn.text.includes(dependencyQuote)) &&
+          target.dependency?.title === dependencyQuote))
     if (!direct) {
       const result = canIdentify && identify(facts, possible, d, turn, now, scope)
       return { answer: '', ...(result || { outcome: unresolved }) }
