@@ -4,7 +4,16 @@ import { receive, resume, wake, wakeAt } from '../../src/agent-core/durable'
 import { initial, review, settle } from '../../src/agent-core/review'
 import { memory } from './direct'
 import { at } from './week'
-import { arrange, eveningReview, gap, night, runNight, student, warning } from './night'
+import {
+  arrange,
+  eveningContrast,
+  eveningReview,
+  gap,
+  night,
+  runNight,
+  student,
+  warning,
+} from './night'
 import { mixed, scheduled } from './priorities'
 
 const yes = async () => ({ picks: [1], reason: '适合接续' })
@@ -187,6 +196,16 @@ it('正在理解演示的消息时只问论文。理解后如未改约，及时�
   }))
   expect(await store.due(warning + 1)).toEqual([student])
   expect(await wake(store, student, warning + 1)).toContain('演示')
+})
+
+it('交叉对照分别检查提前、推迟和不邀请，等到第二次一律邀请只能通过两组', async () => {
+  const rows = vi.fn()
+  const ask = vi.fn(async (_system: string, prompt: string) =>
+    JSON.parse(prompt).此刻.includes('21:15') ? yes() : { picks: [], reason: '等' },
+  )
+  await eveningContrast(ask, rows)
+  expect(ask).toHaveBeenCalledTimes(12)
+  expect(rows.mock.calls.map(([r]) => r.match)).toEqual([true, true, false, false, false, false])
 })
 
 it('模型异常不原地重试，也不吞掉稍后到点的询问。过期后不再空转', async () => {

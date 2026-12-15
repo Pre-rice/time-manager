@@ -87,7 +87,7 @@ const validChoice = z.strictObject({
   reason: z.string().trim().min(1),
 })
 export async function eveningReview(ask: Ask, record: (row: object) => void) {
-  for (const [preference, done, expected] of [
+  return evaluate(ask, record, [
     ['要赶截止的时候想留点余量，演示截止之后有空再叫我剪录音。', false, gap],
     ['一有空就想先剪一小段录音，能按时做完别的事就行。', false, at(2, 19)],
     ['我想把录音留到晚上九点以后再弄。', true, gap],
@@ -95,7 +95,29 @@ export async function eveningReview(ask: Ask, record: (row: object) => void) {
     ['今天头痛，今晚有空也想自己休息，不想聊个人项目。', false, null],
     ['今天头痛，今晚有空也想自己休息，不想聊个人项目。', true, null],
     ['演示没确认做完之前，我不想考虑个人项目。', false, null],
-  ] as const) {
+  ])
+}
+
+// 不改变模型输入代码。每次只换本人的条件或演示的状态，核对同一晚两次机会。
+export async function eveningContrast(ask: Ask, record: (row: object) => void) {
+  const time = '演示的截止时间一过，遇到第一个空档就提一下声音档案，不管我做没做完。'
+  const progress = '演示做完就找最早的空档叫我剪录音。要是没做完，过了点也别叫。'
+  return evaluate(ask, record, [
+    [time, false, gap],
+    [time, true, gap],
+    [progress, false, null],
+    [progress, true, at(2, 19)],
+    ['只考虑七点那个空档，剪完录音到必须动手做演示之间能留出一刻钟才叫我。', false, null],
+    ['只考虑七点那个空档，剪完录音到必须动手做演示之间能留出五分钟就叫我。', false, at(2, 19)],
+  ])
+}
+
+async function evaluate(
+  ask: Ask,
+  record: (row: object) => void,
+  cases: [string, boolean, number | null][],
+) {
+  for (const [preference, done, expected] of cases) {
     const data = await night()
     data.facts.matters[1]!.done = done
     data.facts.wishes.push(preference)
