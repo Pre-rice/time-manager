@@ -116,6 +116,12 @@ describe('多件事共同使用时间', () => {
                 alone.flat().at(-1) ?? 'empty',
               )
             } else {
+              if (plan.kind === 'infeasible') {
+                expect(plan.alternatives).toEqual([
+                  { without: '0', latestStart: alone[1]!.at(-1) },
+                  { without: '1', latestStart: alone[0]!.at(-1) },
+                ])
+              }
               if (plan.kind === 'feasible') {
                 expect(plan.firstOptions).toEqual(
                   first.flatMap((start, i) => (start === latest ? [String(i)] : [])),

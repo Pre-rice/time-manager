@@ -11,6 +11,8 @@ import { advance, late, project } from './conditions'
 import { checkpoint } from './checkpoint'
 import { arrange, night, warning } from './night'
 import { outstanding } from '../../src/agent-core/commitments'
+import { paper } from './priorities'
+import { at, period } from './week'
 
 const local =
   process.env.TEST_DATABASE_DRIVER === 'postgres' &&
@@ -264,4 +266,38 @@ describe.skipIf(!local)('隔离库的约定、唤醒与回执', () => {
     expect(book.receipts).toHaveLength(2)
     expect((await advance(store, owner, monday + 4)).map(([time]) => time)).toEqual([late])
   })
+
+  it('两进程同时看到提前的应交时间，只解释一次冲突。补入空档后重新计算最晚起点', async () => {
+    const owner = 'collision'
+    const data = fresh(owner)
+    data.facts.startWarning = {
+      original: '排不下就说',
+      timeZone: data.prefs.timeZone,
+      onConflict: true,
+    }
+    data.facts.windows = [period(2), period(3)]
+    data.facts.bookings = []
+    data.facts.matters[1]!.due = at(2, 21)
+    await db.seed(data)
+    const { store } = db
+    await wake(store, owner, monday)
+    const row = await store.load(owner)
+    row.book.facts.matters[0] = paper({ due: at(2, 20, 40) })
+    row.book.facts.version++
+    expect(await store.save(owner, row.revision, row.book)).toBe(true)
+    const messages = await Promise.all([restart(monday + 1), restart(monday + 1)])
+    expect(messages.flat().filter((m) => m.includes('没法全排下'))).toHaveLength(1)
+    const saved = await store.load(owner)
+    expect(saved.book.state.contacts).toHaveLength(1)
+    saved.book.facts.windows.push(period(1))
+    saved.book.facts.version++
+    expect(await store.save(owner, saved.revision, saved.book)).toBe(true)
+    await restart(monday + 2)
+    expect((await store.load(owner)).book.state.next).toBe(at(1, 18, 25))
+    await restart(at(1, 18, 25))
+    expect((await store.load(owner)).book.state.contacts).toMatchObject([
+      { text: expect.stringContaining('没法全排下') },
+      { startBy: at(1, 19, 30) },
+    ])
+  }, 30000)
 })

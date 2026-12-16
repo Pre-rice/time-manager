@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { describeSubmission } from './submission'
+import { conflicts } from './conflicts'
 import type { Ask } from './agreements'
 import { blocked, startNotice, margin, type Action, type Snapshot, type State } from './actions'
 import type { Exchange } from './commitments'
@@ -29,7 +30,8 @@ export type CheckCitation = (input: {
 }) => Promise<unknown>
 type Option = {
   action:
-    Exclude<Action, { kind: 'notice' | 'invite' | 'checkIn' }> | { kind: 'offer'; index: number }
+    | Exclude<Action, { kind: 'notice' | 'invite' | 'checkIn' | 'conflict' }>
+    | { kind: 'offer'; index: number }
   wait?: number | undefined
   evidence?: number
 }
@@ -41,7 +43,6 @@ function options(
   const list: Option[] = []
   if (exchange) return offers.map((_, index): Option => ({ action: { kind: 'offer', index } }))
   const active = facts.matters.filter((m) => !m.done && (m.due === null || m.due > now))
-  const blocks = active.flatMap((m) => m.remaining?.map((b) => ({ ...b, matter: m })) ?? [])
   function contact(ids: string[], text: string) {
     if (ids.some((id) => watched.includes(id))) return
     const evidence = active
@@ -57,17 +58,12 @@ function options(
       },
     })
   }
-  const { plan, unplaceable, unknown, unverified } = capacity
+  const { plan, unknown, unverified } = capacity
   const notice = startNotice(facts, now, plan, time)
   if (notice) list.push({ action: notice, wait: notice.startBy - now - facts.lead - margin })
-  if (plan.kind === 'infeasible') {
-    const group = blocks.filter((b) => plan.conflict.includes(b.id))
-    const needs = group.map((b) => b.matter.title + '（' + b.minutes + ' 分钟）').join('、')
-    contact(
-      group.map((b) => b.matter.id),
-      needs + '各自都有时间做，但按现在的空档没法全排下。要一起看看哪一项能调整吗？',
-    )
-  }
+  if (!facts.startWarning)
+    for (const { matters, text } of conflicts(facts, capacity, time))
+      list.push({ action: { kind: 'contact', matters, text } })
   for (const m of active) {
     const later = facts.followUps.find((f) => f.matterId === m.id)
     if (later && m.due !== null && m.due <= later.at)
@@ -79,8 +75,6 @@ function options(
       )
     else if (later && later.at <= now)
       contact([m.id], '上次说好再聊聊' + m.title + '。现在进展怎么样？')
-    if (unplaceable.some((b) => b.matterId === m.id))
-      contact([m.id], m.title + '在截止前找不到足够长的连续空档。要看看能否调整安排吗？')
     if (unknown.includes(m.id) || m.remaining?.some((b) => unverified.includes(b.id)))
       contact([m.id], m.title + '现在大概还需要多久？我可以帮你看看时间够不够。')
     for (const grant of facts.grants.filter((g) => g.matterId === m.id)) {
@@ -185,7 +179,7 @@ export async function deliberate(
                 m.due <= now &&
                 recent.some(
                   (c) =>
-                    c.startBy !== undefined &&
+                    (c.startBy !== undefined || c.risks?.length) &&
                     c.subjects.some((s) => s.id === m.id && s.due === m.due),
                 ),
             )

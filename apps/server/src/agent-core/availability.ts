@@ -63,11 +63,15 @@ function freeTime(calendar: Calendar, now: number) {
   return free
 }
 
-type Job = Block & { due: number; matterId: string }
+export type Job = Block & { due: number; matterId: string }
 type Placement = Period & { blockId: string; matterId: string }
 type Plan =
   | { kind: 'empty' | 'limited' }
-  | { kind: 'infeasible'; conflict: string[] }
+  | {
+      kind: 'infeasible'
+      conflict: string[]
+      alternatives: { without: string; latestStart: number }[]
+    }
   | {
       kind: 'feasible'
       latestStart: number
@@ -108,13 +112,20 @@ function schedule(jobs: Job[], free: Period[]): Plan {
   if (!example) {
     // 每次剔除一段后如果仍然排不下，冲突就不必归因于它。可能有多组冲突。
     let conflict = all
-    for (let i = 0; i < jobs.length; i++) {
+    const order = jobs.map((_, i) => i).sort((a, b) => (jobs[a]!.id < jobs[b]!.id ? -1 : 1))
+    for (const i of order) {
       const without = conflict & ~(1 << i)
       if (!plans[without]) conflict = without
     }
+    // 极小冲突组拿掉任一段，组内剩余的工作都已有试排结果。不能据此保证组外也排得下。
+    const group = order.filter((i) => conflict & (1 << i))
     return {
       kind: 'infeasible',
-      conflict: jobs.filter((_, i) => conflict & (1 << i)).map((job) => job.id),
+      conflict: group.map((i) => jobs[i]!.id),
+      alternatives: group.map((i) => ({
+        without: jobs[i]!.id,
+        latestStart: plans[conflict ^ (1 << i)]![0]!.start,
+      })),
     }
   }
   const latestStart = example[0]!.start
@@ -170,5 +181,13 @@ export function assess(calendar: Calendar, now: number) {
     unplaceable.push(job)
     return false
   })
-  return { free, unknown, unverified, reserved, unplaceable, plan: schedule(candidates, free) }
+  return {
+    free,
+    unknown,
+    unverified,
+    reserved,
+    unplaceable,
+    jobs,
+    plan: schedule(candidates, free),
+  }
 }

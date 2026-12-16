@@ -2,6 +2,7 @@ import { createBusinessTimeZone } from '@tm/shared'
 import { createHash } from 'node:crypto'
 import { z } from 'zod'
 import { assess } from './availability'
+import { conflicts } from './conflicts'
 import { currentTiming } from './timing'
 import {
   invitationKey,
@@ -310,9 +311,7 @@ function rememberWaits(
       if (wait) waiting.push(wait)
       continue
     }
-    const offer = offers.find(
-      (o) => o.kind !== 'read' && o.kind !== 'contact' && o.matterId === matterId,
-    )
+    const offer = offers.find((o) => 'matterId' in o && o.matterId === matterId)
     if (!offer) {
       if (wait) waiting.push(wait)
       continue
@@ -383,6 +382,19 @@ function scheduled(state: State, { facts, now, capacity }: Context, next: number
   const due: { part: Part; until: number; source: 'start' | 'relay' | 'checkIn' | 'roundup' }[] = []
   const rule = facts.startWarning
   const plan = capacity.plan
+  if (rule?.onConflict) {
+    const zone = createBusinessTimeZone(rule.timeZone)
+    for (const part of conflicts(facts, capacity, (t) =>
+      zone.format(new Date(t * 60000)).slice(0, 16),
+    )) {
+      if (!blocked(state, facts, part, now)) {
+        const until = Math.min(
+          ...part.matters.map((id) => facts.matters.find((m) => m.id === id)!.due!),
+        )
+        due.push({ part, until, source: 'start' })
+      }
+    }
+  }
   if (rule && plan.kind === 'feasible' && now >= plan.latestStart - facts.lead - margin) {
     const zone = createBusinessTimeZone(rule.timeZone)
     const part = startNotice(facts, now, plan, (t) => zone.format(new Date(t * 60000)).slice(0, 16))

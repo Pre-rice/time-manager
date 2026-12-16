@@ -1,4 +1,6 @@
 import { z } from 'zod'
+import { createBusinessTimeZone } from '@tm/shared'
+import { conflicts, riskKeys, type Conflict } from './conflicts'
 import {
   invitationKey,
   noticeKey,
@@ -26,7 +28,7 @@ export type Snapshot = Calendar & {
   cadence: number
   lead: number
   // 仅限本人已明确约定按剩余空档提醒。仅有提前量或偏好文字不足以启用。
-  startWarning?: { original: string; timeZone: string }
+  startWarning?: { original: string; timeZone: string; onConflict?: boolean }
   quietUntil?: number
   awaiting?: string[]
   wishes: string[]
@@ -61,9 +63,11 @@ export const proposal = z.discriminatedUnion('kind', [
   }),
 ])
 type Proposal = z.infer<typeof proposal>
-// 明确约好的询问由回顾产生，模型不能在提议中自行拼装。
+// 明确约好的询问和排不下的证据由回顾产生，模型不能在提议中自行拼装。
 export type Action =
-  Exclude<Proposal, { kind: 'quiet' }> | { kind: 'checkIn'; id: string; matterId: string }
+  | Exclude<Proposal, { kind: 'quiet' }>
+  | { kind: 'checkIn'; id: string; matterId: string }
+  | Conflict
 export type Part = Exclude<Action, { kind: 'read' }>
 export type Contact = {
   at: number
@@ -71,6 +75,7 @@ export type Contact = {
   invitation?: string
   checkIn?: string
   startBy?: number
+  risks?: string[]
   notice?: {
     source: string
     id: string
@@ -269,11 +274,15 @@ export function startNotice(
     .filter((m) => matters.includes(m.id))
     .map((m) => describeSubmission(m, time))
     .filter(Boolean)
+  const partial = involved.some(({ matter }) =>
+    remainingWork(facts, matter)!.some((b) => !plan.example.some((p) => p.blockId === b.id)),
+  )
   const text =
     moved +
+    (partial ? '以下只看还能安排的工作段。' : '') +
     (involved.length === 1 && first.length === 1 && first[0] === involved[0]
-      ? `「${titles}」${first[0]!.stage === 'submission' ? '的提交步骤' : ''}预计还需要连续 ${first[0]!.minutes} 分钟。按目前的空档，最晚要在 ${when} 开始。`
-      : `按你估计的用时和目前的空档，想按时做完${titles}，最晚得在 ${when} 开始第一段。${detail}`)
+      ? `「${titles}」${first[0]!.stage === 'submission' ? '的提交步骤' : partial ? '的这一段' : ''}预计还需要连续 ${first[0]!.minutes} 分钟。按目前的空档，最晚要在 ${when} 开始。`
+      : `按你估计的用时和目前的空档，想按时做完${titles}${partial ? '的这些工作段' : ''}，最晚得在 ${when} 开始第一段。${detail}`)
   return {
     kind: 'contact' as const,
     matters,
@@ -292,7 +301,7 @@ function subjects(facts: Snapshot, ids: string[]) {
     })
 }
 
-function eligible(facts: Snapshot, ids: string[], now: number, startBy?: number) {
+function eligible(facts: Snapshot, ids: string[], now: number, startBy?: number, conflict = false) {
   const plan = startBy === undefined ? undefined : assess(facts, now).plan
   if (
     plan &&
@@ -309,7 +318,9 @@ function eligible(facts: Snapshot, ids: string[], now: number, startBy?: number)
     if (!item || !active(item, now)) return false
     const later = followUp(facts, id)
     if (later && later.at > now && (item.due === null || later.at < item.due))
-      return !!plan && losesStart(item, facts, now, plan)
+      return conflict
+        ? later.warnBeforeLostStart === true
+        : !!plan && losesStart(item, facts, now, plan)
     return true
   })
 }
@@ -326,10 +337,16 @@ export function relayLimit({ rule, notice }: Watch, now: number) {
   return null
 }
 
-export function contactLimit(facts: Snapshot, ids: string[], now: number, startBy?: number) {
+export function contactLimit(
+  facts: Snapshot,
+  ids: string[],
+  now: number,
+  startBy?: number,
+  conflict = false,
+) {
   if (facts.quietUntil !== undefined && now < facts.quietUntil) return '本人要求安静'
   if (facts.awaiting?.some((id) => ids.includes(id))) return '本人消息尚待处理'
-  if (!eligible(facts, ids, now, startBy)) return '对象无效、已结束或约定稍后'
+  if (!eligible(facts, ids, now, startBy, conflict)) return '对象无效、已结束或约定稍后'
   for (const w of facts.watches ?? []) {
     if (!ids.includes(w.matterId)) continue
     const limit = relayLimit(w, now)
@@ -350,12 +367,13 @@ export function blocked(
   channel: 'conversation' | 'roundup' | 'background' = 'background',
 ) {
   if (action.kind !== 'read') {
-    const ids = action.kind === 'contact' ? action.matters : [action.matterId]
+    const ids = 'matters' in action ? action.matters : [action.matterId]
     const limit = contactLimit(
       facts,
       ids,
       now,
       action.kind === 'contact' ? action.startBy : undefined,
+      action.kind === 'conflict',
     )
     if (limit) return limit
     if (action.kind === 'checkIn') {
@@ -409,6 +427,18 @@ export function blocked(
     }
     if (facts.watches?.some((w) => ids.includes(w.matterId))) return '此事项需先判断本人责任'
     if (facts.invitations?.some((i) => ids.includes(i.matterId))) return '请核对具体邀请'
+    if (action.kind === 'conflict') {
+      if (facts.startWarning?.onConflict !== true) return '没有约定排不下时联系'
+      if (
+        state.contacts.some(
+          (c) =>
+            (c.startBy === undefined || c.startBy < now) &&
+            action.keys.every((key) => c.risks?.includes(key)),
+        )
+      )
+        return '已经提醒过这组风险'
+      return null
+    }
     if (
       action.startBy !== undefined &&
       facts.startWarning &&
@@ -455,7 +485,13 @@ export function blocked(
   return null
 }
 
-function renderPart(state: State, facts: Snapshot, action: Part, now: number): Contact {
+function renderPart(
+  state: State,
+  facts: Snapshot,
+  action: Part,
+  now: number,
+  capacity?: ReturnType<typeof assess>,
+): Contact {
   if (action.kind === 'checkIn') {
     const q = facts.checkIns!.find((q) => q.id === action.id)!
     const title = facts.matters.find((m) => m.id === q.matterId)!.title
@@ -500,10 +536,23 @@ function renderPart(state: State, facts: Snapshot, action: Part, now: number): C
       text: lead + quote(watch, now),
     }
   }
+  if (action.kind === 'conflict')
+    return {
+      at: now,
+      text: action.text,
+      risks: action.keys,
+      subjects: subjects(facts, action.matters),
+    }
+  const plan = capacity?.plan
   return {
     at: now,
     text: action.text,
     ...(action.startBy !== undefined && { startBy: action.startBy }),
+    ...(action.startBy !== undefined &&
+      capacity &&
+      plan?.kind === 'feasible' && {
+        risks: riskKeys(capacity.jobs.filter((j) => plan.binding.includes(j.id))),
+      }),
     subjects: subjects(facts, action.matters),
   }
 }
@@ -528,8 +577,16 @@ export function settle(
   if (state.pending.exchange && state.pending.exchange !== exchangeId)
     return { state: updated, result: '原对话已结束，不能转成主动联系' }
   const { rest } = state.pending
+  const batch = [action, ...(rest ?? [])]
+  const capacity = batch.some(
+    (p) => p.kind === 'conflict' || (p.kind === 'contact' && p.startBy !== undefined),
+  )
+    ? assess(facts, now)
+    : undefined
+  let proofs: Conflict[] | undefined
   // 有 rest（包括空数组）表示已一次选完本轮内容。单选策略仍需回到剩余选项。
-  for (const part of [action, ...(rest ?? [])]) {
+  const verified: Part[] = []
+  for (const part of batch) {
     const channel = state.pending.exchange
       ? 'conversation'
       : part.kind === 'notice' && state.pending.roundup?.includes(part.matterId)
@@ -541,9 +598,23 @@ export function settle(
       updated.reason = '执行前复核未通过'
       return { state: updated, result: reason }
     }
+    if (part.kind === 'conflict') {
+      // 执行时空档可能已经缩短。按最新试排重写选择，不照发旧文本。
+      const zone = createBusinessTimeZone(facts.startWarning!.timeZone)
+      proofs ??= conflicts(facts, capacity!, (t) => zone.format(new Date(t * 60000)).slice(0, 16))
+      const current = proofs.find(
+        (p) => p.keys.length === part.keys.length && p.keys.every((key, n) => key === part.keys[n]),
+      )
+      if (!current || blocked(state, facts, current, now)) {
+        updated.next = now
+        updated.reason = '重新核对排期冲突'
+        return { state: updated, result: updated.reason }
+      }
+      verified.push(current)
+    } else if (part.kind !== 'read') verified.push(part)
   }
   if (action.kind !== 'read') {
-    const parts = [action, ...(rest ?? [])].map((part) => renderPart(state, facts, part, now))
+    const parts = verified.map((part) => renderPart(state, facts, part, now, capacity))
     updated.contacts = [...state.contacts, ...parts]
     if (!state.pending.exchange && ((!rest && action.kind === 'notice') || state.pending.resume)) {
       updated.next = now
