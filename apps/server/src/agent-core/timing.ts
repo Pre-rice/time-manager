@@ -126,12 +126,7 @@ export function proposeTiming(
     wait = { event }
     description = '先不主动提了'
   } else {
-    if (
-      !dependency ||
-      (event === 'platform' && !dependency.submission) ||
-      (event === 'deadline' &&
-        (dependency.submission ? dependency.submission.due : dependency.due) === null)
-    )
+    if (!dependency || (event === 'platform' && !dependency.submission))
       return { kind: 'clarify', reply: '要等哪件事、以什么记录为准？还没改动邀请。' }
     wait = { event, matterId: dependency.id }
     description = {
@@ -139,6 +134,18 @@ export function proposeTiming(
       reported: `等你说「${dependency.title}」做完了再提`,
       platform: `等已有的 eLearning 记录显示「${dependency.title}」已交再提，不会为此查新`,
     }[event]
+    // 能确定等哪件事，就能先遵守等待。缺少日期不等于可以照原计划打扰。
+    const source = dependency.submission
+    if (
+      event === 'deadline' &&
+      (source
+        ? source.due === null ||
+          source.unavailable ||
+          source.checked === null ||
+          source.checked > now
+        : dependency.due === null)
+    )
+      description = `等「${dependency.title}」截止后再提。目前还不能核实截止时间，确认前我不会提这一步`
   }
   const zone = createBusinessTimeZone(invitation.timeZone)
   const until =

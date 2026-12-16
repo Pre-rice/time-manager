@@ -28,6 +28,74 @@ function say(store: Store, text: string, follow: unknown, now = monday + 1, focu
   )
 }
 
+it('能确认等哪件事时先保留条件。缺应交时间、只有入口关闭或旧缓存都不能放行', async () => {
+  for (const course of [
+    paper({ due: null, lock: evening - 10 }),
+    paper({ due: evening - 10, unavailable: true }),
+  ]) {
+    const data = await project()
+    data.facts.matters[0] = { ...course, remaining: [] }
+    const store = memory(data)
+    const request = await say(store, deadline, timing('deadline'))
+    expect(request.outcome.kind).toBe('timing')
+    expect(request.reply).toContain('不能核实截止时间')
+    await say(store, '我到家了。', { kind: 'none' }, monday + 2)
+    const ask = vi.fn(choose)
+    expect(await advance(store, owner, monday + 3, late, ask)).toEqual([])
+    expect(ask).not.toHaveBeenCalled()
+    const { book, revision } = await store.load(owner)
+    book.facts.matters[0] = { ...paper({ due: tomorrow + 5 }), remaining: [] }
+    book.facts.version++
+    await store.save(owner, revision, book)
+    expect((await advance(store, owner, late + 1, tomorrow + 20, ask)).map(([t]) => t)).toEqual([
+      tomorrow + 5,
+    ])
+  }
+})
+
+it('条件不明不能靠闲聊放行或从首个空档绕过。只暂停明确涉及的邀请，到本地午夜恢复', async () => {
+  const data = await project()
+  const { facts } = data
+  facts.matters.push({ id: 'other', title: '训练', due: null, done: false, remaining: null })
+  facts.invitations!.push({
+    ...facts.invitations![0]!,
+    id: 'gym',
+    matterId: 'other',
+    step: '热身十分钟',
+  })
+  const store = memory(data)
+  await say(store, '期末论文截止后第一个空档就叫我做毕业短片。', {
+    ...timing('deadline'),
+    firstQuote: '第一个空档',
+  })
+  const response = await say(
+    store,
+    '毕业短片还是等我忙完再喊我吧。',
+    timing('reported'),
+    evening - 3,
+  )
+  expect(response.reply).toContain('今天先不提「毕业短片」')
+  await say(store, '我去吃个饭。', { kind: 'none' }, evening - 2)
+  const sent = await advance(store, owner, evening - 1, tomorrow)
+  expect(sent).toEqual([
+    [evening, expect.stringContaining('训练')],
+    [tomorrow, expect.stringContaining('毕业短片')],
+  ])
+})
+
+it('无法缩小范围时只暂停收件时已有的候选。替换的邀请不沿用暂缓', async () => {
+  const store = memory(await project())
+  const response = await say(store, '先等我做完再来叫我。', timing('reported'), evening - 5)
+  expect(response.outcome).toMatchObject({ kind: 'clarify', unresolved: true })
+  await say(store, '刚回宿舍。', { kind: 'none' }, evening - 4)
+  expect(await advance(store, owner, evening - 3, evening)).toEqual([])
+  const { book, revision } = await store.load(owner)
+  book.facts.invitations![0]!.id = 'new'
+  book.facts.version++
+  await store.save(owner, revision, book)
+  expect(await wake(store, owner, evening + 1, choose)).toContain('毕业短片')
+})
+
 it('七段合成对话核对保存的原话、依赖事项及每一次实际联系，不把安静误算为理解', async () => {
   const answers = [
     timing('deadline'),

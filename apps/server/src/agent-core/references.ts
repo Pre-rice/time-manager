@@ -12,7 +12,8 @@ export type PendingTiming = {
   text: string
   name?: string
   dependency?: string
-  change: Change
+  // 连条件本身也不明时，只能暂缓，不能靠一次项目名短答补出条件。
+  change?: Change
   at: number
   options: Option[]
 }
@@ -167,10 +168,11 @@ export function resolveReference(
   now: number,
   pending: PendingTiming,
 ): Resolution | undefined {
-  if (turn.conversation !== pending.conversation || turn.focus) return
+  if (!turn.conversation?.trim() || turn.conversation !== pending.conversation || turn.focus) return
   const text = turn.text.trim().replace(/[。！]$/, '')
   if (text === '都不是')
     return { outcome: { kind: 'dismiss', turn: pending.turn, reply: '明白了，原来的邀请不变。' } }
+  if (!pending.change) return
   const selected = pending.options.filter(
     (o, n) =>
       text === o.title ||

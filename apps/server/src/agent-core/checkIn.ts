@@ -204,13 +204,41 @@ export async function interpret(
   const change = follow.safeParse(parsed.data.follow)
   const d = change.data
   // 未核对的指向或时间不能保存成待补时间的草稿，另有可答的日期问题仍正常回答。
-  const unresolved = {
-    kind: 'clarify',
-    unresolved: true,
-    reply: '没能核对你指的事情和时间。能说一下是哪件事、什么时候再提吗？还没改动约定。',
-  } as const
+  function unresolved(
+    reply = '没能核对你指的事情和时间。能说一下是哪件事、什么时候再提吗？还没改动约定。',
+  ): Outcome {
+    const base = { kind: 'clarify', unresolved: true, reply } as const
+    if (!possible.length) return base
+    const named = possible.filter(
+      (i) => ids.has(i.matterId) || turn.text.includes(i.step) || i.matterId === target?.goal.id,
+    )
+    const midnight =
+      zone.businessDayRange(zone.businessDate(new Date(now * 60000))).end.getTime() / 60000
+    const options = (named.length ? named : possible).map((i) => ({
+      goal: i.matterId,
+      id: i.id,
+      title: matters.find((m) => m.id === i.matterId)!.title,
+      step: i.step,
+      until: Math.min(i.until, midnight),
+    }))
+    const what =
+      options.length === 1
+        ? '「' + options[0]!.title + '」的“' + options[0]!.step + '”'
+        : '这 ' + options.length + ' 个项目'
+    return {
+      ...base,
+      reply: reply + '今天先不提' + what + '，说清楚后按新约定来。',
+      questionFor: {
+        conversation: turn.conversation ?? '',
+        turn: turn.id,
+        text: turn.text,
+        at: now,
+        options,
+      },
+    }
+  }
   if (d?.kind === 'timing') {
-    if (date) return { answer: '', outcome: target ? unclear : unresolved }
+    if (date) return { answer: '', outcome: unresolved() }
     const { goalQuote, dependencyQuote } = d
     // 模型可能把上轮的全名填回引文。只从刚刚生效的同一条约定继承，原话仍逐轮保留。
     const continuing = !ids.size && !!last?.timingTurn && target?.active?.turn === last.timingTurn
@@ -227,9 +255,15 @@ export async function interpret(
           target.dependency?.title === dependencyQuote))
     if (!direct) {
       const result = canIdentify && identify(facts, possible, d, turn, now, scope)
-      return { answer: '', ...(result || { outcome: unresolved }) }
+      return { answer: '', ...(result || { outcome: unresolved() }) }
     }
-    return { answer: '', matterId: target.goal.id, outcome: proposeTiming(d, target, turn, now) }
+    const outcome = proposeTiming(d, target, turn, now)
+    return {
+      answer: '',
+      matterId: target.goal.id,
+      outcome:
+        outcome.kind === 'clarify' && d.event !== 'forget' ? unresolved(outcome.reply) : outcome,
+    }
   }
   if (!date && d?.kind === 'none') return { answer: '', outcome: none }
   if (!matter || scope !== 'current') return { answer: '', outcome: d ? unclear : invalid }
@@ -241,7 +275,7 @@ export async function interpret(
       : '现有记录里没有提交要求，我没有去查平台。'
   if (!d) return { answer, outcome: invalid }
   if (d.kind === 'ask' && d.timeQuote && !turn.text.includes(d.timeQuote))
-    return { answer, outcome: unresolved }
+    return { answer, outcome: unresolved() }
   if (d.kind === 'retract')
     return progress
       ? {
