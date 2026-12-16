@@ -168,10 +168,33 @@ function laterMessage(earlier: Signal, next: Signal) {
   )
 }
 
+function sameOptions(a: Signal, b: Signal) {
+  return (
+    a.options.length === b.options.length && a.options.every((o, i) => o.id === b.options[i]?.id)
+  )
+}
+
 function target(s: Signal) {
   const choice = s.choice ?? s.correction?.choice
   if (choice) return choice.id
   return s.finding?.kind === 'risk' ? (s.finding.suggested ?? s.correction?.target) : undefined
+}
+
+function possibleCorrection(old: Signal, next: Signal) {
+  const a = old.finding,
+    b = next.finding
+  if (
+    a?.kind !== 'risk' ||
+    b?.kind !== 'risk' ||
+    b.replaces !== a.until ||
+    !laterMessage(old, next) ||
+    a.who !== b.who
+  )
+    return false
+  const id = target(old)
+  const course = next.choice?.id ?? b.suggested
+  if (course && course !== (id ?? a.suggested)) return false
+  return id ? next.options.some((o) => o.id === id) : sameOptions(old, next)
 }
 
 // 依据当前可用的各版材料重建更正关系。发送人来自适配器，模型不能指定被替换的记录。
@@ -183,20 +206,11 @@ export function reconcile(signals: Signal[]) {
   for (const next of ordered) {
     const f = next.finding
     if (f?.kind !== 'risk' || f.replaces === undefined) continue
-    const prior = ordered.filter((s) => {
-      if (!laterMessage(s, next) || s.finding?.kind !== 'risk' || s.finding.until !== f.replaces)
-        return false
-      if (s.finding.who !== f.who || ordered.some((n) => n.correction?.previous === s.key))
-        return false
-      const id = target(s)
-      if (f.suggested && id && id !== f.suggested) return false
-      return id
-        ? next.options.some((o) => o.id === id)
-        : s.options.length === next.options.length &&
-            s.options.every((o, i) => o.id === next.options[i]?.id)
-    })
+    const prior = ordered.filter((s) => possibleCorrection(s, next))
     if (prior.length !== 1) continue
     const old = prior[0]!
+    // 两条互相冲突的更正不能靠遍历顺序选出胜者。
+    if (ordered.some((n) => n !== next && possibleCorrection(old, n))) continue
     const id = target(old)
     const choice = old.choice ?? old.correction?.choice
     next.correction = {
@@ -293,6 +307,21 @@ export function planSignal(state: State, facts: Snapshot, s: Signal, now: number
   if (!rule || f?.kind !== 'risk' || f.until <= now) return
   const id = target(s)
   if (id === null || facts.signals?.some((n) => n.correction?.previous === s.key)) return
+  // 同一发布者换种说法重申时限，不重复问已回答过的同一道选择题。两条材料仍分开保存。
+  if (
+    !id &&
+    f.replaces === undefined &&
+    facts.signals?.some(
+      (p) =>
+        laterMessage(p, s) &&
+        p.choice &&
+        p.finding?.kind === 'risk' &&
+        p.finding.who === f.who &&
+        p.finding.until === f.until &&
+        sameOptions(p, s),
+    )
+  )
+    return
   let hold = 0
   for (const n of facts.signals ?? []) {
     if (

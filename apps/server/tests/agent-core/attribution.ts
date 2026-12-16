@@ -19,6 +19,7 @@ export const group = {
 export const risk = {
   status: 'active',
   who: null,
+  audience: 'unspecified',
   title: task.title,
   course: null,
   quote: group.text,

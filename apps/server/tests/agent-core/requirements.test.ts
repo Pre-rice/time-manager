@@ -47,11 +47,18 @@ it('两个时限分别约束两个班，补全的候选全名只能还原为上�
     ...risk,
     title: '论文',
     who: '隔壁班',
-    status: 'other',
+    audience: 'others',
     time: '今晚七点',
     quote: before,
   }
-  const active = { ...risk, who: '我们学术写作这边', course: '学术写作', time: '今晚八点半', quote }
+  const active = {
+    ...risk,
+    audience: 'here',
+    who: '我们学术写作这边',
+    course: '学术写作',
+    time: '今晚八点半',
+    quote,
+  }
   const store = await setup(before + quote)
   const message = await wake(store, owner, monday, async () => judgment(other, active))
   expect(message).toContain('20:30')
@@ -228,4 +235,76 @@ it('本人已经撤销的关联不因后续明确改期而再次打扰', async (
   await feed(store, updated, monday + 30)
   expect(await wake(store, owner, monday + 30, async () => correction)).toBeUndefined()
   expect(await advance(store, owner, monday + 31, at(1, 23), none)).toEqual([])
+})
+
+it('称呼带完整课名时按原文拆分。坏项和冲突字段不能吞掉相邻的两条要求', async () => {
+  const a = '学术写作论文今晚七点截止'
+  const b = '近代文学的论文今晚十点前上传'
+  const store = await setup(a + '，' + b + '。')
+  const one = { ...risk, title: '学术写作论文', time: '今晚七点', quote: a }
+  const two = { ...risk, title: '近代文学的论文', time: '今晚十点', quote: b }
+  await wake(store, owner, monday, async () =>
+    judgment(one, { ...risk, grant: 'read' }, { ...one, course: '近代文学' }, two),
+  )
+  expect((await read(store)).facts.signals?.map((s) => s.finding)).toMatchObject([
+    { kind: 'risk', suggested: matterId(writing) },
+    { kind: 'invalid' },
+    { kind: 'invalid' },
+    { kind: 'risk', suggested: matterId(literature) },
+  ])
+  expect(await advance(store, owner, monday + 1, at(1, 23), none)).toEqual([
+    [at(1, 18), expect.stringContaining('学术写作')],
+    [at(1, 21), expect.stringContaining('近代文学')],
+  ])
+})
+
+it('同人重申相同时限不重新问课，也不把先前的选择抄给新消息', async () => {
+  const store = await confirmed()
+  const text = '论文今晚九点照交'
+  await feed(store, { ...updated, text }, monday + 30)
+  expect(
+    await wake(store, owner, monday + 30, async () =>
+      judgment({ ...risk, title: '论文', time: '今晚九点', quote: text }),
+    ),
+  ).toBeUndefined()
+  expect((await read(store)).facts.signals?.at(-1)?.choice).toBeUndefined()
+  expect(await advance(store, owner, monday + 31, at(1, 23), none)).toEqual([
+    [at(1, 20), expect.stringContaining('近代文学')],
+  ])
+})
+
+it('更正提到的旧时刻不在引文中时不能停旧提醒', async () => {
+  const store = await confirmed()
+  const quote = '期末论文今晚 22:00 交。'
+  await feed(store, { ...updated, text: '今晚 21:00 是答疑。' + quote }, monday + 30)
+  await wake(store, owner, monday + 30, async () => judgment({ ...correction.claims[0], quote }))
+  expect(await wake(store, owner, at(1, 20), none)).toContain('近代文学')
+})
+
+it('同一旧时刻有两种不同更正，不按到达顺序撤掉原提醒', async () => {
+  const store = await confirmed()
+  await feed(store, updated, monday + 30)
+  await wake(store, owner, monday + 30, async () => correction)
+  const text = updated.text.replace('22:00', '23:00')
+  await feed(store, { ...updated, id: 'conflict', text, publishedAt: monday + 31 }, monday + 31)
+  await wake(store, owner, monday + 31, async () =>
+    judgment({ ...correction.claims[0], time: '今晚 23:00', quote: text }),
+  )
+  expect((await read(store)).facts.signals?.some((s) => s.correction)).toBe(false)
+  expect(await wake(store, owner, at(1, 20), none)).toContain('近代文学')
+})
+
+it('两次连续改期继承最初确认，只有最终时间仍会唤醒', async () => {
+  const store = await confirmed()
+  await feed(store, updated, monday + 30)
+  await wake(store, owner, monday + 30, async () => correction)
+  const text = '期末论文从今晚 22:00 改到今晚 23:00。'
+  await feed(store, { ...updated, id: 'final', text, publishedAt: monday + 31 }, monday + 31)
+  const msg = await wake(store, owner, monday + 31, async () =>
+    judgment({ ...risk, from: '今晚 22:00', time: '今晚 23:00', quote: text }),
+  )
+  expect(msg).toContain('近代文学')
+  expect(await advance(store, owner, monday + 32, at(1, 23, 59), none)).toEqual([
+    [at(1, 22), expect.stringContaining('近代文学')],
+  ])
 })
