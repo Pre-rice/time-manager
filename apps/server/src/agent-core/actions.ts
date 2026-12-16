@@ -20,9 +20,18 @@ import { describeSubmission, describeAlert } from './submission'
 import { checkInText, type CheckIn } from './checkIn'
 import type { PendingTiming } from './references'
 import type { Timing } from './timing'
+import {
+  planSignal,
+  signalText,
+  type SignalAction,
+  type SignalRule,
+  type Signal,
+} from './attribution'
 
 // 版本由事实提供方递增，包括授权、偏好及日历的改变。模型无权写入。
 export type Snapshot = Calendar & {
+  signalRule?: SignalRule
+  signals?: Signal[]
   owner: string
   version: number
   cadence: number
@@ -69,6 +78,7 @@ export type Action =
   | { kind: 'checkIn'; id: string; matterId: string }
   | { kind: 'submission'; matterId: string; key: string }
   | Conflict
+  | SignalAction
 export type Part = Exclude<Action, { kind: 'read' }>
 export type Contact = {
   at: number
@@ -76,6 +86,7 @@ export type Contact = {
   invitation?: string
   checkIn?: string
   alert?: string
+  signal?: { key: string; conversation: string; phase: SignalAction['phase'] }
   startBy?: number
   risks?: string[]
   notice?: {
@@ -110,7 +121,7 @@ export type State = {
     rest?: Part[]
     expires: number
     resume?: boolean
-    scheduled?: 'invite' | 'start' | 'relay' | 'roundup' | 'checkIn' | 'submission'
+    scheduled?: 'invite' | 'start' | 'relay' | 'roundup' | 'checkIn' | 'submission' | 'signal'
     roundup?: string[]
     exchange?: string
   } | null
@@ -378,6 +389,19 @@ export function blocked(
       action.kind === 'conflict',
     )
     if (limit) return limit
+    if (action.kind === 'signal') {
+      const signal = facts.signals?.find((s) => s.key === action.key)
+      const current = signal && planSignal(state, facts, signal, now)
+      if (
+        !current ||
+        current.at > now ||
+        current.part.phase !== action.phase ||
+        current.part.matters.length !== ids.length ||
+        current.part.matters.some((id, i) => id !== ids[i])
+      )
+        return '消息关联或联系时段已变化'
+      return null
+    }
     if (action.kind === 'submission') {
       const item = facts.matters.find((m) => m.id === action.matterId)
       if (item?.submission?.alert?.key !== action.key) return '提交依据或联系约定已变化'
@@ -460,6 +484,7 @@ export function blocked(
           (c) =>
             !c.notice &&
             !c.alert &&
+            !c.signal &&
             !c.checkIn &&
             (action.startBy === undefined || c.startBy === action.startBy) &&
             c.subjects.some((s) => s.id === t.id && s.due === t.due && s.followUp === t.followUp),
@@ -521,6 +546,15 @@ function renderPart(
   now: number,
   capacity?: ReturnType<typeof assess>,
 ): Contact {
+  if (action.kind === 'signal') {
+    const s = facts.signals!.find((s) => s.key === action.key)!
+    return {
+      at: now,
+      subjects: subjects(facts, action.matters),
+      signal: { key: s.key, phase: action.phase, conversation: facts.signalRule!.conversation },
+      text: signalText(facts, s, action),
+    }
+  }
   if (action.kind === 'submission') {
     const item = facts.matters.find((m) => m.id === action.matterId)!
     const fresh = lastAlert(state, item)?.alert !== action.key

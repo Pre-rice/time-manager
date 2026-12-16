@@ -2,6 +2,10 @@ import type { ElearningAssignment } from '@tm/shared/elearning'
 import { createBusinessTimeZone } from '@tm/shared'
 import type { Matter } from './availability'
 
+export function matterId(t: Pick<Submission, 'courseId' | 'assignmentId'>) {
+  return JSON.stringify(['elearning', t.courseId, t.assignmentId])
+}
+
 // 已由调用方按账号、课程、任务标识关联。业务时钟精度为分钟，试排向前取整。
 export type Submission = {
   courseId: string

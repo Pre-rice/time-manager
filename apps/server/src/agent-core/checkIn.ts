@@ -101,6 +101,7 @@ export function checkInText(q: CheckIn, title: string) {
 }
 
 export type Outcome =
+  | { kind: 'attribute'; key: string; selected: string | null; reply: string }
   | TimingChange
   | { kind: 'retract'; turn: string; restore: boolean }
   | { kind: 'add' | 'move'; question: CheckIn }

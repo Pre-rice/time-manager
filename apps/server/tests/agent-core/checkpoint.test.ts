@@ -14,6 +14,8 @@ import { outstanding } from '../../src/agent-core/commitments'
 import { paper } from './priorities'
 import { at, period } from './week'
 import { blank, assessment, task, coverage, feed } from './evidence'
+import { group, listening, prepare, literature } from './attribution'
+import { matterId } from '../../src/agent-core/evidence'
 
 const local =
   process.env.TEST_DATABASE_DRIVER === 'postgres' &&
@@ -315,5 +317,37 @@ describe.skipIf(!local)('隔离库的约定、唤醒与回执', () => {
     expect(book.school!.samples).toMatchObject([{ due: at(4, 18), checked: monday }])
     expect(book.state.contacts).toHaveLength(1)
     expect(await store.due(monday + 1)).not.toContain(owner)
+  }, 30000)
+
+  it('两进程争用一条群消息只判断一次，收到第二门后重启仍能在临近时找对作业', async () => {
+    const owner = 'signal'
+    const { store } = db
+    await db.seed(listening(owner))
+    await prepare(store, owner)
+    await feed(store, group, monday, owner)
+    const race = async (now: number) =>
+      (await Promise.all([restart(now, 'signal'), restart(now, 'signal')])).flat()
+    const first = await race(monday)
+    expect(first.filter((m) => m === '模拟判断 ' + owner)).toHaveLength(1)
+    expect(first.filter((m) => m.includes('哪门课'))).toHaveLength(1)
+    const result = await receive(
+      store,
+      { owner, conversation: 'main', id: 'answer', text: '第二门' },
+      monday + 1,
+      async () => {
+        throw new Error('短答不应调用模型')
+      },
+    )
+    expect(result.outcome).toMatchObject({ kind: 'attribute', selected: matterId(literature) })
+    await restart(monday + 1)
+    expect(await store.due(at(1, 19, 59))).not.toContain(owner)
+    expect(await store.due(at(1, 20))).toContain(owner)
+    const later = await race(at(1, 20))
+    expect(later.filter((m) => m.includes('年级群'))).toEqual([expect.stringContaining('近代文学')])
+    expect(later).not.toContain('模拟判断 ' + owner)
+    const { book } = await store.load(owner)
+    expect(book.state.contacts).toHaveLength(2)
+    expect(book.state.contacts[1]?.subjects).toMatchObject([{ id: matterId(literature) }])
+    expect(book.school!.attempts).toEqual([])
   }, 30000)
 })

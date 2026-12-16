@@ -1,5 +1,6 @@
 import { createBusinessTimeZone } from '@tm/shared'
 import { createHash } from 'node:crypto'
+import { planSignal } from './attribution'
 import { z } from 'zod'
 import { assess } from './availability'
 import { conflicts } from './conflicts'
@@ -140,6 +141,13 @@ function nextReview(state: State, { now, facts, capacity }: Context) {
     if (watch.roster) consider(watch.roster.until, '分工依据到期')
   }
   for (const grant of facts.grants) consider(grant.until, '授权到期')
+  for (const s of facts.signals ?? []) {
+    const next = planSignal(state, facts, s, now)
+    if (next) {
+      consider(next.at, '待核对的提交线索')
+      consider(next.until - facts.signalRule!.lead, '临近线索中的时限')
+    }
+  }
   for (const item of facts.matters) {
     if (!active(item, now)) continue
     const remind = item.submission?.alert?.remindAt
@@ -388,7 +396,7 @@ function scheduled(state: State, { facts, now, capacity }: Context, next: number
   const due: {
     part: Part
     until: number
-    source: 'start' | 'relay' | 'checkIn' | 'roundup' | 'submission'
+    source: 'start' | 'relay' | 'checkIn' | 'roundup' | 'submission' | 'signal'
   }[] = []
   const rule = facts.startWarning
   const plan = capacity.plan
@@ -442,6 +450,11 @@ function scheduled(state: State, { facts, now, capacity }: Context, next: number
       !blocked(state, facts, part, now, 'roundup')
     )
       due.push({ part, until: facts.roundup.end, source: 'roundup' })
+  }
+  for (const s of facts.signals ?? []) {
+    const plan = planSignal(state, facts, s, now)
+    if (plan && plan.at <= now && !blocked(state, facts, plan.part, now))
+      due.push({ part: plan.part, until: plan.until, source: 'signal' })
   }
   const [first, ...rest] = due.sort((a, b) => a.until - b.until)
   if (!first) {
@@ -562,6 +575,8 @@ export async function review(
       (g) => !facts.watches?.some((w) => w.lookup?.grant === g.id),
     )
     delete input.facts.watches
+    delete input.facts.signals
+    delete input.facts.signalRule
     return decide(input)
   }
   const decision = await ordinary()

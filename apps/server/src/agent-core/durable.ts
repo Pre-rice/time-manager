@@ -9,14 +9,24 @@ import { deliberate } from './deliberate'
 import { remainingWork } from './availability'
 import { nextCheck, type School } from './evidence'
 import { investigate, type Lookup } from './inquiry'
+import {
+  adjacentSignal,
+  related,
+  resolveSignal,
+  pendingSignal,
+  planSignal,
+  understand,
+} from './attribution'
 
 export type Turn = Exchange & {
   focus?: string
   conversation?: string
   replyToCheckIn?: string
   replyToTiming?: string
+  replyToSignal?: string
 }
 type Incoming = {
+  signal?: string
   turn: Turn
   at: number
   version: number
@@ -63,6 +73,7 @@ function existing(book: Book, turn: Turn) {
       entry.turn.focus !== turn.focus ||
       entry.turn.replyToCheckIn !== turn.replyToCheckIn ||
       entry.turn.replyToTiming !== turn.replyToTiming ||
+      entry.turn.replyToSignal !== turn.replyToSignal ||
       entry.turn.conversation !== turn.conversation ||
       entry.turn.owner !== turn.owner)
   )
@@ -97,6 +108,13 @@ function statement({ turn, quoted }: Incoming) {
 
 function apply(book: Book, outcome: Outcome, first: Incoming, now: number, matterId?: string) {
   const { facts, prefs } = book
+  if (outcome.kind === 'attribute') {
+    const s = related(book, { ...first.turn, replyToSignal: outcome.key }, now)
+    if (!s || s.key !== outcome.key) throw new Error('原消息关联已变化')
+    s.choice = { turn: first.turn.id, id: outcome.selected }
+    facts.version++
+    return outcome.reply
+  }
   if (outcome.kind === 'clarify' && outcome.questionFor) {
     facts.pendingTimings = [...(facts.pendingTimings ?? []), outcome.questionFor]
     facts.version++
@@ -229,6 +247,8 @@ async function enqueue(store: Store, turn: Turn, now: number) {
     const { book, revision } = await read(store, turn.owner, now)
     const receipt = existing(book, turn)
     if (receipt || book.inbox.some((r) => r.turn.id === turn.id)) return book
+    if (turn.replyToSignal !== undefined && !related(book, turn, now))
+      throw new Error('无法核对所回复的来源消息')
     if (
       turn.replyToTiming !== undefined &&
       (turn.replyToCheckIn !== undefined ||
@@ -240,7 +260,14 @@ async function enqueue(store: Store, turn: Turn, now: number) {
     )
       throw new Error('无法核对所回复的邀请问题')
     const quoted = quotedQuestion(book, turn, now)
-    book.inbox.push({ turn, at: now, version: book.facts.version, ...(quoted && { quoted }) })
+    const signal = turn.replyToSignal ?? adjacentSignal(book, turn, now)
+    book.inbox.push({
+      turn,
+      at: now,
+      version: book.facts.version,
+      ...(quoted && { quoted }),
+      ...(signal && { signal }),
+    })
     schedule(book, now)
     if (await store.save(turn.owner, revision, book)) return book
   }
@@ -288,17 +315,19 @@ export async function receive(store: Store, input: Turn, now: number, ask: Ask) 
       : undefined)
   const pending = before.facts.pendingTimings?.find((p) => p.turn === questionId)
   const resolution = pending && resolveReference(before.facts, possible, turn, now, pending)
-  const decision = resolution
-    ? { answer: '', ...resolution }
-    : await interpret(
-        before.facts,
-        before.prefs,
-        first.at,
-        statement(first),
-        ask,
-        possible,
-        previous,
-      )
+  const decision = first.signal
+    ? await resolveSignal(before, { ...turn, replyToSignal: first.signal }, now, ask)
+    : resolution
+      ? { answer: '', ...resolution }
+      : await interpret(
+          before.facts,
+          before.prefs,
+          first.at,
+          statement(first),
+          ask,
+          possible,
+          previous,
+        )
   // 不持锁等待模型。允许其他消息排队、其他事项到点，事实变更则必须重新判断。
   for (let i = 0; i < 3; i++) {
     const { book, revision } = await read(store, owner, now)
@@ -382,6 +411,7 @@ export async function resume(store: Store, owner: string, now: number, ask: Ask)
 
 // 保存的回顾只执行明确的主动联系约定，不从用户随口说的偏好推导权限。
 function hasReview({ facts, state }: Book, at: number) {
+  if (facts.signals?.some((s) => planSignal(state, facts, s, at))) return true
   if (facts.matters.some((m) => active(m, at) && alertAt(state, facts, m) !== undefined))
     return true
   if (
@@ -402,6 +432,7 @@ function hasReview({ facts, state }: Book, at: number) {
 
 export function wakeAt(book: Book) {
   const checkAt = nextCheck(book, book.school?.asOf ?? 0)?.at
+  if (checkAt === undefined && pendingSignal(book)) return 0
   if (!book.prefs.allowed) return checkAt ?? null
   const changed = book.facts.version !== book.state.version
   const at = changed ? 0 : book.state.next
@@ -412,7 +443,9 @@ export function wakeAt(book: Book) {
 
 function waitingFor(book: Book) {
   return book.inbox.map((entry) => ({
-    ids: references(book.facts, statement(entry)).ids,
+    ids: entry.signal
+      ? new Set(book.facts.signals?.find((s) => s.key === entry.signal)?.options.map((o) => o.id))
+      : references(book.facts, statement(entry)).ids,
     at: entry.at,
   }))
 }
@@ -481,10 +514,17 @@ async function runWake(
 ): Promise<string | undefined> {
   const { revision, book } = await read(store, owner, now)
   const check = nextCheck(book, book.school?.asOf ?? now)
-  const due = canRead && check && check.at <= now
+  const signal = pendingSignal(book)
+  const due = canRead && ((check && check.at <= now) || (!check && signal))
   if (!due && book.state.next > now && book.facts.version === book.state.version) return
   schedule(book, now)
   async function verify() {
+    if (!check && signal) {
+      if (!ask) throw new Error('未配置来源判断模型')
+      if (await understand(store, revision, book, ask, now))
+        return runWake(store, owner, clock(), ask, clock, lookup, false)
+      return
+    }
     if (await investigate(store, revision, book, now, clock, lookup))
       return runWake(store, owner, clock(), ask, clock, lookup, false)
     return
@@ -494,10 +534,10 @@ async function runWake(
   // 收件后到理解完成前，所有相关主动联系都要等，不能从另一类约定绕过。
   const waiting = waitingFor(book)
   const facts =
-    waiting.length || check
+    waiting.length || check || signal
       ? {
           ...book.facts,
-          ...(check && { invitations: [] }),
+          ...((check || signal) && { invitations: [] }),
           awaiting: book.facts.matters
             .filter((m) => waiting.some(({ ids }) => !ids.size || ids.has(m.id)))
             .map((m) => m.id),
@@ -505,7 +545,7 @@ async function runWake(
       : book.facts
   let failure: { cause: unknown } | undefined
   const turn =
-    ask && !waiting.length && !check
+    ask && !waiting.length && !check && !signal
       ? await deliberate(ready, facts, now, book.prefs.timeZone, {
           invitations: async (input) => {
             try {

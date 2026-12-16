@@ -1,9 +1,11 @@
 import { parseAssignments } from '@tm/shared/elearning'
 import { z } from 'zod'
-import { withSubmission, type Submission } from './submission'
+import { matterId, withSubmission, type Submission } from './submission'
+export { matterId } from './submission'
 import type { Book } from './durable'
+import { refreshSignals } from './attribution'
 
-// 输入来自可信适配器。版本仅在同一来源、同一对象内可比，教务与课程之间只有明确的引用可以关联。
+// 版本仅在同一来源、同一对象内可比。只有明确引用能把教务时间写进课程事实。
 const id = z.string().trim().min(1)
 const revision = z.int().positive()
 const target = { courseId: id, assignmentId: id }
@@ -21,6 +23,15 @@ const assessment = z.strictObject({
   exam,
   revision,
   at: z.int().nullable(),
+  description: id.optional(),
+})
+const bulletin = z.strictObject({
+  kind: z.literal('bulletin'),
+  source: id.refine((s) => s !== '教务'),
+  id,
+  revision,
+  publishedAt: z.int(),
+  text: id,
 })
 const task = z.strictObject({
   kind: z.literal('task'),
@@ -39,7 +50,7 @@ const sample = z.strictObject({
   lock: z.int().nullable(),
   submitted: z.boolean(),
 })
-const event = z.discriminatedUnion('kind', [assessment, task, sample])
+const event = z.discriminatedUnion('kind', [assessment, task, sample, bulletin])
 export type Evidence = z.infer<typeof event>
 export type Coverage = z.infer<typeof coverage>
 type Task = z.infer<typeof task>
@@ -58,14 +69,12 @@ export type School = {
   asOf: number
   courses: Coverage[]
   exams: z.infer<typeof assessment>[]
+  bulletins?: z.infer<typeof bulletin>[]
   tasks: Task[]
   samples: (Sample & { reopened?: number; previous?: Pick<Sample, 'due' | 'lock'> })[]
   attempts: Attempt[]
 }
 
-export function matterId(t: Target) {
-  return JSON.stringify(['elearning', t.courseId, t.assignmentId])
-}
 const matches = (a: Target, b: Target) =>
   a.courseId === b.courseId && a.assignmentId === b.assignmentId
 const sameExam = (a: Task['exam'], b: Task['exam']) =>
@@ -142,7 +151,18 @@ export function authorize(book: Book, input: Coverage, now: number) {
 export function ingest(book: Book, input: Evidence, now: number) {
   const row = event.parse(input)
   const { exams, tasks, samples } = initialize(book, now)
-  if (row.kind === 'assessment') {
+  if (row.kind === 'bulletin') {
+    if (row.publishedAt > now) throw new Error('消息发布时间晚于当前时间')
+    const list = (book.school!.bulletins ??= [])
+    if (
+      !replace(
+        list,
+        list.find((b) => b.source === row.source && b.id === row.id),
+        row,
+      )
+    )
+      return false
+  } else if (row.kind === 'assessment') {
     if (
       !replace(
         exams,
@@ -304,5 +324,6 @@ export function project(book: Book, now: number) {
     if (current) Object.assign(current, item)
     else facts.matters.push(item)
   }
+  refreshSignals(book)
   facts.version++
 }

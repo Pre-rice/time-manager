@@ -31,7 +31,10 @@ export type CheckCitation = (input: {
 }) => Promise<unknown>
 type Option = {
   action:
-    | Exclude<Action, { kind: 'notice' | 'invite' | 'checkIn' | 'conflict' | 'submission' }>
+    | Exclude<
+        Action,
+        { kind: 'notice' | 'invite' | 'checkIn' | 'conflict' | 'submission' | 'signal' }
+      >
     | { kind: 'offer'; index: number }
   wait?: number | undefined
   evidence?: number

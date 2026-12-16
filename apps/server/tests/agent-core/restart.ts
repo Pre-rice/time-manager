@@ -1,6 +1,7 @@
 import { checkpoint } from './checkpoint'
 import { resume, wake } from '../../src/agent-core/durable'
 import { response } from './evidence'
+import { risk } from './attribution'
 import type { Query } from '../../src/agent-core/evidence'
 
 // 在新进程里只有数据库和当前时间。不得把原来的账号、定时器或消息内容传给工作进程。
@@ -22,7 +23,21 @@ try {
     return response(q, now)
   }
   const messages = await Promise.all(
-    owners.map((owner) => wake(store, owner, now, undefined, () => now, lookup)),
+    owners.map((owner) =>
+      wake(
+        store,
+        owner,
+        now,
+        process.argv[4] === 'signal'
+          ? async () => {
+              reads.push('模拟判断 ' + owner)
+              return risk
+            }
+          : undefined,
+        () => now,
+        lookup,
+      ),
+    ),
   )
   console.log(JSON.stringify([...reads, ...messages.filter(Boolean)]))
 } finally {
