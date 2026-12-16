@@ -142,6 +142,8 @@ function nextReview(state: State, { now, facts, capacity }: Context) {
   for (const grant of facts.grants) consider(grant.until, '授权到期')
   for (const item of facts.matters) {
     if (!active(item, now)) continue
+    const remind = item.submission?.alert?.remindAt
+    if (remind !== undefined) consider(remind, '约定提交提醒')
     const later = followUp(facts, item.id)
     if (later) consider(later.at, '约定跟进')
     if (item.due !== null) consider(item.due, '事项到期')
@@ -383,7 +385,11 @@ function prepareMessage(
 
 // 所有已到点、可直接兑现的约定共用一次执行。合并不推迟任何一项，也不等待额外推理。
 function scheduled(state: State, { facts, now, capacity }: Context, next: number) {
-  const due: { part: Part; until: number; source: 'start' | 'relay' | 'checkIn' | 'roundup' }[] = []
+  const due: {
+    part: Part
+    until: number
+    source: 'start' | 'relay' | 'checkIn' | 'roundup' | 'submission'
+  }[] = []
   const rule = facts.startWarning
   const plan = capacity.plan
   if (rule?.onConflict) {
@@ -404,6 +410,13 @@ function scheduled(state: State, { facts, now, capacity }: Context, next: number
     const part = startNotice(facts, now, plan, (t) => zone.format(new Date(t * 60000)).slice(0, 16))
     if (part && !blocked(state, facts, part, now))
       due.push({ part, until: plan.latestStart + 1, source: 'start' })
+  }
+  for (const m of facts.matters) {
+    const alert = m.submission?.alert
+    if (!alert) continue
+    const part = { kind: 'submission', matterId: m.id, key: alert.key } as const
+    if (!blocked(state, facts, part, now))
+      due.push({ part, until: m.due ?? Infinity, source: 'submission' })
   }
   for (const q of facts.checkIns ?? []) {
     const part = { kind: 'checkIn', id: q.id, matterId: q.matterId } as const
@@ -516,7 +529,9 @@ export async function review(
             ? '约定询问待执行'
             : agreed.scheduled === 'start'
               ? '排期提醒待执行'
-              : '约定转达待执行',
+              : agreed.scheduled === 'submission'
+                ? '提交风险待提醒'
+                : '约定转达待执行',
     }
   }
   const inspection =

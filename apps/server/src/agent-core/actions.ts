@@ -16,7 +16,7 @@ import {
 } from './commitments'
 import { assess, remainingWork, type Calendar, type Matter, type Period } from './availability'
 import { assigned, noticeAction, quote, type Watch } from './agreements'
-import { describeSubmission } from './submission'
+import { describeSubmission, describeAlert } from './submission'
 import { checkInText, type CheckIn } from './checkIn'
 import type { PendingTiming } from './references'
 import type { Timing } from './timing'
@@ -67,6 +67,7 @@ type Proposal = z.infer<typeof proposal>
 export type Action =
   | Exclude<Proposal, { kind: 'quiet' }>
   | { kind: 'checkIn'; id: string; matterId: string }
+  | { kind: 'submission'; matterId: string; key: string }
   | Conflict
 export type Part = Exclude<Action, { kind: 'read' }>
 export type Contact = {
@@ -74,6 +75,7 @@ export type Contact = {
   text: string
   invitation?: string
   checkIn?: string
+  alert?: string
   startBy?: number
   risks?: string[]
   notice?: {
@@ -108,7 +110,7 @@ export type State = {
     rest?: Part[]
     expires: number
     resume?: boolean
-    scheduled?: 'invite' | 'start' | 'relay' | 'roundup' | 'checkIn'
+    scheduled?: 'invite' | 'start' | 'relay' | 'roundup' | 'checkIn' | 'submission'
     roundup?: string[]
     exchange?: string
   } | null
@@ -376,6 +378,12 @@ export function blocked(
       action.kind === 'conflict',
     )
     if (limit) return limit
+    if (action.kind === 'submission') {
+      const item = facts.matters.find((m) => m.id === action.matterId)
+      if (item?.submission?.alert?.key !== action.key) return '提交依据或联系约定已变化'
+      if ((alertAt(state, facts, item) ?? Infinity) > now) return '不在约定提醒时段或已提醒'
+      return null
+    }
     if (action.kind === 'checkIn') {
       const q = facts.checkIns?.find((q) => q.id === action.id && q.matterId === action.matterId)
       if (!q || now < q.start || now >= q.end) return '询问已取消或不在约定时段'
@@ -451,6 +459,7 @@ export function blocked(
         state.contacts.some(
           (c) =>
             !c.notice &&
+            !c.alert &&
             !c.checkIn &&
             (action.startBy === undefined || c.startBy === action.startBy) &&
             c.subjects.some((s) => s.id === t.id && s.due === t.due && s.followUp === t.followUp),
@@ -485,6 +494,26 @@ export function blocked(
   return null
 }
 
+function lastAlert(state: State, item: Matter) {
+  return state.contacts.findLast((c) => c.alert && c.subjects.some((s) => s.id === item.id))
+}
+
+function reminderAt(facts: Snapshot, item: Matter) {
+  return facts.progress?.some((p) => p.matterId === item.id && p.status === 'submitted')
+    ? undefined
+    : item.submission?.alert?.remindAt
+}
+
+export function alertAt(state: State, facts: Snapshot, item: Matter) {
+  const alert = item.submission?.alert
+  if (!alert) return
+  const prior = lastAlert(state, item)
+  if ((alert.advice || alert.previous) && prior?.alert !== alert.key) return 0
+  const at = reminderAt(facts, item)
+  if (at === undefined || (prior?.alert === alert.key && prior.at >= at)) return
+  return at
+}
+
 function renderPart(
   state: State,
   facts: Snapshot,
@@ -492,6 +521,22 @@ function renderPart(
   now: number,
   capacity?: ReturnType<typeof assess>,
 ): Contact {
+  if (action.kind === 'submission') {
+    const item = facts.matters.find((m) => m.id === action.matterId)!
+    const fresh = lastAlert(state, item)?.alert !== action.key
+    const included = [state.pending!.action, ...(state.pending!.rest ?? [])].some(
+      (p) =>
+        (p.kind === 'conflict' || (p.kind === 'contact' && p.startBy !== undefined)) &&
+        p.matters.includes(item.id),
+    )
+    const remind = (reminderAt(facts, item) ?? Infinity) <= now
+    return {
+      at: now,
+      alert: action.key,
+      subjects: subjects(facts, [item.id]),
+      text: describeAlert(item, { fresh, included, remind }),
+    }
+  }
   if (action.kind === 'checkIn') {
     const q = facts.checkIns!.find((q) => q.id === action.id)!
     const title = facts.matters.find((m) => m.id === q.matterId)!.title

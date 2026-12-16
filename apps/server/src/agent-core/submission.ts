@@ -1,4 +1,5 @@
 import type { ElearningAssignment } from '@tm/shared/elearning'
+import { createBusinessTimeZone } from '@tm/shared'
 import type { Matter } from './availability'
 
 // 已由调用方按账号、课程、任务标识关联。业务时钟精度为分钟，试排向前取整。
@@ -12,6 +13,13 @@ export type Submission = {
   lock: number | null
   assessment: number | null
   intended: number | null
+  alert?: {
+    key: string
+    timeZone: string
+    advice: string
+    previous?: Pick<Submission, 'due' | 'lock'>
+    remindAt?: number
+  }
 }
 
 type Evidence = {
@@ -37,23 +45,26 @@ export function coursework(item: Omit<Matter, 'due' | 'submission'>, evidence: E
   )
     throw new Error('无效的作业时间')
   // 应交与关门是两种限制。考核和打算动手的时间都不能代替其中任何一种。
+  return withSubmission(item, {
+    courseId,
+    assignmentId,
+    checked,
+    submitted: assignment?.completed === true,
+    unavailable,
+    due,
+    lock,
+    assessment,
+    intended,
+  })
+}
+
+export function withSubmission(
+  item: Omit<Matter, 'due' | 'submission'>,
+  submission: Submission,
+): Matter {
+  const { due, lock, submitted } = submission
   const limit = due === null ? lock : lock === null ? due : Math.min(due, lock)
-  return {
-    ...item,
-    due: limit,
-    done: item.done || assignment?.completed === true,
-    submission: {
-      courseId,
-      assignmentId,
-      checked,
-      submitted: assignment?.completed === true,
-      unavailable,
-      due,
-      lock,
-      assessment,
-      intended,
-    },
-  }
+  return { ...item, due: limit, done: item.done || submitted, submission }
 }
 
 export function describeSubmission(item: Matter, time: (minute: number) => string) {
@@ -75,4 +86,32 @@ export function describeSubmission(item: Matter, time: (minute: number) => strin
   if (s.assessment !== null) parts.push(`教务考核时间为 ${time(s.assessment)}`)
   if (s.intended !== null) parts.push(`你原想 ${time(s.intended)} 开始`)
   return `「${item.title}」${parts.join('，')}。`
+}
+
+export function describeAlert(
+  item: Matter,
+  { fresh, included, remind }: { fresh: boolean; included: boolean; remind: boolean },
+) {
+  const alert = item.submission!.alert!
+  const zone = createBusinessTimeZone(alert.timeZone)
+  const time = (t: number) => zone.format(new Date(t * 60000)).slice(0, 16)
+  const changed = []
+  if (fresh && alert.previous) {
+    for (const [key, name] of [
+      ['due', '应交'],
+      ['lock', '入口关闭'],
+    ] as const) {
+      const old = alert.previous[key]
+      if (old !== item.submission![key])
+        changed.push(
+          old === null ? '原先未列' + name + '时间' : '原定' + name + '时间为 ' + time(old),
+        )
+    }
+  }
+  return (
+    (included ? '「' + item.title + '」' : describeSubmission(item, time)) +
+    (changed.length ? '提交要求有变，' + changed.join('，') + '。' : '') +
+    (fresh ? alert.advice : '') +
+    (remind ? '快到提交时限了，记得留出上传的时间。' : '')
+  )
 }

@@ -173,7 +173,7 @@ function checkCondition(
   const item = facts.matters.find((m) => m.id === after.matterId)
   if (!item) return { ready: false }
   if (after.event === 'completion')
-    return item.done
+    return item.done && !item.submission?.unavailable
       ? { ready: true, evidence: '「' + item.title + '」已记为完成' }
       : { ready: false }
   if (after.event === 'reported') {

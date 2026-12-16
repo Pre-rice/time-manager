@@ -13,6 +13,7 @@ import { arrange, night, warning } from './night'
 import { outstanding } from '../../src/agent-core/commitments'
 import { paper } from './priorities'
 import { at, period } from './week'
+import { blank, assessment, task, coverage, feed } from './evidence'
 
 const local =
   process.env.TEST_DATABASE_DRIVER === 'postgres' &&
@@ -299,5 +300,20 @@ describe.skipIf(!local)('隔离库的约定、唤醒与回执', () => {
       { text: expect.stringContaining('没法全排下') },
       { startBy: at(1, 19, 30) },
     ])
+  }, 30000)
+
+  it('新进程发现待查要求，竞争者共用一次预算，结果和风险提醒只落一份', async () => {
+    const owner = 'course-check'
+    const { store } = db
+    await db.seed(blank(owner))
+    for (const event of [assessment, coverage, task]) await feed(store, event, monday, owner)
+    const messages = (await Promise.all([restart(monday), restart(monday)])).flat()
+    expect(messages.filter((m) => m === '模拟读取 ' + owner)).toHaveLength(1)
+    expect(messages.filter((m) => m.includes('按时提交要看应交时间'))).toHaveLength(1)
+    const { book } = await store.load(owner)
+    expect(book.school!.attempts).toMatchObject([{ result: 'verified' }])
+    expect(book.school!.samples).toMatchObject([{ due: at(4, 18), checked: monday }])
+    expect(book.state.contacts).toHaveLength(1)
+    expect(await store.due(monday + 1)).not.toContain(owner)
   }, 30000)
 })
