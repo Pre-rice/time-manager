@@ -32,10 +32,12 @@ export const updated = {
   publishedAt: monday + 30,
   text: '更正，期末论文不是今晚 21:00 交，改到今晚 22:00。',
 }
-export const correction = judgment(
-  { ...risk, quote: updated.text, status: 'replaced' },
-  { ...risk, quote: updated.text, time: '今晚 22:00' },
-)
+export const correction = judgment({
+  ...risk,
+  quote: updated.text,
+  from: risk.time,
+  time: '今晚 22:00',
+})
 export function listening(name = owner) {
   const book = blank(name)
   book.facts.signalRule = {
