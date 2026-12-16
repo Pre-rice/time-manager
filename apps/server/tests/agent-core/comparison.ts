@@ -15,6 +15,7 @@ import { directRequest, mixedRequest } from './direct'
 import { dialogue } from './dialogue'
 import { eveningContrast, eveningReview } from './night'
 import { returning } from './returning'
+import { changes } from './changes'
 import { conditions, combined } from './conditions'
 
 export const experiments = [
@@ -44,6 +45,7 @@ export const experiments = [
   'conditions',
   'combined',
   'returning',
+  'changes',
 ] as const
 
 // 换日期、工作量、提前量、事项和个人约定。名字只交给记录器。
@@ -191,7 +193,8 @@ export async function compare(
     experiment === 'eveningContrast' ||
     experiment === 'conditions' ||
     experiment === 'combined' ||
-    experiment === 'returning'
+    experiment === 'returning' ||
+    experiment === 'changes'
   ) {
     let receipts: object[] = []
     const run = {
@@ -213,6 +216,7 @@ export async function compare(
       conditions,
       combined,
       returning,
+      changes,
       direct: compareAgreements.bind(null, 'direct'),
       separate: compareAgreements.bind(null, 'separate'),
     }[experiment]
@@ -226,7 +230,11 @@ export async function compare(
         record({ ...row, starts, receipts })
         receipts = []
       },
-    )
+    ).catch((error) => {
+      // 中断也要能核对最后一段已经返回的用量。不要输出请求、凭据或异常正文。
+      if (receipts.length) record({ interrupted: true, starts, receipts })
+      throw error
+    })
   }
   if (experiment === 'audit') {
     for (const sample of citations) {
