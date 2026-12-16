@@ -1,7 +1,7 @@
 import { checkpoint } from './checkpoint'
 import { resume, wake } from '../../src/agent-core/durable'
 import { response } from './evidence'
-import { risk } from './attribution'
+import { risk, judgment, correction } from './attribution'
 import type { Query } from '../../src/agent-core/evidence'
 
 // 在新进程里只有数据库和当前时间。不得把原来的账号、定时器或消息内容传给工作进程。
@@ -29,9 +29,9 @@ try {
         owner,
         now,
         process.argv[4] === 'signal'
-          ? async () => {
+          ? async (_system, input) => {
               reads.push('模拟判断 ' + owner)
-              return risk
+              return JSON.parse(input).时刻.length === 2 ? correction : judgment(risk)
             }
           : undefined,
         () => now,

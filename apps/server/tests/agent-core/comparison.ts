@@ -18,7 +18,7 @@ import { returning } from './returning'
 import { changes, opportunities } from './changes'
 import { conditions, combined } from './conditions'
 import { attribution, shorthand, audience } from './attribution'
-import { requirements } from './requirements'
+import { requirements, amendments } from './requirements'
 
 export const experiments = [
   'original',
@@ -53,6 +53,7 @@ export const experiments = [
   'shorthand',
   'audience',
   'requirements',
+  'amendments',
 ] as const
 
 // 换日期、工作量、提前量、事项和个人约定。名字只交给记录器。
@@ -206,7 +207,8 @@ export async function compare(
     experiment === 'attribution' ||
     experiment === 'shorthand' ||
     experiment === 'audience' ||
-    experiment === 'requirements'
+    experiment === 'requirements' ||
+    experiment === 'amendments'
   ) {
     let receipts: object[] = []
     const run = {
@@ -234,6 +236,7 @@ export async function compare(
       shorthand,
       audience,
       requirements,
+      amendments,
       direct: compareAgreements.bind(null, 'direct'),
       separate: compareAgreements.bind(null, 'separate'),
     }[experiment]

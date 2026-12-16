@@ -17,12 +17,25 @@ export const group = {
   text: '期末论文改到今晚 21:00 交。',
 } as const
 export const risk = {
-  kind: 'risk',
+  status: 'active',
+  who: null,
   title: task.title,
   course: null,
   quote: group.text,
   time: '今晚 21:00',
 }
+export const judgment = <T extends object[]>(...claims: T) => ({ claims })
+export const first = { ...group, author: '教学助理' }
+export const updated = {
+  ...first,
+  id: 'update',
+  publishedAt: monday + 30,
+  text: '更正，期末论文不是今晚 21:00 交，改到今晚 22:00。',
+}
+export const correction = judgment(
+  { ...risk, quote: updated.text, status: 'replaced' },
+  { ...risk, quote: updated.text, time: '今晚 22:00' },
+)
 export function listening(name = owner) {
   const book = blank(name)
   book.facts.signalRule = {
@@ -99,7 +112,8 @@ async function evaluate(
       async (system, input) => (decision = await ask(system, input)),
     )
     const before = (await store.load(owner)).book
-    const s = before.facts.signals?.[0]
+    const s =
+      before.facts.signals?.find((s) => s.finding?.kind === 'risk') ?? before.facts.signals?.[0]
     const phase = before.state.contacts[0]?.signal?.phase
     const actual =
       s?.finding?.kind === 'risk'
@@ -107,7 +121,9 @@ async function evaluate(
           ? 'question'
           : s.options.find((o) => s.finding?.kind === 'risk' && o.id === s.finding.suggested)
               ?.course
-        : s?.finding?.kind
+        : s?.finding?.kind === 'invalid'
+          ? 'invalid'
+          : 'ignore'
     const time = s?.finding?.kind === 'risk' ? s.finding.until : null
     if (expected === 'question' && phase === 'question') {
       await receive(
@@ -192,7 +208,9 @@ export async function attribution(ask: Ask, record: (row: object) => void) {
         ? 'question'
         : contact
           ? target(contact.subjects[0]!.id)
-          : before.facts.signals?.[0]?.finding?.kind
+          : before.facts.signals?.some((s) => s.finding?.kind === 'invalid')
+            ? 'invalid'
+            : 'ignore'
     const key = contact?.signal?.key
     const replies = []
     if (key) {

@@ -28,6 +28,7 @@ const assessment = z.strictObject({
 const bulletin = z.strictObject({
   kind: z.literal('bulletin'),
   source: id.refine((s) => s !== '教务'),
+  author: id.optional(),
   id,
   revision,
   publishedAt: z.int(),
@@ -324,6 +325,6 @@ export function project(book: Book, now: number) {
     if (current) Object.assign(current, item)
     else facts.matters.push(item)
   }
-  refreshSignals(book)
+  refreshSignals(book, now)
   facts.version++
 }

@@ -11,6 +11,7 @@ import { nextCheck, type School } from './evidence'
 import { investigate, type Lookup } from './inquiry'
 import {
   adjacentSignal,
+  reconcile,
   related,
   resolveSignal,
   pendingSignal,
@@ -112,6 +113,7 @@ function apply(book: Book, outcome: Outcome, first: Incoming, now: number, matte
     const s = related(book, { ...first.turn, replyToSignal: outcome.key }, now)
     if (!s || s.key !== outcome.key) throw new Error('原消息关联已变化')
     s.choice = { turn: first.turn.id, id: outcome.selected }
+    reconcile(facts.signals!)
     facts.version++
     return outcome.reply
   }

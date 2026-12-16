@@ -13,13 +13,14 @@ import {
   literature,
   owner,
   risk,
+  judgment,
   reply,
   listening,
   prepare,
 } from './attribution'
 
 const load = async (store: Awaited<ReturnType<typeof setup>>) => (await store.load(owner)).book
-const recognize = async () => risk
+const recognize = async () => judgment(risk)
 const noModel = async () => {
   throw new Error('不应再次推理')
 }
@@ -27,12 +28,14 @@ const noModel = async () => {
 it('用简称和中文时间识别线索，刚问过的问题可直接回答第二门，不用手动引用或再次推理', async () => {
   const text = '论文今晚九点半必须交。'
   const store = await setup(text)
-  const first = await wake(store, owner, monday, async () => ({
-    ...risk,
-    title: '论文',
-    quote: text,
-    time: '今晚九点半',
-  }))
+  const first = await wake(store, owner, monday, async () =>
+    judgment({
+      ...risk,
+      title: '论文',
+      quote: text,
+      time: '今晚九点半',
+    }),
+  )
   expect(first).toContain('12-14 21:30')
   const turn = { owner, conversation: 'main', text: '第二门', id: 'short' }
   const result = await receive(store, turn, monday + 1, noModel)
@@ -99,6 +102,7 @@ it.each([true, false])('两种来源共用归属判断和时机。教务线索 %
   const store = await setup(text, exam)
   const response = await wake(store, owner, monday, async (_system, input) => {
     expect(JSON.parse(input)).toEqual({
+      时刻: exam ? [] : [risk.time],
       来源: exam ? '教务' : '年级群',
       原文: text,
       候选: [
@@ -106,7 +110,7 @@ it.each([true, false])('两种来源共用归属判断和时机。教务线索 %
         ['近代文学', '期末论文'],
       ],
     })
-    return { ...risk, course: '近代文学', quote: text, time: exam ? null : risk.time }
+    return judgment({ ...risk, course: '近代文学', quote: text, time: exam ? null : risk.time })
   })
   expect(response).toContain('这可能关系到「近代文学')
   expect(response).toContain('21:00')
@@ -118,7 +122,7 @@ it.each([true, false])('两种来源共用归属判断和时机。教务线索 %
 })
 
 it.each([
-  { kind: 'ignore' },
+  { ...risk, status: 'unrelated' },
   { ...risk, course: '学术写作' },
   { ...risk, quote: '期末论文改到今晚 19:00 交。' },
   { ...risk, time: '今晚 18:00' },
@@ -127,7 +131,7 @@ it.each([
   { ...risk, grant: 'school' },
 ])('不落实无关、伪造、越界或证据不足的提议 %#', async (output) => {
   const store = await setup()
-  expect(await wake(store, owner, monday, async () => output)).toBeUndefined()
+  expect(await wake(store, owner, monday, async () => judgment(output))).toBeUndefined()
   expect(await store.due(at(1, 20))).toEqual([])
   expect((await load(store)).school!.attempts).toEqual([])
 })
@@ -187,7 +191,7 @@ it('来源判断在途时换版，旧输出不能落地。另一条已授权读�
   expect(
     await wake(store, owner, monday, async () => {
       await feed(store, { ...group, revision: 2, text: '已澄清，无需处理。' })
-      return risk
+      return judgment(risk)
     }),
   ).toBeUndefined()
   expect((await load(store)).facts.signals).toEqual([])
@@ -206,7 +210,9 @@ it('消息先来、事项后到。相对日期从发表日算，安静期间不�
   expect(await store.due(monday)).toEqual([])
   await prepare(store)
   expect(
-    await wake(store, owner, at(2, 8), async () => ({ ...risk, quote: text, time: '后天 21:00' })),
+    await wake(store, owner, at(2, 8), async () =>
+      judgment({ ...risk, quote: text, time: '后天 21:00' }),
+    ),
   ).toBeUndefined()
   expect(await store.due(at(2, 20, 59))).toEqual([])
   await wake(store, owner, at(2, 21), noModel)
@@ -248,12 +254,14 @@ it('没有获准的来源或已有明确考核关联时不再问模型', async (
 it('连带摘录时间修饰语仍按完整时刻唤醒，截短时刻或者把多个时间一起抄下来则不能采信', async () => {
   const text = '论文今天 17:30 以前上传。'
   const store = await setup(text)
-  const response = await wake(store, owner, monday, async () => ({
-    ...risk,
-    title: '论文',
-    quote: text,
-    time: '今天 17:30 以前',
-  }))
+  const response = await wake(store, owner, monday, async () =>
+    judgment({
+      ...risk,
+      title: '论文',
+      quote: text,
+      time: '今天 17:30 以前',
+    }),
+  )
   expect(response).toContain('12-14 17:30')
   for (const [quote, time] of [
     ['论文今晚九点半交。', '今晚九点'],
@@ -261,7 +269,9 @@ it('连带摘录时间修饰语仍按完整时刻唤醒，截短时刻或者把�
   ] as const) {
     const invalid = await setup(quote)
     expect(
-      await wake(invalid, owner, monday, async () => ({ ...risk, title: '论文', quote, time })),
+      await wake(invalid, owner, monday, async () =>
+        judgment({ ...risk, title: '论文', quote, time }),
+      ),
     ).toBeUndefined()
     expect((await load(invalid)).facts.signals![0]!.finding?.kind).toBe('invalid')
   }
@@ -335,12 +345,14 @@ it('同课的两个作业要展示完整题目，按展示顺序理解回答', a
   const other = { ...writing, title: '期中论文', assignmentId: '400' }
   await feed(store, other)
   await feed(store, { ...group, text })
-  const message = await wake(store, owner, monday, async () => ({
-    ...risk,
-    course: '学术写作',
-    title: '论文',
-    quote: text,
-  }))
+  const message = await wake(store, owner, monday, async () =>
+    judgment({
+      ...risk,
+      course: '学术写作',
+      title: '论文',
+      quote: text,
+    }),
+  )
   expect(message).toContain('「学术写作 · 期末论文」还是「学术写作 · 期中论文」')
   const result = await receive(
     store,
@@ -373,7 +385,9 @@ it('同一时刻有两条不同通知要核对，不能擅自把第二门绑定�
   const text = '期末论文今晚 22:00 收。'
   await feed(store, { ...group, id: 'other', text })
   await wake(store, owner, monday, recognize)
-  await wake(store, owner, monday, async () => ({ ...risk, quote: text, time: '今晚 22:00' }))
+  await wake(store, owner, monday, async () =>
+    judgment({ ...risk, quote: text, time: '今晚 22:00' }),
+  )
   expect((await load(store)).state.contacts).toHaveLength(2)
   const result = await receive(
     store,
