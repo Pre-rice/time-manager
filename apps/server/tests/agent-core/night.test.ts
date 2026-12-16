@@ -207,7 +207,10 @@ it('同晚暂缓目标后在下个空档再看，模型只看到可用的邀请�
     }
     expect(input.选项[0].上次暂缓).toContain('19:00')
     expect(input.选项[0].做完这一步距其余工作最晚起点还有几分钟).toBeUndefined()
-    expect(input.到期后仍未确认完成).toEqual(['演示'])
+    expect(input.最近提醒过的到期事项).toEqual([
+      { 事项: '演示', 到期: expect.stringContaining('21:00'), 进度: '进度未知' },
+    ])
+    expect(input.选项[0].之后能放下这一步的空档).toBe('目前没找到其他空档')
     return yes()
   })
   const { sent, book } = await runNight(data, ask)

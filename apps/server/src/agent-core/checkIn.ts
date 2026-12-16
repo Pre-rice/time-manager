@@ -240,15 +240,37 @@ export async function interpret(
   if (d?.kind === 'timing') {
     if (date) return { answer: '', outcome: unresolved() }
     const { goalQuote, dependencyQuote } = d
-    // 模型可能把上轮的全名填回引文。只从刚刚生效的同一条约定继承，原话仍逐轮保留。
-    const continuing = !ids.size && !!last?.timingTurn && target?.active?.turn === last.timingTurn
+    // 已指明上轮约定时，修改等待条件无需重新命名项目。不能用附带摘录学习称呼，
+    // 也不能忽略另一条邀请的具体步骤和本人已确认的称呼。
+    const continuing =
+      !ids.size &&
+      !!last?.timingTurn &&
+      target?.active?.turn === last.timingTurn &&
+      !possible.some(
+        (i) =>
+          (i.id !== target.invitation.id || i.matterId !== target.goal.id) &&
+          (turn.text.includes(i.step) ||
+            (goalQuote && i.step.includes(goalQuote)) ||
+            i.names?.some(
+              (n) => n.conversation === turn.conversation && turn.text.includes(n.name),
+            )),
+      )
+    const editWait =
+      continuing &&
+      target.dependency &&
+      target.active?.range === 'once' &&
+      d.range === 'once' &&
+      d.event !== 'pause' &&
+      d.event !== 'forget'
     const direct =
       target &&
       scope === 'current' &&
-      (!goalQuote ||
+      ((!goalQuote && (ids.size || !last?.timingTurn || continuing)) ||
         (continuing && goalQuote === target.goal.title) ||
-        (turn.text.includes(goalQuote) &&
-          (goalQuote.includes(target.goal.title) ||
+        (goalQuote &&
+          turn.text.includes(goalQuote) &&
+          (editWait ||
+            goalQuote.includes(target.goal.title) ||
             (turn.focus && target.invitation.step.includes(goalQuote))))) &&
       (!dependencyQuote ||
         ((continuing || turn.text.includes(dependencyQuote)) &&

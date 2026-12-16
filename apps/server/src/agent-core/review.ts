@@ -42,6 +42,8 @@ export { settle, margin, type Snapshot, type State, type Action } from './action
 export type Offer = {
   invitation?: {
     freeMinutes: number
+    until: number
+    nextSlot: number | undefined
     minutesToLatestStart: number | undefined
     evidence: string | undefined
   }
@@ -287,6 +289,8 @@ function includeInvitations(state: State, context: Context, actions: Action[]) {
       matterId: i.matterId,
       invitation: {
         freeMinutes: slot.freeMinutes,
+        until: i.until,
+        nextSlot: opportunity(facts, now, capacity, i, true)?.start,
         minutesToLatestStart: slot.minutesToLatestStart,
         evidence: invitationCondition(facts, i, now).evidence,
       },

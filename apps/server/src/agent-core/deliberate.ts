@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { describeSubmission } from './submission'
 import { conflicts } from './conflicts'
+import { remainingWork } from './availability'
 import type { Ask } from './agreements'
 import { blocked, startNotice, margin, type Action, type Snapshot, type State } from './actions'
 import type { Exchange } from './commitments'
@@ -103,7 +104,7 @@ export type DecideFromOptions = (input: {
   本人原话: string[]
   本人这次说?: string
   当前工作最晚起点?: string
-  到期后仍未确认完成?: string[]
+  最近提醒过的到期事项?: { 事项: string; 到期: string; 进度: string }[]
   之前的联系: { 时间: string; 涉及: string[]; 排期提醒对应的最晚起点?: string }[]
   资料: { 编号: number; 来源: string; 原文: string[] | null }[]
   选项: {
@@ -115,6 +116,8 @@ export type DecideFromOptions = (input: {
     本项约定?: string
     已满足的条件?: string
     日历连续空闲分钟?: number
+    邀请有效至?: string
+    之后能放下这一步的空档?: string
     上次暂缓?: string
     本人任务截止?: string
     做完这一步距其余工作最晚起点还有几分钟?: number
@@ -171,19 +174,32 @@ export async function deliberate(
       const recent = invitations ? context.contacts.slice(-4) : context.contacts
       decision = await choose({
         ...(invitations && {
-          到期后仍未确认完成: snapshot.matters
-            .filter(
-              (m) =>
-                !m.done &&
-                m.due !== null &&
-                m.due <= now &&
-                recent.some(
-                  (c) =>
-                    (c.startBy !== undefined || c.risks?.length) &&
-                    c.subjects.some((s) => s.id === m.id && s.due === m.due),
-                ),
+          最近提醒过的到期事项: snapshot.matters.flatMap((m) => {
+            if (
+              m.done ||
+              m.due === null ||
+              m.due > now ||
+              !recent.some(
+                (c) =>
+                  (c.startBy !== undefined || c.risks?.length) &&
+                  c.subjects.some((s) => s.id === m.id && s.due === m.due),
+              )
             )
-            .map((m) => m.title),
+              return []
+            const report = snapshot.progress?.find((p) => p.matterId === m.id && p.at <= now)
+            const changed = remainingWork(snapshot, m)?.some((b) => b.stage !== 'submission')
+            const status = !report
+              ? '进度未知'
+              : '本人在' +
+                time(report.at) +
+                (report.status === 'submitted'
+                  ? '说已提交'
+                  : m.submission
+                    ? '说已做完，提交情况未核实'
+                    : '说已做完') +
+                (changed ? '，另有工作待核实' : '')
+            return [{ 事项: m.title, 到期: time(m.due), 进度: status }]
+          }),
         }),
         ...(invitations &&
           plan.kind === 'feasible' && { 当前工作最晚起点: time(plan.latestStart) }),
@@ -206,7 +222,14 @@ export async function deliberate(
               动作: item.description,
               涉及: snapshot.matters.filter((m) => m.id === item.matterId).map((m) => m.title),
               本项约定: item.agreement,
-              ...(item.invitation && { 日历连续空闲分钟: item.invitation.freeMinutes }),
+              ...(item.invitation && {
+                日历连续空闲分钟: item.invitation.freeMinutes,
+                邀请有效至: time(item.invitation.until),
+                之后能放下这一步的空档:
+                  item.invitation.nextSlot === undefined
+                    ? '目前没找到其他空档'
+                    : time(item.invitation.nextSlot),
+              }),
               ...(item.invitation?.evidence && { 已满足的条件: item.invitation.evidence }),
               ...(item.invitation?.minutesToLatestStart !== undefined && {
                 做完这一步距其余工作最晚起点还有几分钟: item.invitation.minutesToLatestStart,

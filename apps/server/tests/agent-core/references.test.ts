@@ -424,3 +424,34 @@ it('无关话题和另一会话不能凭模型补出的标题修改条件', asyn
     { wait: { event: 'deadline' } },
   ])
 })
+
+it.each(['核对借展清单', '借展清单', undefined])(
+  '紧接着出现另一个项目的步骤时，不改上一个项目的条件。摘录 %s',
+  async (goalQuote) => {
+    const book = await project()
+    book.facts.matters.push({ ...book.facts.matters[1]!, id: 'exhibit', title: '展览' })
+    book.facts.invitations!.push({
+      ...book.facts.invitations![0]!,
+      id: 'other',
+      matterId: 'exhibit',
+      step: '核对借展清单',
+    })
+    const store = memory(book)
+    await receive(
+      store,
+      { ...first, text: '毕业短片等期末论文截止了再提。' },
+      monday + 1,
+      model(timing('毕业短片')),
+    )
+    const result = await receive(
+      store,
+      { ...main, id: 'correction', text: '核对借展清单等我说做完再来找。' },
+      monday + 2,
+      model({ kind: 'timing', range: 'once', event: 'reported', goalQuote }),
+    )
+    expect(result.outcome.kind).toBe('clarify')
+    expect((await store.load(owner)).book.facts.timings).toMatchObject([
+      { goal: 'film', wait: { event: 'deadline', matterId: 'report' } },
+    ])
+  },
+)

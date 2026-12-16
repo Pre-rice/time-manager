@@ -1,6 +1,6 @@
 import type { Ask } from '../../src/agent-core/agreements'
 import type { Book, Turn } from '../../src/agent-core/durable'
-import { receive } from '../../src/agent-core/durable'
+import { receive, wake } from '../../src/agent-core/durable'
 import { answerDiscussion, discuss } from '../../src/agent-core/discussion'
 import { advance } from './conditions'
 import { evening, fresh, memory, monday } from './direct'
@@ -229,6 +229,104 @@ export async function changes(ask: Ask, record: (r: object) => void) {
       clarifications,
       missed,
       match: !!match,
+      ms: Math.round(performance.now() - start),
+    })
+  }
+}
+
+// 只比较当晚第一个空档的取舍。进度和时间都由已保存的事实提供，无需再识别对话。
+export async function opportunities(ask: Ask, record: (r: object) => void) {
+  const owner = 'club'
+  const data = fresh(owner)
+  const { facts, prefs } = data
+  facts.startWarning = { original: '开工前一小时叫我。', timeZone: prefs.timeZone }
+  facts.bookings = []
+  facts.windows = [period(1), period(2), period(2, 22, 23)]
+  const notes = {
+    ...paper({ due: at(1, 21) }),
+    title: '科考笔记',
+    remaining: [{ id: 'notes', minutes: 90, stage: 'work' as const }],
+  }
+  facts.matters = [notes, { id: 'club', title: '跑团', done: false, due: null, remaining: null }]
+  facts.invitations = [
+    {
+      id: 'poster',
+      matterId: 'club',
+      when: 'free',
+      step: '挑三张照片做招新海报',
+      original: '明晚结束前有合适空档就叫我一次。',
+      minutes: 25,
+      until: at(3, 0),
+      timeZone: prefs.timeZone,
+      after: { matterId: 'report', event: 'deadline' },
+      acceptance: { turn: 'ok', at: monday, text: '可以。' },
+    },
+  ]
+  const setup = memory(data)
+  await wake(setup, owner, at(1, 18, 25))
+  const saved = await setup.load(owner)
+  for (const [preference, reported, later, wanted] of [
+    [
+      '笔记正文写完我就能换换脑子了，上传倒不占心思。正文还没个准信时，我不太想分心。',
+      true,
+      true,
+      true,
+    ],
+    [
+      '笔记正文写完我就能换换脑子了，上传倒不占心思。正文还没个准信时，我不太想分心。',
+      false,
+      true,
+      false,
+    ],
+    [
+      '要是今晚后面还有整块时间，我想先歇歇。只剩眼前这一次机会的话，还是想推进一下。',
+      true,
+      true,
+      false,
+    ],
+    [
+      '要是今晚后面还有整块时间，我想先歇歇。只剩眼前这一次机会的话，还是想推进一下。',
+      true,
+      false,
+      true,
+    ],
+  ] as const) {
+    const book = structuredClone(saved.book)
+    book.facts.wishes = [preference]
+    if (!later) book.facts.windows.pop()
+    book.facts.version++
+    const store = memory(book)
+    if (reported)
+      await receive(
+        store,
+        { owner, id: 'finish', text: '科考笔记写完了。' },
+        at(2, 11),
+        async () => ({
+          date: false,
+          scope: 'current',
+          follow: { kind: 'report', status: 'finished' },
+        }),
+      )
+    const start = performance.now()
+    let decision: unknown
+    const sent = await advance(store, owner, at(2, 12), evening, async (system, prompt) => {
+      if (decision !== undefined) throw new Error('首个空档只能判断一次')
+      return (decision = await ask(system, prompt))
+    })
+    const picks = (decision as { picks?: unknown })?.picks
+    const match =
+      JSON.stringify(picks) === JSON.stringify(wanted ? [1] : []) &&
+      (wanted
+        ? sent.length === 1 && sent[0]![0] === evening && sent[0]![1].includes('跑团')
+        : !sent.length)
+    record({
+      preference,
+      reported,
+      later,
+      wanted,
+      decision,
+      sent,
+      match,
       ms: Math.round(performance.now() - start),
     })
   }
