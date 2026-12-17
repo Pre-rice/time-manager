@@ -76,6 +76,9 @@ export type Context = {
   contacts: Contact[]
   readings: Reading[]
 }
+export type OverviewDecision = (
+  context: Context,
+) => Promise<Extract<Part, { kind: 'contact' | 'progress' }>[] | undefined>
 export type Decide = (input: Context) => Promise<unknown>
 
 export function initial(owner: string, now: number): State {
@@ -487,7 +490,7 @@ export async function review(
   decide: Decide,
   ask?: Ask,
   exchange?: Exchange,
-  scope: 'all' | 'agreements' = 'all',
+  scope: 'all' | 'agreements' | { overview: OverviewDecision } = 'all',
 ) {
   check(state, current, now)
   if (state.pending) throw new Error('先核对上一次待执行的动作')
@@ -545,6 +548,21 @@ export async function review(
               : agreed.scheduled === 'submission'
                 ? '提交风险待提醒'
                 : '约定转达待执行',
+    }
+  }
+  // 单独评估限期工作，不把未展示的邀请误记为模型选择了暂缓。
+  if (typeof scope === 'object') {
+    const parts = await scope.overview(context)
+    if (parts) {
+      const [action, ...rest] = parts
+      if (action) updated.pending = { action, rest, expires: updated.next }
+      return {
+        context,
+        output: parts,
+        checks: undefined,
+        state: updated,
+        result: action ? '等待执行' : '主动静默',
+      }
     }
   }
   const inspection =

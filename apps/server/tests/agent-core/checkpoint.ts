@@ -61,6 +61,13 @@ export function checkpoint(name: string) {
     pool,
     table,
     store,
-    seed: (book: Book) => db.insert(table).values({ owner: book.facts.owner, book }),
+    seed: (book: Book) => {
+      const next = wakeAt(book)
+      return db.insert(table).values({
+        owner: book.facts.owner,
+        book,
+        wakeAt: next === null ? null : new Date(next * 60000),
+      })
+    },
   }
 }

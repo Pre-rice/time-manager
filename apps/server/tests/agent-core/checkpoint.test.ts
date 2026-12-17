@@ -8,6 +8,7 @@ import { receive, wake } from '../../src/agent-core/durable'
 import { accept, message, fresh, monday, evening } from './direct'
 import { courses, morning } from './dialogue'
 import { advance, late, project } from './conditions'
+import { ordinary } from './overview'
 import { checkpoint } from './checkpoint'
 import { arrange, night, warning } from './night'
 import { outstanding } from '../../src/agent-core/commitments'
@@ -362,5 +363,26 @@ describe.skipIf(!local)('隔离库的约定、唤醒与回执', () => {
     ])
     expect(book.state.contacts[2]?.subjects).toMatchObject([{ id: matterId(literature) }])
     expect(book.school!.attempts).toEqual([])
+  }, 30000)
+  it('没有专项提醒，首次扫描找到账号，重启争用一次，数日后从记录接着核对进度', async () => {
+    const owner = 'overview'
+    const { store } = db
+    await db.seed(ordinary(owner))
+    expect(await store.due(monday)).toContain(owner)
+    const scan = (now: number) => restart(now, 'overview')
+    expect(await scan(monday)).not.toContain('模拟回顾 ' + owner)
+    const first = at(1, 18, 25)
+    expect(await store.due(first - 1)).not.toContain(owner)
+    expect(await store.due(first)).toContain(owner)
+    const result = (await Promise.all([scan(first), scan(first)])).flat()
+    expect(result.filter((t) => t === '模拟回顾 ' + owner)).toHaveLength(1)
+    expect(result.filter((t) => t.includes('报告、演示'))).toHaveLength(1)
+    expect(await scan(at(2, 9))).not.toContain('模拟回顾 ' + owner)
+    const last = at(4, 18, 25)
+    expect(await scan(last)).toContainEqual(expect.stringContaining('进展怎么样'))
+    expect(await scan(last)).not.toContain('模拟回顾 ' + owner)
+    const b = (await store.load(owner)).book
+    expect(b.overview!.attempts.map((a) => a.at)).toEqual([first, last])
+    expect(b.state.contacts).toHaveLength(2)
   }, 30000)
 })

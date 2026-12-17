@@ -77,6 +77,7 @@ export type Action =
   | Exclude<Proposal, { kind: 'quiet' }>
   | { kind: 'checkIn'; id: string; matterId: string }
   | { kind: 'submission'; matterId: string; key: string }
+  | { kind: 'progress'; matters: string[]; text: string }
   | Conflict
   | SignalAction
 export type Part = Exclude<Action, { kind: 'read' }>
@@ -88,6 +89,7 @@ export type Contact = {
   alert?: string
   signal?: { key: string; conversation: string; phase: SignalAction['phase'] }
   startBy?: number
+  progress?: true
   risks?: string[]
   notice?: {
     source: string
@@ -459,6 +461,17 @@ export function blocked(
     }
     if (facts.watches?.some((w) => ids.includes(w.matterId))) return '此事项需先判断本人责任'
     if (facts.invitations?.some((i) => ids.includes(i.matterId))) return '请核对具体邀请'
+    if (action.kind === 'progress') {
+      if (
+        subjects(facts, ids).every((t) =>
+          state.contacts.some(
+            (c) => c.progress && c.subjects.some((s) => s.id === t.id && s.due === t.due),
+          ),
+        )
+      )
+        return '已经核对过进度'
+      return null
+    }
     if (action.kind === 'conflict') {
       if (facts.startWarning?.onConflict !== true) return '没有约定排不下时联系'
       if (
@@ -622,6 +635,8 @@ function renderPart(
       risks: action.keys,
       subjects: subjects(facts, action.matters),
     }
+  if (action.kind === 'progress')
+    return { at: now, text: action.text, progress: true, subjects: subjects(facts, action.matters) }
   const plan = capacity?.plan
   return {
     at: now,

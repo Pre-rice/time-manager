@@ -1,0 +1,288 @@
+import { expect, it, vi } from 'vitest'
+import { wake, wakeAt, receive, type Book, type Store } from '../../src/agent-core/durable'
+import { advance } from './conditions'
+import { memory, monday } from './direct'
+import { at, examples, period } from './week'
+import { ordinary } from './overview'
+
+const owner = 'student'
+const first = at(1, 18, 25)
+const last = at(4, 18, 25)
+const stop = at(5, 9)
+const yes = { picks: [1], reason: '提醒' }
+const choose = async () => yes
+const load = async (store: Store) => (await store.load(owner)).book
+async function change(store: Store, update: (b: Book) => void) {
+  const { book, revision } = await store.load(owner)
+  update(book)
+  book.facts.version++
+  expect(await store.save(owner, revision, book)).toBe(true)
+}
+
+it('原话本身没有授权。只观察时主动醒来并发现最晚起点，不调用模型或联系', async () => {
+  const b = ordinary()
+  const ask = vi.fn(choose)
+  const { overview, ...legacy } = b
+  expect(wakeAt(legacy)).toBeNull()
+  overview!.mode = 'observe'
+  const store = memory(b)
+  expect(await store.due(monday)).toEqual([owner])
+  await wake(store, owner, monday, ask)
+  expect(wakeAt(await load(store))).toBe(first)
+  await wake(store, owner, first, ask)
+  const saved = await load(store)
+  expect(saved.overview!.last).toMatchObject({
+    at: first,
+    findings: [{ kind: '起点', matters: ['report', 'talk'] }],
+    reason: '仅内部回顾',
+  })
+  expect(saved.state.contacts).toEqual([])
+  expect(ask).not.toHaveBeenCalled()
+})
+
+it.each([
+  ['两件事争用周四', first],
+  ['周三多两段一小时', first],
+  ['周三多两小时', at(3, 18, 25)],
+  ['只有一件事', last],
+] as const)('%s，只靠持久唤醒赶在机会消失前提出选择', async (name, when) => {
+  const b = ordinary(owner, examples()[name])
+  const ask = vi.fn(choose)
+  const store = memory(b)
+  const result = await advance(store, owner, monday, when, ask)
+  expect(result).toEqual([[when, expect.stringContaining('19:30')]])
+  expect(ask).toHaveBeenCalledTimes(1)
+  expect((await load(store)).facts.bookings).toEqual(b.facts.bookings)
+})
+
+it('没回复时不立刻催，留到下一次取舍即将消失时只问一次进展', async () => {
+  const store = memory(ordinary())
+  const sent = await advance(store, owner, monday, stop, choose)
+  expect(sent).toEqual([
+    [first, expect.stringContaining('19:30')],
+    [last, expect.stringContaining('进展怎么样')],
+  ])
+  const b = await load(store)
+  expect(b.state.contacts[1]?.progress).toBe(true)
+  expect(b.overview!.attempts.map((a) => a.at)).toEqual([first, last])
+  expect(b.facts.progress).toBeUndefined()
+  expect(wakeAt(b)).toBeNull()
+})
+
+it('同一份报告分两次写，错过第一段后仍能发现下一次机会', async () => {
+  const b = ordinary()
+  b.facts.matters[0]!.remaining!.push(...b.facts.matters.pop()!.remaining!)
+  const sent = await advance(memory(b), owner, monday, stop, choose)
+  expect(sent).toEqual([
+    [first, expect.stringContaining('报告')],
+    [last, expect.stringContaining('只能先做一部分')],
+  ])
+})
+
+it('本人说已完成一项，下一次只看剩下的一项', async () => {
+  const store = memory(ordinary())
+  await advance(store, owner, monday, first, choose)
+  const now = at(1, 21)
+  const answer = await receive(
+    store,
+    { owner, id: 'done', text: '报告已经写完了', focus: 'report' },
+    now,
+    async () => ({ date: false, scope: 'current', follow: { kind: 'report', status: 'finished' } }),
+  )
+  expect(answer.outcome.kind).toBe('report')
+  const sent = await advance(store, owner, now, stop, choose)
+  expect(sent).toEqual([[last, expect.stringContaining('演示')]])
+  expect(sent[0]![1]).not.toContain('报告')
+})
+
+it('已经留出时间，等安排结束再核对，不把安排当作完成', async () => {
+  const store = memory(ordinary(owner, examples().两件事都已安排))
+  expect(await advance(store, owner, monday, stop, choose)).toEqual([
+    [at(1, 21), expect.stringContaining('进展怎么样')],
+    [at(4, 21), expect.stringContaining('进展怎么样')],
+  ])
+})
+
+it('安静时仍可内部发现，恢复后按最新空档提供取舍', async () => {
+  const store = memory(ordinary(owner, examples().暂时不打扰))
+  const ask = vi.fn(choose)
+  await advance(store, owner, monday, first, ask)
+  expect((await load(store)).overview!.last?.findings[0]?.kind).toBe('起点')
+  expect(ask).not.toHaveBeenCalled()
+  expect(await advance(store, owner, first + 1, stop, ask)).toEqual([
+    [at(2, 8), expect.stringContaining('没法全排下')],
+  ])
+  expect(ask).toHaveBeenCalledTimes(1)
+})
+
+it('用时未知先问。不交出其他事情、历史原文、来源或读取授权', async () => {
+  const b = ordinary(owner, examples().用时未知)
+  b.facts.grants = [{ id: 'secret', matterId: 'talk', sources: ['secret'], reads: 1, until: stop }]
+  b.state.readings = [
+    { at: monday, matterId: 'talk', source: 'secret', grant: 'secret', material: '名单' },
+  ]
+  b.state.contacts = [{ at: monday, subjects: [{ id: 'report', due: stop }], text: '原始对话' }]
+  const store = memory(b)
+  const ask = vi.fn(async (_s: string, input: string) => {
+    expect(input).not.toMatch(/报告|原始对话|secret|名单/)
+    return yes
+  })
+  const when = at(4, 17, 55)
+  expect(await advance(store, owner, monday, when, ask)).toEqual([
+    [when, expect.stringContaining('还需要多久')],
+  ])
+  expect((await load(store)).state.readings).toEqual(b.state.readings)
+})
+
+it.each([[[]], [[1, 1]], [[2]]])('静默或无效选择消耗一次预算，无关换版不重问 %j', async (picks) => {
+  const b = ordinary()
+  b.overview!.limit = 1
+  const store = memory(b)
+  const ask = vi.fn(async () => ({ picks, reason: '模拟' }))
+  expect(await advance(store, owner, monday, first, ask)).toEqual([])
+  await change(store, () => {})
+  expect(await advance(store, owner, first + 1, first + 1, ask)).toEqual([])
+  expect((await load(store)).overview!.last?.reason).toBe('已判断过相同情况')
+  expect(await advance(store, owner, first + 2, at(1, 20), ask)).toEqual([])
+  expect((await load(store)).overview!.last?.reason).toBe('决策预算已用完')
+  expect(ask).toHaveBeenCalledTimes(1)
+  expect((await load(store)).overview!.attempts[0]?.result).toBe(picks.length ? '无效' : '静默')
+})
+
+it('判断异常保留已用预算和唤醒，不重发。后来的新风险仍能处理', async () => {
+  const store = memory(ordinary())
+  const ask = vi.fn(choose).mockRejectedValueOnce(Error('服务中断'))
+  await expect(wake(store, owner, first, ask)).rejects.toThrow('服务中断')
+  const b = await load(store)
+  expect(b.overview!.attempts[0]?.result).toBe('未完成')
+  expect(wakeAt(b)).toBe(first + 1)
+  expect(await advance(store, owner, first + 1, at(1, 20), ask)).toEqual([
+    [at(1, 19, 31), expect.stringContaining('没法全排下')],
+  ])
+  expect(ask).toHaveBeenCalledTimes(2)
+})
+
+it('两个扫描者只有一个能认领同一判断', async () => {
+  const store = memory(ordinary())
+  const ask = vi.fn(choose)
+  const sent = await Promise.all([wake(store, owner, first, ask), wake(store, owner, first, ask)])
+  expect(sent.filter(Boolean)).toHaveLength(1)
+  expect(ask).toHaveBeenCalledTimes(1)
+})
+
+it.each(['调空日历', '停用'] as const)('模型尚未返回时%s，旧结果不能落库', async (name) => {
+  const store = memory(ordinary())
+  const result = await wake(store, owner, first, async () => {
+    await change(store, (b) => {
+      if (name === '停用') b.prefs.allowed = false
+      else b.facts.bookings = [period(2)]
+    })
+    return yes
+  })
+  expect(result).toBeUndefined()
+  const b = await load(store)
+  expect(b.state.contacts).toEqual([])
+  if (name === '停用') expect(wakeAt(b)).toBeNull()
+  else
+    expect(await advance(store, owner, first + 1, at(3, 18, 25), choose)).toEqual([
+      [at(3, 18, 25), expect.stringContaining('19:30')],
+    ])
+})
+
+it('慢响应跨过起点或授权失效时丢弃，仍有效可跨分钟执行', async () => {
+  for (const [now, until, ok] of [
+    [first + 1, stop, true],
+    [first + 1, first + 1, false],
+    [at(1, 19, 31), stop, false],
+  ] as const) {
+    const b = ordinary()
+    b.overview!.until = until
+    const store = memory(b)
+    expect(Boolean(await wake(store, owner, first, choose, () => now))).toBe(ok)
+    expect((await load(store)).overview!.attempts[0]!.result).toBe(ok ? '已联系' : '已过时')
+  }
+})
+
+it('同刻先履行承诺，无需模型，不绕过专项询问再催同一项', async () => {
+  const b = ordinary()
+  b.facts.checkIns = [
+    {
+      id: 'q',
+      matterId: 'report',
+      original: '问报告',
+      topic: 'finished',
+      stop: 'submitted',
+      start: first,
+      end: first + 30,
+    },
+  ]
+  const store = memory(b)
+  const ask = vi.fn(choose)
+  expect(await advance(store, owner, monday, first + 2, ask)).toEqual([
+    [first, expect.stringContaining('做完了吗')],
+  ])
+  expect(ask).not.toHaveBeenCalled()
+})
+
+it('明确约好的起点提醒不受一般判断预算影响，也不经一般回顾再次催促', async () => {
+  const b = ordinary()
+  b.facts.startWarning = { original: '提前一小时告诉我', timeZone: b.prefs.timeZone }
+  const store = memory(b)
+  const ask = vi.fn(choose)
+  expect(await advance(store, owner, monday, stop, ask)).toEqual([
+    [first, expect.stringContaining('19:30')],
+  ])
+  expect(ask).not.toHaveBeenCalled()
+})
+
+it('本人消息收下后尚未理解，不从一般回顾绕过，完成后重排', async () => {
+  const store = memory(ordinary())
+  const ask = vi.fn(choose)
+  await receive(
+    store,
+    { owner, id: 'done', text: '报告已经写完了', focus: 'report' },
+    first,
+    async () => {
+      expect(await wake(store, owner, first, ask)).toBeUndefined()
+      expect(ask).not.toHaveBeenCalled()
+      return { date: false, scope: 'current', follow: { kind: 'report', status: 'finished' } }
+    },
+  )
+  expect(await advance(store, owner, first, stop, ask)).toEqual([
+    [last, expect.stringContaining('演示')],
+  ])
+})
+
+it('两件事各自放不下，一次选择、一次落库，保留各自的联系对象', async () => {
+  const b = ordinary()
+  b.facts.windows = []
+  const store = memory(b)
+  const ask = vi.fn(async () => ({ picks: [2, 1], reason: '一起核对' }))
+  const sent = await advance(store, owner, monday, stop, ask)
+  expect(ask).toHaveBeenCalledTimes(1)
+  expect(sent).toEqual([[monday, expect.stringMatching(/演示.*\n\n.*报告/)]])
+  expect((await load(store)).state.contacts.map((c) => c.subjects[0]?.id)).toEqual([
+    'talk',
+    'report',
+  ])
+})
+
+it('工作段过多保留未完成试排的原因，不宣称排不开', async () => {
+  const b = ordinary()
+  b.facts.matters[0]!.remaining = Array.from({ length: 13 }, (_, i) => ({
+    id: String(i),
+    minutes: 1,
+  }))
+  const store = memory(b)
+  const ask = vi.fn(choose)
+  await wake(store, owner, monday, ask)
+  expect((await load(store)).overview!.last?.reason).toContain('未能完成')
+  expect(ask).not.toHaveBeenCalled()
+})
+
+it('启动时已经错过周一的机会，只给当前仍成立的取舍，不补发昨天的提示', async () => {
+  const store = memory(ordinary())
+  const result = await wake(store, owner, at(2, 7), choose)
+  expect(result).toContain('没法全排下')
+  expect(result).not.toContain('12-14')
+})

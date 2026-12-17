@@ -5,6 +5,7 @@ import { active, check, contactLimit, alertAt, type Snapshot, type State } from 
 import { interpret, type CheckIn, type Outcome, type Preferences } from './checkIn'
 import { candidates, references, resolveReference } from './references'
 import { review, settle } from './review'
+import { enabled, overviewTurn, type Overview } from './overview'
 import { deliberate } from './deliberate'
 import { remainingWork } from './availability'
 import { nextCheck, type School } from './evidence'
@@ -41,6 +42,7 @@ type Receipt = Incoming & {
   contactCount: number
 }
 export type Book = {
+  overview?: Overview
   school?: School
   facts: Snapshot
   state: State
@@ -411,8 +413,10 @@ export async function resume(store: Store, owner: string, now: number, ask: Ask)
   return next ? receive(store, next.turn, now, ask) : undefined
 }
 
-// 保存的回顾只执行明确的主动联系约定，不从用户随口说的偏好推导权限。
-function hasReview({ facts, state }: Book, at: number) {
+// 一般回顾和专项约定都能唤醒。偏好文字本身不授予联系权限。
+function hasReview(book: Book, at: number) {
+  if (enabled(book, at)) return true
+  const { facts, state } = book
   if (facts.signals?.some((s) => planSignal(state, facts, s, at))) return true
   if (facts.matters.some((m) => active(m, at) && alertAt(state, facts, m) !== undefined))
     return true
@@ -545,10 +549,15 @@ async function runWake(
             .map((m) => m.id),
         }
       : book.facts
+  const overview =
+    enabled(book, now) && !waiting.length && !signal && !due
+      ? overviewTurn(store, revision, book, now, ask)
+      : undefined
   let failure: { cause: unknown } | undefined
   const turn =
     ask && !waiting.length && !check && !signal
       ? await deliberate(ready, facts, now, book.prefs.timeZone, {
+          ...(overview && { overview: overview.decide }),
           invitations: async (input) => {
             try {
               return await ask(instruction, JSON.stringify(input))
@@ -569,17 +578,20 @@ async function runWake(
           }),
           undefined,
           undefined,
-          'agreements',
+          overview ? { overview: overview.decide } : 'agreements',
         )
   if (!turn) return
   // 已经到点的约定不等来源响应。每次至多查一项，随后从最新事实重新回顾。
   if (due && !turn.state.pending) return verify()
   const at = clock()
   if (!Number.isSafeInteger(at) || at < now) throw new Error('无效的执行时间')
+  if (overview?.lost) return
+  overview?.verify(turn.state, at)
   const { state, message } = settle(turn.state, facts, at, new Map())
   book.state = state
+  overview?.finish(state, at, message)
   schedule(book, at)
-  const saved = await store.save(owner, revision, book)
+  const saved = await store.save(owner, overview?.revision ?? revision, book)
   if (failure) throw failure.cause
   if (saved) return message
   // 竞争失败的模拟消息不得返回。仍然到期的记录由下一轮扫描继续处理。

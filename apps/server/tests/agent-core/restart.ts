@@ -28,12 +28,17 @@ try {
         store,
         owner,
         now,
-        process.argv[4] === 'signal'
-          ? async (_system, input) => {
-              reads.push('模拟判断 ' + owner)
-              return JSON.parse(input).时刻.length === 2 ? correction : judgment(risk)
+        process.argv[4] === 'overview'
+          ? async () => {
+              reads.push('模拟回顾 ' + owner)
+              return { picks: [1], reason: '保留开始的机会' }
             }
-          : undefined,
+          : process.argv[4] === 'signal'
+            ? async (_system, input) => {
+                reads.push('模拟判断 ' + owner)
+                return JSON.parse(input).时刻.length === 2 ? correction : judgment(risk)
+              }
+            : undefined,
         () => now,
         lookup,
       ),
