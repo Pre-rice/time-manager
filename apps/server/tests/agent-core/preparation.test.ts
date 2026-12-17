@@ -176,7 +176,7 @@ it('正文提到可查来源或未入选的其他附件，不决定下一步', a
 })
 
 it('提议和核对只能缩小引用范围，身份不明、更正或错误编号不转达', async () => {
-  const verified = { id: 1, who: '本人', basis: '需到柜台', answer: '是' }
+  const verified = { id: 1, who: '本人', matches: ['符合', '符合'] }
   for (const checks of [
     [],
     [verified, verified],
@@ -184,8 +184,12 @@ it('提议和核对只能缩小引用范围，身份不明、更正或错误编�
       { id: 3 },
       { who: '不明' },
       { who: '他人' },
-      { answer: '否' },
-      { answer: '不明' },
+      { matches: ['符合', '不符'] },
+      { matches: ['符合', '不明'] },
+      { matches: ['符合'] },
+      { matches: ['符合', '提交资格证明'] },
+      { matches: ['符合', '符合', '符合'] },
+      { answer: '是' },
       { text: '添加外链' },
     ].map((v) => [{ ...verified, ...v }]),
   ]) {
@@ -208,19 +212,20 @@ it('提议和核对只能缩小引用范围，身份不明、更正或错误编�
 
 it('先确定要查的问题，查完单独提取要求，再逐项核对。步骤和原文各用自己的编号', async () => {
   const store = memory(project())
-  const questions: string[] = []
+  const conditions: unknown[] = []
   const replies: Ask = async (s, i) => {
     const data = JSON.parse(i)
     if (data.步骤) {
-      questions.push(data.查前问题)
+      conditions.push(data.联系条件)
+      expect(data.查前问题).toBeUndefined()
       expect(data.步骤).toMatchObject([
         { 编号: 1, 原文: proof },
         { 编号: 2, 动作: '提交资格证明' },
       ])
       return {
         checks: [
-          { id: 2, who: '本人', basis: '只要求提交', answer: '否' },
-          { id: 1, who: '本人', basis: '此处的模型解释不能转达', answer: '是' },
+          { id: 2, who: '本人', matches: ['不明', '不明'] },
+          { id: 1, who: '本人', matches: ['符合', '符合'] },
         ],
       }
     }
@@ -230,7 +235,13 @@ it('先确定要查的问题，查完单独提取要求，再逐项核对。步�
         kind: 'finish',
         cite: [2, 4],
         duties: [
-          { line: 4, role: null, action: '到服务中心柜台申请' },
+          {
+            line: 4,
+            time: '提前',
+            method: '到服务中心柜台',
+            role: null,
+            action: '到服务中心柜台申请',
+          },
           { line: 2, role: null, action: '提交资格证明' },
         ],
       }
@@ -238,7 +249,12 @@ it('先确定要查的问题，查完单独提取要求，再逐项核对。步�
     return choose(s, i)
   }
   const messages = await run(store, replies)
-  expect(questions).toEqual([job(await saved(store)).questions[0]!.question])
+  expect(conditions).toEqual([
+    [
+      { 维度: '时间', 原话: '提前' },
+      { 维度: '方式', 原话: '跑一趟现场' },
+    ],
+  ])
   expect(messages).toEqual([[monday + 6, expect.stringContaining(proof)]])
   expect(messages[0]![1]).not.toMatch(/只要求提交|模型解释|报名指南/)
 })
@@ -250,8 +266,8 @@ it('不能拿本人的无关步骤和别人的匹配步骤拼出一条提醒', a
     if (data.步骤)
       return {
         checks: [
-          { id: 1, who: '本人', basis: '本人只需提交', answer: '否' },
-          { id: 2, who: '他人', basis: '由他人到场', answer: '是' },
+          { id: 1, who: '本人', matches: ['不符', '不明'] },
+          { id: 2, who: '他人', matches: ['符合', '符合'] },
         ],
       }
     if (data.资料.length === 4)
@@ -260,26 +276,27 @@ it('不能拿本人的无关步骤和别人的匹配步骤拼出一条提醒', a
         cite: [2, 4],
         duties: [
           { line: 2, role: null, action: '提交资格证明' },
-          { line: 4, role: null, action: '柜台申请' },
+          { line: 4, time: '提前', method: '到服务中心柜台', role: null, action: '柜台申请' },
         ],
       }
     return choose(s, i)
   })
   const b = await saved(store)
   expect(b.state.contacts).toHaveLength(0)
-  expect(job(b).step).toMatchObject({ reason: '没有同时符合的步骤' })
+  expect(job(b).step).toMatchObject({ reason: '缺少适用依据' })
 })
 
 it.each(['本人', '他人'])('没说身份，不能从资料或查阅后的猜测认定责任人是%s', async (who) => {
   const b = equipment()
-  job(b).original = '我去拍短片，看看借用说明。'
+  job(b).original = '我去拍短片，看看借用说明。有我得提前去办的事再说。'
+  job(b).mandate![0]!.original = job(b).original
   b.facts.wishes = [job(b).original]
   const store = memory(b)
   const messages = await run(
     store,
     async (s, i) => {
       const data = JSON.parse(i)
-      if (data.步骤) return { checks: [{ id: 1, who, basis: '只有组长需要办理', answer: '是' }] }
+      if (data.步骤) return { checks: [{ id: 1, who, matches: ['符合', '符合'] }] }
       return cameraChoice(s, i)
     },
     releaseInfo,
@@ -303,7 +320,9 @@ it('已查到的资料和追问不能反过来补充查前没有的身份', asyn
         return {
           kind: 'finish',
           cite: [4],
-          duties: [{ line: 4, role: '组长', action: '柜台申请' }],
+          duties: [
+            { line: 4, time: '提前', method: '到服务中心柜台', role: '组长', action: '柜台申请' },
+          ],
         }
       return choose(s, i)
     },
@@ -326,6 +345,7 @@ it.each(['本人', '他人', '不明'])(
     const b = project()
     job(b).original =
       who === '本人' ? '我带大提琴。如果要另订座就叫我。' : '同行的乐手带大提琴。我要另订座才找我。'
+    job(b).mandate = [{ original: job(b).original, terms: [{ 维度: '动作', 原话: '另订座' }] }]
     b.facts.wishes = [job(b).original]
     b.facts.grants[0]!.sources = ['占座规定']
     const rule = '携带大提琴的乘客须另订座位。'
@@ -334,8 +354,7 @@ it.each(['本人', '他人', '不明'])(
       store,
       async (_, i) => {
         const data = JSON.parse(i)
-        if (data.步骤)
-          return { checks: [{ id: 1, statement: 1, who, basis: '须加座', answer: '是' }] }
+        if (data.步骤) return { checks: [{ id: 1, statement: 1, who, matches: ['符合'] }] }
         if (data.资料.length)
           return {
             kind: 'finish',
@@ -358,6 +377,15 @@ it.each([
 ] as const)('称呼不同时保留本人原话的编号 %s', async (statement, ok) => {
   const b = equipment()
   job(b).original = '我读大一。要提前办手续才找我。'
+  job(b).mandate = [
+    {
+      original: job(b).original,
+      terms: [
+        { 维度: '时间', 原话: '提前' },
+        { 维度: '动作', 原话: '办手续' },
+      ],
+    },
+  ]
   b.facts.wishes = [job(b).original]
   const store = memory(b)
   const messages = await run(
@@ -367,13 +395,13 @@ it.each([
       if (data.步骤) {
         expect(data.步骤[0].待核对身份).toBe('本科一年级')
         expect(data.本人交代[0]).toEqual({ 编号: 1, 原话: '我读大一。' })
-        return { checks: [{ id: 1, statement, who: '本人', basis: '新生须预约', answer: '是' }] }
+        return { checks: [{ id: 1, statement, who: '本人', matches: ['符合', '符合'] }] }
       }
       if (data.资料.length)
         return {
           kind: 'finish',
           cite: [1],
-          duties: [{ line: 1, role: '本科一年级', action: null }],
+          duties: [{ line: 1, role: '本科一年级', time: '提前', action: null }],
         }
       return cameraChoice(s, i)
     },
@@ -391,15 +419,19 @@ it.each([true, false])(
       const data = JSON.parse(i)
       if (data.步骤)
         return {
-          checks: [1, 2].map((id) => ({ id, who: '本人', answer: '是', basis: '本人到柜台办理' })),
+          checks: [
+            { id: 1, who: '本人', matches: ['符合', '符合'] },
+            { id: 2, who: '本人', matches: ['不明', '不明'] },
+          ],
         }
       if (data.资料.length === 4)
         return {
           kind: 'finish',
           cite: [4],
-          duties: ['柜台申请', '领取'].map((action) => ({
+          duties: ['提前到服务中心柜台申请', '领取'].map((action) => ({
             line: 4,
             role: null,
+            ...(action.startsWith('提前') && { time: '提前', method: '到服务中心柜台' }),
             ...(located && { action }),
           })),
         }
@@ -426,7 +458,11 @@ it('只解包一份完整的 JSON 代码块，仍须核对动作原文与入选�
     const messages = await run(store, async (s, i) => {
       const data = JSON.parse(i)
       if (data.步骤 || data.资料.length !== 4) return choose(s, i)
-      const payload = { kind: 'finish', cite: [2, 4], duties: [{ line, role: null, action }] }
+      const payload = {
+        kind: 'finish',
+        cite: [2, 4],
+        duties: [{ line, role: null, action, time: '提前', method: '到服务中心柜台' }],
+      }
       return '```json\n' + JSON.stringify(payload) + '\n```' + extra
     })
     expect(messages).toHaveLength(ok ? 1 : 0)

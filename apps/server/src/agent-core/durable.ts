@@ -6,6 +6,7 @@ import { interpret, type CheckIn, type Outcome, type Preferences } from './check
 import { candidates, references, resolveReference } from './references'
 import { review, settle } from './review'
 import { enabled, overviewTurn, type Overview } from './overview'
+import { conditions, narrow } from './mandate'
 import { nextPreparation, prepare, type Preparation, type ReadPublic } from './preparation'
 import { deliberate } from './deliberate'
 import { remainingWork } from './availability'
@@ -113,10 +114,30 @@ function statement({ turn, quoted }: Incoming) {
 
 function apply(book: Book, outcome: Outcome, first: Incoming, now: number, matterId?: string) {
   const { facts, prefs } = book
-  if (outcome.kind === 'preparation') {
+  if (outcome.kind === 'propose') {
+    if (book.preparations?.some((p) => p.grant === outcome.grant.id && p.step.kind !== 'paused'))
+      return '这份查阅许可已使用，未重新开始。'
+    const when = outcome.terms.length
+      ? '只有同一项要求同时符合「' + outcome.terms.map((t) => t.原话).join('」「') + '」才联系你'
+      : '只保留资料，不主动联系'
+    return (
+      '我可以查「' + outcome.grant.sources.join('」「') + '」。' + when + '。等你确认范围再开始。'
+    )
+  }
+  if (outcome.kind === 'preparation' || outcome.kind === 'narrow') {
     const jobs =
       book.preparations?.filter((p) => p.matterId === matterId && p.step.kind !== 'end') ?? []
     if (!jobs.length || first.version !== facts.version) return '准备记录有变化，未改动。'
+    if (outcome.kind === 'narrow' || outcome.reconfirm) {
+      facts.version++
+      if (jobs.length === 1 && outcome.kind === 'narrow')
+        return narrow(jobs[0]!, { original: first.turn.text, terms: outcome.terms }, now)
+      for (const p of jobs) {
+        delete p.checks
+        p.step = { kind: 'paused' }
+      }
+      return '我没能确定新的范围，已暂停这件事的准备。请重新说明想查什么、什么时候联系你。'
+    }
     for (const p of jobs) {
       p.notify = false
       if (outcome.stop) p.step = { kind: 'end', reason: '本人已叫停' }
@@ -125,7 +146,9 @@ function apply(book: Book, outcome: Outcome, first: Incoming, now: number, matte
     }
     facts.version++
     if (outcome.stop) return '已停止这件事的资料准备，不会再查或主动转达。'
-    return '保留准备，不再主动转达。'
+    return jobs.some((p) => p.step.kind === 'paused')
+      ? '准备仍暂停，已取消主动转达。'
+      : '保留准备，不再主动转达。'
   }
   if (outcome.kind === 'attribute') {
     const s = related(book, { ...first.turn, replyToSignal: outcome.key }, now)
@@ -347,7 +370,13 @@ export async function receive(store: Store, input: Turn, now: number, ask: Ask) 
           ask,
           possible,
           previous,
-          before.preparations?.filter((p) => p.step.kind !== 'end').map((p) => p.matterId),
+          before.preparations
+            ?.filter((p) => p.step.kind !== 'end')
+            .map((p) => ({
+              matterId: p.matterId,
+              paused: p.step.kind === 'paused',
+              terms: p.notify ? conditions(p) : [],
+            })),
         )
   // 不持锁等待模型。允许其他消息排队、其他事项到点，事实变更则必须重新判断。
   for (let i = 0; i < 3; i++) {

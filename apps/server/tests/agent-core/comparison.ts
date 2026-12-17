@@ -20,6 +20,7 @@ import { conditions, combined } from './conditions'
 import { attribution, shorthand, audience } from './attribution'
 import { overview, continuation, recheck } from './overview'
 import {
+  preparationManuscript,
   preparation,
   preparationTransfer,
   preparationChange,
@@ -62,16 +63,23 @@ const scenarios = {
   continuation,
   recheck,
   preparation,
-  preparationTransfer,
+  preparationManuscript: preparationManuscript.bind(null, false),
+  preparationRevision: preparationManuscript.bind(null, true),
+  preparationTransfer: preparationTransfer.bind(null, false),
+  preparationTransferExtra: preparationTransfer.bind(null, true),
   preparationChange,
   preparationStop,
-  preparationTravel,
+  preparationTravel: preparationTravel.bind(null, false),
+  preparationTravelExtra: preparationTravel.bind(null, true),
   preparationDependency,
-  preparationContrast,
-  preparationDeposit,
+  preparationContrast: preparationContrast.bind(null, false),
+  preparationContrastExtra: preparationContrast.bind(null, true),
+  preparationDeposit: preparationDeposit.bind(null, false),
+  preparationDepositExtra: preparationDeposit.bind(null, true),
   direct: compareAgreements.bind(null, 'direct'),
   separate: compareAgreements.bind(null, 'separate'),
-  preparationYear,
+  preparationYear: preparationYear.bind(null, false),
+  preparationYearExtra: preparationYear.bind(null, true),
 }
 type Scenario = keyof typeof scenarios
 export const experiments = [

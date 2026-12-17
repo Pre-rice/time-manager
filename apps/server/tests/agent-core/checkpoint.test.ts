@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { beforeAll, afterAll, it, expect, vi, describe } from 'vitest'
 import { generateDrizzleJson, generateMigration } from 'drizzle-kit/api'
+import { confirmPreparation } from '../../src/agent-core/preparation'
 import { receive, wake } from '../../src/agent-core/durable'
 import { accept, message, fresh, monday, evening } from './direct'
 import { courses, morning } from './dialogue'
@@ -389,12 +390,48 @@ describe.skipIf(!local)('隔离库的约定、唤醒与回执', () => {
   it('两进程争用公开资料，次日从库内接续，资料与模拟转达各存一份', async () => {
     const owner = 'prepare'
     const { store } = db
-    await db.seed(equipment(owner))
+    const b = equipment(owner)
+    delete b.preparations
+    b.facts.wishes = []
+    await db.seed(b)
+    const focus = 'project'
+    const { outcome } = await receive(
+      store,
+      { id: 'start', owner, focus, text: '我是组长。查查借相机的规定，有要提前办的事就说。' },
+      monday,
+      async () => ({
+        scope: 'current',
+        date: false,
+        follow: { kind: 'propose', terms: { 时间: '提前' } },
+      }),
+    )
+    if (outcome.kind !== 'propose') throw Error('未提出委托')
+    expect(await store.due(monday)).not.toContain(owner)
+    const confirm = () =>
+      confirmPreparation(
+        store,
+        owner,
+        { turn: 'start', proposal: outcome, edition: '春季学期', notify: true, limit: 3 },
+        monday,
+      )
+    expect((await Promise.all([confirm(), confirm()])).sort()).toEqual([false, true])
     const scan = (now: number) => restart(now, 'prepare')
     const race = async (now: number) => (await Promise.all([scan(now), scan(now)])).flat()
     await scan(monday)
     const tag = '模拟查阅 ' + owner
     expect((await race(monday + 1)).filter((s) => s === tag)).toHaveLength(1)
+    expect(await store.due(release - 1)).not.toContain(owner)
+    const edit = await receive(
+      store,
+      { id: 'narrow', owner, focus, text: '还得是需要亲自到场的才找我。' },
+      release - 1,
+      async () => ({
+        scope: 'current',
+        date: false,
+        follow: { kind: 'narrow', terms: { 方式: '亲自到场' } },
+      }),
+    )
+    expect(edit.outcome.kind).toBe('narrow')
     expect(await store.due(release - 1)).not.toContain(owner)
     expect(await store.due(release)).toContain(owner)
     expect(await scan(release)).toContain(tag)
@@ -405,6 +442,10 @@ describe.skipIf(!local)('隔离库的约定、唤醒与回执', () => {
     const { book } = await store.load(owner)
     expect(book.state.readings.map((r) => r.at)).toEqual([monday + 1, release])
     expect(book.preparations![0]!.evidence).toHaveLength(2)
+    expect(book.preparations![0]!.checks?.[0]?.terms.map((t) => t.原话)).toEqual([
+      '提前',
+      '亲自到场',
+    ])
     expect(book.state.contacts).toHaveLength(1)
   }, 30000)
 })

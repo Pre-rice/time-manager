@@ -8,6 +8,7 @@ import {
   supported,
   type Criteria,
 } from './criteria'
+import type { Proposal } from './mandate'
 import type { Ask } from './agreements'
 import type { Book, Store } from './durable'
 
@@ -27,11 +28,13 @@ type Step =
   | { kind: 'read'; source: string }
   | { kind: 'verify' }
   | { kind: 'share'; proof: number[] }
+  | { kind: 'paused' }
   | { kind: 'running'; revision: number }
   | { kind: 'end'; reason: string }
 
 export type Preparation = Criteria & {
   grant: string
+  scope?: Book['facts']['grants'][number]
   matterId: string
   original: string
   edition: string
@@ -50,6 +53,7 @@ function access(book: Book, p: Preparation, at: number) {
   const grant = facts.grants.find((g) => g.id === p.grant)
   if (
     !grant?.preparationOnly ||
+    (p.scope && !isDeepStrictEqual(p.scope, grant)) ||
     grant.matterId !== p.matterId ||
     !Number.isSafeInteger(grant.until) ||
     grant.until <= at ||
@@ -64,6 +68,77 @@ function access(book: Book, p: Preparation, at: number) {
   return grant
 }
 
+// 确认由可信入口提供。模型不能代选账号、授予来源权限或依据自己的提议启动查阅。
+export async function confirmPreparation(
+  store: Store,
+  owner: string,
+  approval: { turn: string; edition: string; limit: number; notify: boolean; proposal: Proposal },
+  now: number,
+) {
+  const { turn, edition, limit, notify, proposal } = structuredClone(approval)
+  const { book, revision } = await store.load(owner)
+  const { facts } = book
+  const receipt = book.receipts.at(-1)
+  const grant = facts.grants.find((g) => g.id === proposal.grant.id)
+  const prior = book.preparations?.find((p) => p.grant === proposal.grant.id)
+  if (
+    !receipt ||
+    receipt.turn.id !== turn ||
+    receipt.turn.owner !== owner ||
+    facts.owner !== owner ||
+    receipt.version !== facts.version ||
+    !isDeepStrictEqual(receipt.outcome, proposal) ||
+    !grant?.preparationOnly ||
+    grant.matterId !== receipt.matterId ||
+    !isDeepStrictEqual(grant, proposal.grant) ||
+    !grant.sources.length ||
+    !book.prefs.allowed ||
+    book.inbox.length ||
+    !Number.isSafeInteger(now) ||
+    now < receipt.at ||
+    !edition.trim() ||
+    !Number.isSafeInteger(limit) ||
+    limit <= 0 ||
+    typeof notify !== 'boolean' ||
+    (notify && !proposal.terms.length) ||
+    (prior &&
+      (prior.step.kind !== 'paused' ||
+        !isDeepStrictEqual(prior.scope, grant) ||
+        prior.edition !== edition ||
+        limit > prior.limit ||
+        limit <= prior.decisions ||
+        (notify && !prior.notify))) ||
+    book.preparations?.some(
+      (p) =>
+        p !== prior &&
+        (p.grant === grant.id || (p.matterId === grant.matterId && p.step.kind !== 'end')),
+    )
+  )
+    return false
+  const original = receipt.turn.text
+  const job: Preparation = {
+    matterId: grant.matterId,
+    grant: grant.id,
+    scope: structuredClone(grant),
+    original,
+    edition,
+    limit,
+    notify,
+    mandate: [{ original, terms: proposal.terms }],
+    decisions: prior?.decisions ?? 0,
+    next: now,
+    step: { kind: 'decide' },
+    questions: [],
+    // 重新确认后可以重看已获准的原文，不能沿用旧问题、判断、待发消息或重置预算。
+    evidence: prior?.evidence ?? [],
+  }
+  if (!access(book, job, now)) return false
+  if (prior) book.preparations = book.preparations!.map((p) => (p === prior ? job : p))
+  else book.preparations = [...(book.preparations ?? []), job]
+  facts.version++
+  return store.save(owner, revision, book)
+}
+
 // 调度独立于事项是否有截止时间。没有准备目的时，单独一份读取授权不会自动触发工作。
 export function nextPreparation(book: Book) {
   if (!book.prefs.allowed || book.inbox.length) return
@@ -71,6 +146,7 @@ export function nextPreparation(book: Book) {
   for (const job of book.preparations ?? []) {
     if (
       job.step.kind === 'end' ||
+      job.step.kind === 'paused' ||
       !job.original.trim() ||
       !job.edition.trim() ||
       !Number.isSafeInteger(job.next)
@@ -157,7 +233,12 @@ async function decide(
     if (!proof) return end('复核结果无效')
     if (proof.length) return { kind: 'share', proof }
     return end(
-      job.checks?.some((c) => c.who === '不明' || c.answer === '不明')
+      job.checks?.some(
+        (c) =>
+          c.who !== '他人' &&
+          !c.matches.includes('不符') &&
+          (c.who === '不明' || c.matches.includes('不明')),
+      )
         ? '缺少适用依据'
         : '没有同时符合的步骤',
     )
@@ -225,7 +306,7 @@ export async function prepare(
   }
   const grant = access(book, job, now)
   if (!grant) return save('授权或目的已失效')
-  if (step.kind === 'end') return
+  if (step.kind === 'end' || step.kind === 'paused') return
   if (step.kind === 'running') return save('尝试中断，未自动重试')
   if (step.kind === 'share') {
     const at = clock()
