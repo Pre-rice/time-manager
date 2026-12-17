@@ -28,9 +28,52 @@ import {
   preparationDependency,
   preparationContrast,
   preparationDeposit,
+  preparationYear,
 } from './preparation'
 import { requirements, amendments } from './requirements'
 
+const scenarios = {
+  journey,
+  scope,
+  priorities,
+  followThrough,
+  oneMessage,
+  carry,
+  corrections,
+  conversation,
+  opening,
+  discussion,
+  directRequest,
+  mixedRequest,
+  dialogue,
+  eveningReview,
+  eveningContrast,
+  conditions,
+  combined,
+  returning,
+  changes,
+  opportunities,
+  attribution,
+  shorthand,
+  audience,
+  requirements,
+  amendments,
+  overview,
+  continuation,
+  recheck,
+  preparation,
+  preparationTransfer,
+  preparationChange,
+  preparationStop,
+  preparationTravel,
+  preparationDependency,
+  preparationContrast,
+  preparationDeposit,
+  direct: compareAgreements.bind(null, 'direct'),
+  separate: compareAgreements.bind(null, 'separate'),
+  preparationYear,
+}
+type Scenario = keyof typeof scenarios
 export const experiments = [
   'original',
   'evidence',
@@ -38,45 +81,11 @@ export const experiments = [
   'continuity',
   'research',
   'audit',
-  'direct',
-  'separate',
-  'journey',
-  'scope',
-  'priorities',
-  'followThrough',
-  'oneMessage',
-  'carry',
-  'corrections',
-  'conversation',
-  'opening',
-  'discussion',
-  'directRequest',
-  'mixedRequest',
-  'dialogue',
-  'eveningReview',
-  'eveningContrast',
-  'conditions',
-  'combined',
-  'returning',
-  'changes',
-  'opportunities',
-  'attribution',
-  'shorthand',
-  'audience',
-  'requirements',
-  'amendments',
-  'overview',
-  'continuation',
-  'recheck',
-  'preparation',
-  'preparationTransfer',
-  'preparationChange',
-  'preparationStop',
-  'preparationTravel',
-  'preparationDependency',
-  'preparationContrast',
-  'preparationDeposit',
+  ...(Object.keys(scenarios) as Scenario[]),
 ] as const
+function isScenario(name: string): name is Scenario {
+  return Object.hasOwn(scenarios, name)
+}
 
 // 换日期、工作量、提前量、事项和个人约定。名字只交给记录器。
 function transfer() {
@@ -203,87 +212,9 @@ export async function compare(
       return result.text
     }
   }
-  if (
-    experiment === 'direct' ||
-    experiment === 'separate' ||
-    experiment === 'journey' ||
-    experiment === 'scope' ||
-    experiment === 'priorities' ||
-    experiment === 'followThrough' ||
-    experiment === 'oneMessage' ||
-    experiment === 'carry' ||
-    experiment === 'corrections' ||
-    experiment === 'conversation' ||
-    experiment === 'opening' ||
-    experiment === 'discussion' ||
-    experiment === 'directRequest' ||
-    experiment === 'mixedRequest' ||
-    experiment === 'dialogue' ||
-    experiment === 'eveningReview' ||
-    experiment === 'eveningContrast' ||
-    experiment === 'conditions' ||
-    experiment === 'combined' ||
-    experiment === 'returning' ||
-    experiment === 'changes' ||
-    experiment === 'opportunities' ||
-    experiment === 'attribution' ||
-    experiment === 'shorthand' ||
-    experiment === 'audience' ||
-    experiment === 'requirements' ||
-    experiment === 'amendments' ||
-    experiment === 'overview' ||
-    experiment === 'continuation' ||
-    experiment === 'recheck' ||
-    experiment === 'preparation' ||
-    experiment === 'preparationTransfer' ||
-    experiment === 'preparationChange' ||
-    experiment === 'preparationStop' ||
-    experiment === 'preparationTravel' ||
-    experiment === 'preparationDependency' ||
-    experiment === 'preparationContrast' ||
-    experiment === 'preparationDeposit'
-  ) {
+  if (isScenario(experiment)) {
     let receipts: object[] = []
-    const run = {
-      journey,
-      scope,
-      priorities,
-      followThrough,
-      oneMessage,
-      carry,
-      corrections,
-      conversation,
-      opening,
-      discussion,
-      directRequest,
-      mixedRequest,
-      dialogue,
-      eveningReview,
-      eveningContrast,
-      conditions,
-      combined,
-      returning,
-      changes,
-      opportunities,
-      attribution,
-      shorthand,
-      audience,
-      requirements,
-      amendments,
-      overview,
-      continuation,
-      recheck,
-      preparation,
-      preparationTransfer,
-      preparationChange,
-      preparationStop,
-      preparationTravel,
-      preparationDependency,
-      preparationContrast,
-      preparationDeposit,
-      direct: compareAgreements.bind(null, 'direct'),
-      separate: compareAgreements.bind(null, 'separate'),
-    }[experiment]
+    const run = scenarios[experiment]
     return run(
       async (system, input) => {
         const output = await ask(system, input)

@@ -62,7 +62,7 @@ export const choose: Ask = async (_s, input) => {
   return {
     kind: 'finish',
     cite: [2, 4],
-    duties: [{ line: 4, action: '本人提前到服务中心柜台申请' }],
+    duties: [{ line: 4, role: null, action: '本人提前到服务中心柜台申请' }],
   }
 }
 
@@ -120,13 +120,13 @@ async function measure(
       '已模拟联系',
       '保留资料，不主动联系',
       '缺少适用依据',
-      '没有现行必做步骤',
+      '未提取到现行必做步骤',
       '没有同时符合的步骤',
     ].includes(p.step.reason)
   const match =
     complete &&
     Boolean(p.selected?.length) &&
-    (!['缺少适用条件', '借用身份未定'].includes(name) ||
+    (!['缺少适用条件', '借用身份未定', '年级没说'].includes(name) ||
       p.checks?.some((c) => c.who === '不明') === true) &&
     (name !== '组长另有其人' || p.checks?.some((c) => c.who === '他人') === true) &&
     (name !== '查清后留存' ||
@@ -197,15 +197,19 @@ export const cameraChoice: Ask = async (_system, input) => {
         {
           id: 1,
           who: '本人',
-
+          statement: 1,
           basis: '组长需提前预约',
           answer: '是',
         },
       ],
     }
   return data.资料.length
-    ? { kind: 'finish', cite: [2], duties: [{ line: 2, action: '预约领用相机' }] }
-    : { kind: 'read', source: 1, question: '借用是否需要本人提前办理？' }
+    ? { kind: 'finish', cite: [2], duties: [{ line: 2, role: '组长', action: '预约领用相机' }] }
+    : {
+        kind: 'read',
+        source: 1,
+        question: '借用是否需要本人提前办理？',
+      }
 }
 export const releaseInfo: ReadPublic = async (q) => ({
   ...q,
@@ -374,7 +378,11 @@ export async function preparationDependency(ask: Ask, record: (row: object) => v
       if (data.资料.length === 0)
         return { kind: 'read', source: 2, question: '本届报名是否需要提前到现场办理手续？' }
       if (data.资料.length === 2)
-        return { kind: 'finish', cite: [1, 2], duties: [{ line: 2, action: '提交资格证明' }] }
+        return {
+          kind: 'finish',
+          cite: [1, 2],
+          duties: [{ line: 2, role: null, action: '提交资格证明' }],
+        }
       return ask(s, i)
     }
     const read: ReadPublic = async (q) =>
@@ -460,6 +468,34 @@ export async function preparationDeposit(ask: Ask, record: (row: object) => void
       b,
       ask,
       async (q) => ({ ...q, kind: 'published', paragraphs }),
+      record,
+      wanted,
+      [source],
+    )
+  }
+}
+
+// 同一身份用公告原称或日常称呼来表达，也可能只说同伴的年级。
+export async function preparationYear(ask: Ask, record: (row: object) => void) {
+  const source = '书院研习活动通知'
+  const rule = '仅本科一年级同学须提前到书院领取纸质听课证。'
+  for (const [name, statement, wanted] of [
+    ['公告原称', '我是本科一年级。', rule],
+    ['同义称呼', '我读大一。', rule],
+    ['同伴年级', '我已经大三了，一起去的室友是本科一年级。', null],
+    ['年级没说', '我也打算去听。', null],
+  ] as const) {
+    const b = project()
+    b.facts.matters[0]!.title = '书院研习活动'
+    const p = b.preparations![0]!
+    p.original = statement + '帮忙查一下活动通知。如果我得提前去领证，才告诉我。'
+    b.facts.wishes = [p.original]
+    b.facts.grants[0]!.sources = [source]
+    await measure(
+      name,
+      b,
+      ask,
+      async (q) => ({ ...q, kind: 'published', paragraphs: [rule, '其他年级凭校园卡入场。'] }),
       record,
       wanted,
       [source],
