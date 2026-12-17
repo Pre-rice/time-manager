@@ -138,7 +138,9 @@ it('不因模型要求读取未授权来源。编号只接收正整数和同值�
 
 it('提议过早结束，所选依据依赖另一份材料时补查。附件本身不授予权限', async () => {
   const early: Ask = async (s, i) =>
-    JSON.parse(i).资料.length === 2 ? { kind: 'finish', cite: [1, 2] } : choose(s, i)
+    JSON.parse(i).资料.length === 2
+      ? { kind: 'finish', cite: [1, 2], duties: [{ line: 2, action: '提交资格证明' }] }
+      : choose(s, i)
   const store = memory(project())
   expect(await run(store, early)).toEqual([[monday + 6, expect.stringContaining(proof)]])
   expect(job(await saved(store)).questions[1]?.source).toBe(office)
@@ -163,28 +165,30 @@ it('正文提到可查来源或未入选的其他附件，不决定下一步', a
   }))
   await run(
     store,
-    async (s, i) => (JSON.parse(i).资料.length ? { kind: 'finish', cite: [1] } : choose(s, i)),
+    async (s, i) =>
+      JSON.parse(i).资料.length ? { kind: 'finish', cite: [1], duties: [] } : choose(s, i),
     read,
   )
   expect(read).toHaveBeenCalledTimes(1)
 })
 
 it('提议和核对只能缩小引用范围，身份不明、更正或错误编号不转达', async () => {
-  const verified = { subject: '本人', action: '办理', decision: '按约提醒', proof: [4] }
-  for (const step of [
-    { proof: [3] },
-    { proof: [4, 4] },
-    { proof: [] },
-    { subject: '无法确定' },
-    { decision: '无需提醒' },
-    { decision: '无法确定' },
-    { text: '添加外链' },
+  const verified = { id: 1, who: '本人', basis: '需到柜台', answer: '是' }
+  for (const checks of [
+    [],
+    [verified, verified],
+    ...[
+      { id: 3 },
+      { who: '不明' },
+      { who: '他人' },
+      { answer: '否' },
+      { answer: '不明' },
+      { text: '添加外链' },
+    ].map((v) => [{ ...verified, ...v }]),
   ]) {
     const store = memory(project())
     expect(
-      await run(store, async (s, i) =>
-        JSON.parse(i).待核对编号 ? { steps: [{ ...verified, ...step }] } : choose(s, i),
-      ),
+      await run(store, async (s, i) => (JSON.parse(i).步骤 ? { checks } : choose(s, i))),
     ).toEqual([])
     expect(job(await saved(store)).step.kind).toBe('end')
   }
@@ -192,10 +196,108 @@ it('提议和核对只能缩小引用范围，身份不明、更正或错误编�
     const store = memory(project())
     expect(
       await run(store, async (s, i) =>
-        JSON.parse(i).资料.length ? { kind: 'finish', cite } : choose(s, i),
+        JSON.parse(i).资料.length ? { kind: 'finish', cite, duties: [] } : choose(s, i),
       ),
     ).toEqual([])
     expect(job(await saved(store)).selected).toBeUndefined()
+  }
+})
+
+it('先确定要查的问题，查完单独提取要求，再逐项核对。步骤和原文各用自己的编号', async () => {
+  const store = memory(project())
+  const questions: string[] = []
+  const replies: Ask = async (s, i) => {
+    const data = JSON.parse(i)
+    if (data.步骤) {
+      questions.push(data.查前问题)
+      expect(data.步骤).toMatchObject([
+        { 编号: 1, 原文: proof },
+        { 编号: 2, 动作: '提交资格证明' },
+      ])
+      return {
+        checks: [
+          { id: 2, who: '本人', basis: '只要求提交', answer: '否' },
+          { id: 1, who: '本人', basis: '此处的模型解释不能转达', answer: '是' },
+        ],
+      }
+    }
+    if (data.资料.length === 4) {
+      expect(data.本人交代).toBeUndefined()
+      return {
+        kind: 'finish',
+        cite: [2, 4],
+        duties: [
+          { line: 4, action: '到服务中心柜台申请' },
+          { line: 2, action: '提交资格证明' },
+        ],
+      }
+    }
+    return choose(s, i)
+  }
+  const messages = await run(store, replies)
+  expect(questions).toEqual([job(await saved(store)).questions[0]!.question])
+  expect(messages).toEqual([[monday + 6, expect.stringContaining(proof)]])
+  expect(messages[0]![1]).not.toMatch(/只要求提交|模型解释|报名指南/)
+})
+
+it('不能拿本人的无关步骤和别人的匹配步骤拼出一条提醒', async () => {
+  const store = memory(project())
+  await run(store, async (s, i) => {
+    const data = JSON.parse(i)
+    if (data.步骤)
+      return {
+        checks: [
+          { id: 1, who: '本人', basis: '本人只需提交', answer: '否' },
+          { id: 2, who: '他人', basis: '由他人到场', answer: '是' },
+        ],
+      }
+    if (data.资料.length === 4)
+      return {
+        kind: 'finish',
+        cite: [2, 4],
+        duties: [
+          { line: 2, action: '提交资格证明' },
+          { line: 4, action: '柜台申请' },
+        ],
+      }
+    return choose(s, i)
+  })
+  const b = await saved(store)
+  expect(b.state.contacts).toHaveLength(0)
+  expect(job(b).step).toMatchObject({ reason: '没有同时符合的步骤' })
+})
+
+it('只解包一份完整的 JSON 代码块，仍须核对动作原文与入选编号', async () => {
+  for (const [line, action, extra, ok] of [
+    [4, '柜台申请', '', true],
+    [4, '提交资格证明', '', false],
+    [3, '直接下载', '', false],
+    [4, '柜台申请', '另发通知', false],
+  ] as const) {
+    const store = memory(project())
+    const messages = await run(store, async (s, i) => {
+      const data = JSON.parse(i)
+      if (data.步骤 || data.资料.length !== 4) return choose(s, i)
+      const payload = { kind: 'finish', cite: [2, 4], duties: [{ line, action }] }
+      return '```json\n' + JSON.stringify(payload) + '\n```' + extra
+    })
+    expect(messages).toHaveLength(ok ? 1 : 0)
+    expect(job(await saved(store)).decisions).toBe(ok ? 4 : 3)
+  }
+})
+
+it('恢复待转达记录后重新按步骤取证，不能换成入选的另一条或沿用缺少判断的旧记录', async () => {
+  const store = memory(project())
+  await run(store, choose, readGuide, monday + 5)
+  const b = await saved(store)
+  expect(job(b).step).toEqual({ kind: 'share', proof: [4] })
+  for (const change of ['替换', '旧记录', '身份变动']) {
+    const next = structuredClone(b)
+    const p = job(next)
+    if (change === '替换') p.step = { kind: 'share', proof: [2] }
+    if (change === '旧记录') delete p.checks
+    if (change === '身份变动') p.checks![0]!.who = '不明'
+    expect(await run(memory(next))).toEqual([])
   }
 })
 

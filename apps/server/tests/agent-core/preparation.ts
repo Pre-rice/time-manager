@@ -52,16 +52,18 @@ export const readGuide: ReadPublic = async (q) => ({
 })
 export const choose: Ask = async (_s, input) => {
   const data = JSON.parse(input)
-  if (data.待核对编号)
+  if (data.步骤)
     return {
-      steps: [
-        { action: '办理证明', subject: '本人', decision: '按约提醒', proof: data.待核对编号 },
-      ],
+      checks: [{ id: 1, who: '本人', basis: '须提前到柜台办理', answer: '是' }],
     }
   if (!data.资料.length) return { kind: 'read', source: 2, question: '要提前办什么材料？' }
   if (data.资料.length === 2)
     return { kind: 'read', source: 2, question: '资格证明需要提前到场办吗？' }
-  return { kind: 'finish', cite: [2, 4] }
+  return {
+    kind: 'finish',
+    cite: [2, 4],
+    duties: [{ line: 4, action: '本人提前到服务中心柜台申请' }],
+  }
 }
 
 // 首次扫描后只使用实际保存的唤醒，日期到达和进程重启都不预填后续步骤。
@@ -114,11 +116,19 @@ async function measure(
   const p = book.preparations![0]!
   const complete =
     p.step.kind === 'end' &&
-    ['已模拟联系', '未找到可用依据', '保留资料，不主动联系', '未通过适用性或联系意愿复核'].includes(
-      p.step.reason,
-    )
+    [
+      '已模拟联系',
+      '保留资料，不主动联系',
+      '缺少适用依据',
+      '没有现行必做步骤',
+      '没有同时符合的步骤',
+    ].includes(p.step.reason)
   const match =
     complete &&
+    Boolean(p.selected?.length) &&
+    (!['缺少适用条件', '借用身份未定'].includes(name) ||
+      p.checks?.some((c) => c.who === '不明') === true) &&
+    (name !== '组长另有其人' || p.checks?.some((c) => c.who === '他人') === true) &&
     (name !== '查清后留存' ||
       p.selected?.some((n) => p.evidence[n - 1]?.text === proof) === true) &&
     (name !== '次日发布' || reads[1]?.[0] === release) &&
@@ -127,10 +137,20 @@ async function measure(
       ? messages.length === 0
       : messages.length === 1 &&
         messages[0]![1].includes(wanted) &&
-        !messages[0]![1].includes('上届')) &&
+        messages[0]![1].split('\n').length === 2) &&
     JSON.stringify(b.facts.matters) === JSON.stringify(book.facts.matters) &&
     book.state.readings.length === reads.length
-  record({ name, reads, decisions, messages, selected: p.selected, result: p.step, match })
+  record({
+    name,
+    reads,
+    decisions,
+    messages,
+    selected: p.selected,
+    duties: p.duties,
+    checks: p.checks,
+    result: p.step,
+    match,
+  })
 }
 
 export async function preparation(ask: Ask, record: (row: object) => void) {
@@ -171,10 +191,20 @@ export function equipment(owner = 'student') {
 }
 export const cameraChoice: Ask = async (_system, input) => {
   const data = JSON.parse(input)
-  if (data.待核对编号)
-    return { steps: [{ action: '预约', subject: '本人', decision: '按约提醒', proof: [2] }] }
+  if (data.步骤)
+    return {
+      checks: [
+        {
+          id: 1,
+          who: '本人',
+
+          basis: '组长需提前预约',
+          answer: '是',
+        },
+      ],
+    }
   return data.资料.length
-    ? { kind: 'finish', cite: [2] }
+    ? { kind: 'finish', cite: [2], duties: [{ line: 2, action: '预约领用相机' }] }
     : { kind: 'read', source: 1, question: '借用是否需要本人提前办理？' }
 }
 export const releaseInfo: ReadPublic = async (q) => ({
@@ -343,7 +373,8 @@ export async function preparationDependency(ask: Ask, record: (row: object) => v
       const data = JSON.parse(i)
       if (data.资料.length === 0)
         return { kind: 'read', source: 2, question: '本届报名是否需要提前到现场办理手续？' }
-      if (data.资料.length === 2) return { kind: 'finish', cite: [1, 2] }
+      if (data.资料.length === 2)
+        return { kind: 'finish', cite: [1, 2], duties: [{ line: 2, action: '提交资格证明' }] }
       return ask(s, i)
     }
     const read: ReadPublic = async (q) =>
@@ -358,6 +389,80 @@ export async function preparationDependency(ask: Ask, record: (row: object) => v
       record,
       online ? null : proof,
       [guide, office],
+    )
+  }
+}
+
+// 同一份说明只换本人的身份和关心的条件。不可把不同步骤的时间、地点或责任拼在一起。
+export async function preparationContrast(ask: Ask, record: (row: object) => void) {
+  const source = '艺术节布展须知'
+  const web = '参展人须在开展前三天在线上传展签。'
+  const desk = '参展人须于开展当天到展厅签到。'
+  const lead = '领队须在开展前一天到展厅领取门卡。'
+  for (const [name, role, condition, wanted] of [
+    [
+      '只在提前到场时说',
+      '我是普通参展人，领队另有其人。',
+      '只有我得在开展之前去一趟展厅才叫我。',
+      null,
+    ],
+    [
+      '当天也算',
+      '我是普通参展人，领队另有其人。',
+      '只要我得亲自去展厅签到就说，当天去也算。',
+      desk,
+    ],
+    ['只关心线上', '我是普通参展人，领队另有其人。', '我只想知道开展前是不是得在线交什么。', web],
+    ['本人带队', '我是参展人，也是领队。', '只有我得在开展之前去一趟展厅才叫我。', lead],
+  ] as const) {
+    const b = project()
+    b.facts.matters[0]!.title = '艺术节布展'
+    const p = b.preparations![0]!
+    p.original = role + '帮忙看看布展须知。' + condition
+    b.facts.wishes = [p.original]
+    b.facts.grants[0]!.sources = [source]
+    await measure(
+      name,
+      b,
+      ask,
+      async (q) => ({ ...q, kind: 'published', paragraphs: [web, desk, lead] }),
+      record,
+      wanted,
+      [source],
+    )
+  }
+}
+
+// 不限于到场或提前办理。保留设备原价、免押更正等看起来像风险的干扰信息。
+export async function preparationDeposit(ask: Ask, record: (row: object) => void) {
+  const source = '运动会计时设备借用公告'
+  const fee = '校外借用人须交可退押金两百元。'
+  for (const [name, role, change, wanted] of [
+    ['本校免押', '我有本校学生证，按校内学生借。', false, null],
+    ['校外押金', '我毕业了，这次按校外人员借。', false, fee],
+    ['新规免押', '我毕业了，这次按校外人员借。', true, null],
+    ['借用身份未定', '我想借个计时器。', false, null],
+  ] as const) {
+    const b = project()
+    b.facts.matters[0]!.title = '运动会借计时器'
+    const p = b.preparations![0]!
+    p.original = role + '帮忙看看公告，我只在乎自己是不是得押一笔钱。明确要押才找我。'
+    b.facts.wishes = [p.original]
+    b.facts.grants[0]!.sources = [source]
+    const paragraphs = [
+      '设备原价六百元，遗失须按原价赔偿。',
+      '校内学生凭学生证免押。',
+      fee,
+      ...(change ? ['补充通知：本次运动会所有计时设备一律免押，校外借用人也一样。'] : []),
+    ]
+    await measure(
+      name,
+      b,
+      ask,
+      async (q) => ({ ...q, kind: 'published', paragraphs }),
+      record,
+      wanted,
+      [source],
     )
   }
 }

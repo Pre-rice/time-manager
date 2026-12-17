@@ -26,6 +26,8 @@ import {
   preparationStop,
   preparationTravel,
   preparationDependency,
+  preparationContrast,
+  preparationDeposit,
 } from './preparation'
 import { requirements, amendments } from './requirements'
 
@@ -72,6 +74,8 @@ export const experiments = [
   'preparationStop',
   'preparationTravel',
   'preparationDependency',
+  'preparationContrast',
+  'preparationDeposit',
 ] as const
 
 // 换日期、工作量、提前量、事项和个人约定。名字只交给记录器。
@@ -235,7 +239,9 @@ export async function compare(
     experiment === 'preparationChange' ||
     experiment === 'preparationStop' ||
     experiment === 'preparationTravel' ||
-    experiment === 'preparationDependency'
+    experiment === 'preparationDependency' ||
+    experiment === 'preparationContrast' ||
+    experiment === 'preparationDeposit'
   ) {
     let receipts: object[] = []
     const run = {
@@ -273,6 +279,8 @@ export async function compare(
       preparationStop,
       preparationTravel,
       preparationDependency,
+      preparationContrast,
+      preparationDeposit,
       direct: compareAgreements.bind(null, 'direct'),
       separate: compareAgreements.bind(null, 'separate'),
     }[experiment]
