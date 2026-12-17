@@ -585,12 +585,12 @@ export async function review(
     const wait = state.waiting?.find((w) => w.key === key)
     if (wait) offer.wait = wait
   }
-  // 名单只用于核对本人分工，不作为其他提议的通用资料。
+  // 名单与准备材料只供约定的用途，不作为其他提议的通用资料。
   const ordinary = async () => {
     const input = structuredClone(context)
     input.readings = input.readings.filter((r) => !r.purpose)
     input.facts.grants = input.facts.grants.filter(
-      (g) => !facts.watches?.some((w) => w.lookup?.grant === g.id),
+      (g) => !g.preparationOnly && !facts.watches?.some((w) => w.lookup?.grant === g.id),
     )
     delete input.facts.watches
     delete input.facts.signals

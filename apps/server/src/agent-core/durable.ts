@@ -6,6 +6,7 @@ import { interpret, type CheckIn, type Outcome, type Preferences } from './check
 import { candidates, references, resolveReference } from './references'
 import { review, settle } from './review'
 import { enabled, overviewTurn, type Overview } from './overview'
+import { nextPreparation, prepare, type Preparation, type ReadPublic } from './preparation'
 import { deliberate } from './deliberate'
 import { remainingWork } from './availability'
 import { nextCheck, type School } from './evidence'
@@ -42,6 +43,7 @@ type Receipt = Incoming & {
   contactCount: number
 }
 export type Book = {
+  preparations?: Preparation[]
   overview?: Overview
   school?: School
   facts: Snapshot
@@ -111,6 +113,20 @@ function statement({ turn, quoted }: Incoming) {
 
 function apply(book: Book, outcome: Outcome, first: Incoming, now: number, matterId?: string) {
   const { facts, prefs } = book
+  if (outcome.kind === 'preparation') {
+    const jobs =
+      book.preparations?.filter((p) => p.matterId === matterId && p.step.kind !== 'end') ?? []
+    if (!jobs.length || first.version !== facts.version) return '准备记录有变化，未改动。'
+    for (const p of jobs) {
+      p.notify = false
+      if (outcome.stop) p.step = { kind: 'end', reason: '本人已叫停' }
+      else if (p.step.kind === 'share' || p.step.kind === 'verify')
+        p.step = { kind: 'end', reason: '保留资料，不主动联系' }
+    }
+    facts.version++
+    if (outcome.stop) return '已停止这件事的资料准备，不会再查或主动转达。'
+    return '保留准备，不再主动转达。'
+  }
   if (outcome.kind === 'attribute') {
     const s = related(book, { ...first.turn, replyToSignal: outcome.key }, now)
     if (!s || s.key !== outcome.key) throw new Error('原消息关联已变化')
@@ -331,6 +347,7 @@ export async function receive(store: Store, input: Turn, now: number, ask: Ask) 
           ask,
           possible,
           previous,
+          before.preparations?.filter((p) => p.step.kind !== 'end').map((p) => p.matterId),
         )
   // 不持锁等待模型。允许其他消息排队、其他事项到点，事实变更则必须重新判断。
   for (let i = 0; i < 3; i++) {
@@ -437,6 +454,12 @@ function hasReview(book: Book, at: number) {
 }
 
 export function wakeAt(book: Book) {
+  const core = reviewAt(book)
+  const next = nextPreparation(book)
+  return next ? Math.min(core ?? Infinity, next.at) : core
+}
+
+function reviewAt(book: Book) {
   const checkAt = nextCheck(book, book.school?.asOf ?? 0)?.at
   if (checkAt === undefined && pendingSignal(book)) return 0
   if (!book.prefs.allowed) return checkAt ?? null
@@ -505,8 +528,9 @@ export async function wake(
   ask?: Ask,
   clock = () => now,
   lookup?: Lookup,
+  readPublic?: ReadPublic,
 ): Promise<string | undefined> {
-  return runWake(store, owner, now, ask, clock, lookup, true)
+  return runWake(store, owner, now, ask, clock, lookup, true, readPublic)
 }
 
 async function runWake(
@@ -517,8 +541,13 @@ async function runWake(
   clock: () => number,
   lookup: Lookup | undefined,
   canRead: boolean,
+  readPublic?: ReadPublic,
 ): Promise<string | undefined> {
   const { revision, book } = await read(store, owner, now)
+  // 先履行已到点的承诺。准备有自己的恢复时刻，不推进或顺延原定的回顾。
+  const work = canRead && nextPreparation(book)
+  if (work && work.at <= now && (reviewAt(book) ?? Infinity) > now)
+    return prepare(store, revision, book, work.job, now, clock, ask, readPublic)
   const check = nextCheck(book, book.school?.asOf ?? now)
   const signal = pendingSignal(book)
   const due = canRead && ((check && check.at <= now) || (!check && signal))

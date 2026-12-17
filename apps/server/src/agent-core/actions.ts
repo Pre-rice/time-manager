@@ -51,7 +51,14 @@ export type Snapshot = Calendar & {
   watches?: Watch[]
   followUps: { id: string; matterId: string; at: number; warnBeforeLostStart?: boolean }[]
   checkIns?: CheckIn[]
-  grants: { id: string; matterId: string; sources: string[]; until: number; reads: number }[]
+  grants: {
+    preparationOnly?: true
+    id: string
+    matterId: string
+    sources: string[]
+    until: number
+    reads: number
+  }[]
 }
 
 export const proposal = z.discriminatedUnion('kind', [
@@ -106,7 +113,7 @@ export type Reading = {
   matterId: string
   source: string
   material: string | null
-  purpose?: 'identity'
+  purpose?: 'identity' | 'preparation'
 }
 
 export type State = {
@@ -509,6 +516,7 @@ export function blocked(
     const grant = facts.grants.find((g) => g.id === action.grant)
     if (
       !grant ||
+      grant.preparationOnly ||
       grant.until <= now ||
       !grant.sources.includes(action.source) ||
       !facts.matters.some((m) => m.id === grant.matterId && active(m, now))

@@ -9,6 +9,7 @@ import { accept, message, fresh, monday, evening } from './direct'
 import { courses, morning } from './dialogue'
 import { advance, late, project } from './conditions'
 import { ordinary } from './overview'
+import { equipment, release, reservation } from './preparation'
 import { checkpoint } from './checkpoint'
 import { arrange, night, warning } from './night'
 import { outstanding } from '../../src/agent-core/commitments'
@@ -384,5 +385,26 @@ describe.skipIf(!local)('隔离库的约定、唤醒与回执', () => {
     const b = (await store.load(owner)).book
     expect(b.overview!.attempts.map((a) => a.at)).toEqual([first, last])
     expect(b.state.contacts).toHaveLength(2)
+  }, 30000)
+  it('两进程争用公开资料，次日从库内接续，资料与模拟转达各存一份', async () => {
+    const owner = 'prepare'
+    const { store } = db
+    await db.seed(equipment(owner))
+    const scan = (now: number) => restart(now, 'prepare')
+    const race = async (now: number) => (await Promise.all([scan(now), scan(now)])).flat()
+    await scan(monday)
+    const tag = '模拟查阅 ' + owner
+    expect((await race(monday + 1)).filter((s) => s === tag)).toHaveLength(1)
+    expect(await store.due(release - 1)).not.toContain(owner)
+    expect(await store.due(release)).toContain(owner)
+    expect(await scan(release)).toContain(tag)
+    await scan(release + 1)
+    await scan(release + 2)
+    expect((await race(release + 3)).filter((t) => t.includes(reservation))).toHaveLength(1)
+    expect(await store.due(release + 4)).not.toContain(owner)
+    const { book } = await store.load(owner)
+    expect(book.state.readings.map((r) => r.at)).toEqual([monday + 1, release])
+    expect(book.preparations![0]!.evidence).toHaveLength(2)
+    expect(book.state.contacts).toHaveLength(1)
   }, 30000)
 })
