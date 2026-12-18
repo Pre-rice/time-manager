@@ -51,6 +51,12 @@ const lab = {
 }
 const badge = '独立使用人须在进入实验室之前到值班室换取临时门卡。'
 const labEdit = { ...lab, edit: '再加一个限制，在线能办的就不用说了，得亲自跑过去才叫我。' }
+const volunteer = {
+  title: '参加周末义工活动',
+  source: '志愿服务中心通知',
+  original: '我还在考虑去当周末义工，帮我看一下公开通知，只有我去的话得事先交材料才告诉我。',
+  lines: ['带队老师需提前一天报备人数。', '志愿者须在出发前上传健康证明。'],
+}
 const groups: Example[][] = [
   [
     { ...submission, lines: [paper], expected: 1 },
@@ -96,6 +102,19 @@ const groups: Example[][] = [
       expected: '停止',
     },
     { ...lab, edit: '可以继续查，查到留着就好，不要主动来找我。', expected: '只查' },
+  ],
+  [
+    { ...volunteer, expected: 2 },
+    {
+      ...volunteer,
+      lines: [volunteer.lines[0]!, '志愿者在活动结束后再上传服务记录即可。'],
+      expected: '不符',
+    },
+    {
+      ...volunteer,
+      lines: [volunteer.lines[0]!, '仅首次参加的志愿者须提前提交培训证书。'],
+      expected: '不明',
+    },
   ],
 ]
 

@@ -4,6 +4,7 @@ import type { Preparation } from './preparation'
 export type Proposal = {
   kind: 'propose'
   original: string
+  previous?: string[]
   notify: boolean
   grant: Snapshot['grants'][number]
 }
@@ -20,23 +21,20 @@ export function conditions(job: Preparation) {
   return undefined
 }
 
-// 只追加限制。更换目标或放宽条件需要另行确认。
-export function narrow(job: Preparation, original: string, now: number) {
+// 模型可能把撤回当成收紧。先撤销待发结论，修订只有在本人确认后才能生效。
+export function suspendForRevision(job: Preparation, proposal: Proposal) {
   if (!job.notify) return '当前只保留资料，不会主动联系。'
-  const current = conditions(job)
   delete job.reading
-  if (!current || !original.trim()) {
-    job.step = { kind: 'paused' }
-    return '没能核对新条件，已暂停这项准备。'
-  }
-  current.push(original)
-  if (job.step.kind === 'share' || job.step.kind === 'verify') {
-    job.step = { kind: 'verify' }
-    job.next = now
-  }
   if (job.step.kind === 'running' || job.decisions >= job.limit) {
-    job.step = { kind: 'end', reason: '已收紧条件，无法继续核对' }
+    job.step = { kind: 'end', reason: '修订时无法继续核对' }
     return '旧提醒已取消。这次没能按新条件核实，不会主动联系。'
   }
-  return '保留之前的条件，还要同时满足你刚加的限制才联系你。'
+  const read = job.step.kind === 'read' ? job.step : undefined
+  job.step = { kind: 'paused', ...(read && { read }) }
+  if (!proposal.previous) return '准备已暂停，请重新说明委托。'
+  return (
+    '旧提醒已暂停。你刚说「' +
+    proposal.original +
+    '」。如果还要我在新旧条件都满足时主动联系，请确认这次更改。'
+  )
 }

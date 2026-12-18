@@ -163,8 +163,15 @@ it.each(['现场', '线上', '未知', '预算用完'])(
       expect(JSON.parse(i).当前准备的本人交代).toEqual([request.text])
       return correction
     })
-    expect(result.reply).toContain(mode === '预算用完' ? '没能' : '同时满足')
+    expect(result.reply).toContain(mode === '预算用完' ? '没能' : '都满足')
     expect((await job(store)).reading).toBeUndefined()
+    expect(wakeAt(await load(store))).toBeNull()
+    if (result.outcome.kind !== 'propose') throw Error('缺少修订提议')
+    const revisionApproval = { ...approval, turn: edit.id, proposal: result.outcome }
+    expect(await confirmPreparation(store, owner, revisionApproval, release)).toBe(
+      mode !== '预算用完',
+    )
+    expect(await confirmPreparation(store, owner, revisionApproval, release)).toBe(false)
     expect(await run()).toEqual(
       mode === '现场' ? [[release + 1, expect.stringContaining(proof)]] : [],
     )
@@ -174,10 +181,10 @@ it.each(['现场', '线上', '未知', '预算用完'])(
         现场: '已模拟联系',
         线上: '没有同时符合的步骤',
         未知: '缺少适用依据',
-        预算用完: '已收紧条件，无法继续核对',
+        预算用完: '修订时无法继续核对',
       }[mode],
     })
-    expect(p.mandate).toEqual([request.text, edit.text])
+    expect(p.mandate).toEqual(mode === '预算用完' ? [request.text] : [request.text, edit.text])
     expect(read).toHaveBeenCalledTimes(2)
     expect(p.decisions).toBe(approval.limit)
   },
@@ -234,7 +241,51 @@ it('收紧与旧判断并发时，迟到的肯定答复不能复活已废弃的�
     readGuide,
   )
   expect((await load(store)).state.contacts).toEqual([])
-  expect((await job(store)).step).toMatchObject({ reason: '已收紧条件，无法继续核对' })
+  expect((await job(store)).step).toMatchObject({ reason: '修订时无法继续核对' })
+})
+
+it('撤回转达被误判成新增限制时，旧提醒取消，不能由模型或旧确认恢复', async () => {
+  const { store, approval } = await draft()
+  await confirmPreparation(store, owner, approval, monday)
+  await advancePreparation(store, owner, choose, readGuide, monday + 4)
+  expect((await job(store)).step.kind).toBe('share')
+  const text = '可以继续查，查到留着就好，不要主动来找我。'
+  const receipt = await receive(store, { ...edit, text }, release, async () => correction)
+  if (receipt.outcome.kind !== 'propose') throw Error('未复现收紧误判')
+  expect(receipt.outcome.previous).toEqual([request.text])
+  expect(receipt.reply).toContain('暂停')
+  expect(await confirmPreparation(store, owner, approval, release)).toBe(false)
+  const resumed = memory(await load(store))
+  const mistaken = vi.fn(choose)
+  expect(await advancePreparation(resumed, owner, mistaken, readGuide)).toEqual([])
+  expect(mistaken).not.toHaveBeenCalled()
+  expect((await load(resumed)).state.contacts).toEqual([])
+  const revision = { ...approval, turn: edit.id, proposal: receipt.outcome }
+  expect(
+    await confirmPreparation(
+      store,
+      owner,
+      { ...revision, proposal: { ...receipt.outcome, previous: ['另一件事'] } },
+      release,
+    ),
+  ).toBe(false)
+  await receive(store, { ...edit, id: 'stop', text }, release, async () => ({
+    scope: 'current',
+    date: false,
+    follow: { kind: 'preparation', change: '只查不说', quote: text },
+  }))
+  expect(await confirmPreparation(store, owner, revision, release)).toBe(false)
+  expect((await job(store)).notify).toBe(false)
+})
+
+it('旧版委托停在查阅前时，重启不会带着失效条件访问来源', async () => {
+  const b = project()
+  const p = b.preparations![0]!
+  p.step = { kind: 'read', source: office }
+  Object.assign(p, { mandate: [{ original: p.original, terms: [] }] })
+  const read = vi.fn(readGuide)
+  expect(await advancePreparation(memory(b), owner, choose, read)).toEqual([])
+  expect(read).not.toHaveBeenCalled()
 })
 
 it('对同一项的放宽提议不能借用过去的联系许可', async () => {

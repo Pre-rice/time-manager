@@ -6,7 +6,7 @@ import { interpret, type CheckIn, type Outcome, type Preferences } from './check
 import { candidates, references, resolveReference } from './references'
 import { review, settle } from './review'
 import { enabled, overviewTurn, type Overview } from './overview'
-import { conditions, narrow } from './mandate'
+import { conditions, suspendForRevision } from './mandate'
 import { nextPreparation, prepare, type Preparation, type ReadPublic } from './preparation'
 import { deliberate } from './deliberate'
 import { remainingWork } from './availability'
@@ -115,8 +115,16 @@ function statement({ turn, quoted }: Incoming) {
 function apply(book: Book, outcome: Outcome, first: Incoming, now: number, matterId?: string) {
   const { facts, prefs } = book
   if (outcome.kind === 'propose') {
-    if (book.preparations?.some((p) => p.grant === outcome.grant.id && p.step.kind !== 'paused'))
-      return '这份查阅许可已使用，未重新开始。'
+    const active = book.preparations?.find(
+      (p) => p.grant === outcome.grant.id && p.step.kind !== 'paused',
+    )
+    if (outcome.previous) {
+      if (!active || active.step.kind === 'end' || first.version !== facts.version)
+        return '准备记录有变化，未改动。'
+      facts.version++
+      return suspendForRevision(active, outcome)
+    }
+    if (active) return '这份查阅许可已使用，未重新开始。'
     const when = outcome.notify ? '只有符合你说的条件才主动联系你' : '只保留资料，不主动联系'
     return (
       '按你的交代「' +
@@ -128,14 +136,12 @@ function apply(book: Book, outcome: Outcome, first: Incoming, now: number, matte
       '。等你确认范围再开始。'
     )
   }
-  if (outcome.kind === 'preparation' || outcome.kind === 'narrow') {
+  if (outcome.kind === 'preparation') {
     const jobs =
       book.preparations?.filter((p) => p.matterId === matterId && p.step.kind !== 'end') ?? []
     if (!jobs.length || first.version !== facts.version) return '准备记录有变化，未改动。'
-    if (outcome.kind === 'narrow' || outcome.reconfirm) {
+    if (outcome.reconfirm) {
       facts.version++
-      if (jobs.length === 1 && outcome.kind === 'narrow')
-        return narrow(jobs[0]!, first.turn.text, now)
       for (const p of jobs) {
         delete p.reading
         p.step = { kind: 'paused' }

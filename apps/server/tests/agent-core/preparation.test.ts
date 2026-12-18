@@ -172,7 +172,7 @@ it('正文提到可查来源或未入选的其他附件，不决定下一步', a
   expect(read).toHaveBeenCalledTimes(1)
 })
 
-it.each([[], [0], [5], [4, 4], [4, 1.5], ['4'], [4, true]])(
+it.each([[], [0], [5], [4, 4], [4, 1.5], ['04'], [4, true]])(
   '不接受空引用、重复、越界或格式错误的依据 %j',
   async (...cite) => {
     const store = memory(project())
@@ -218,7 +218,7 @@ it.each(['不明', '不符', '相符', '符合'])(
   },
 )
 
-it('查阅时漏选一条，最终阅读仍可见更正；新引用也要补齐依赖', async () => {
+it('查阅时漏选一条，最终阅读仍可见原文，新引用也要补齐依赖', async () => {
   const b = project()
   const store = memory(b)
   const read = vi.fn(readGuide)
@@ -248,6 +248,16 @@ it('无法补查依赖时即使肯定也不转达', async () => {
     ),
   ).toEqual([])
   expect(job(await saved(store)).step).toMatchObject({ reason: '缺少核实前提的授权或次数' })
+})
+
+it('相同的正整数编号可以用数字或十进制字符串，但不能算两条引用', async () => {
+  for (const cite of [['4'], ['4', 4]]) {
+    const store = memory(project())
+    const messages = await run(store, async (s, i) =>
+      JSON.parse(i).可查来源 ? choose(s, i) : { reason: '本人到场', result: '符合', cite },
+    )
+    expect(messages).toHaveLength(cite.length === 1 ? 1 : 0)
+  }
 })
 
 it('模型的结论不能夹带动作、消息或额外字段', async () => {

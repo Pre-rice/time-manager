@@ -2,7 +2,7 @@ import { z } from 'zod'
 import type { Ask } from './agreements'
 import type { Preparation } from './preparation'
 
-const index = z.union([
+export const index = z.union([
   z.int().positive(),
   z
     .string()

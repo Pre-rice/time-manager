@@ -23,7 +23,7 @@ type Step =
   | { kind: 'read'; source: string }
   | { kind: 'verify' }
   | { kind: 'share'; proof: number[] }
-  | { kind: 'paused' }
+  | { kind: 'paused'; read?: { kind: 'read'; source: string } }
   | { kind: 'running'; revision: number }
   | { kind: 'end'; reason: string }
 
@@ -49,6 +49,7 @@ function access(book: Book, p: Preparation, at: number) {
   const { facts } = book
   const grant = facts.grants.find((g) => g.id === p.grant)
   if (
+    !conditions(p) ||
     !grant?.preparationOnly ||
     (p.scope && !isDeepStrictEqual(p.scope, grant)) ||
     grant.matterId !== p.matterId ||
@@ -83,7 +84,7 @@ export async function confirmPreparation(
     receipt.turn.id !== turn ||
     receipt.turn.owner !== owner ||
     facts.owner !== owner ||
-    receipt.version !== facts.version ||
+    receipt.version + (proposal.previous ? 1 : 0) !== facts.version ||
     !isDeepStrictEqual(receipt.outcome, proposal) ||
     !grant?.preparationOnly ||
     grant.matterId !== receipt.matterId ||
@@ -100,6 +101,8 @@ export async function confirmPreparation(
     proposal.original !== receipt.turn.text ||
     !proposal.original.trim() ||
     (notify && proposal.notify !== true) ||
+    (proposal.previous &&
+      (!prior || !prior.notify || !isDeepStrictEqual(conditions(prior), proposal.previous))) ||
     (prior &&
       (prior.step.kind !== 'paused' ||
         !isDeepStrictEqual(prior.scope, grant) ||
@@ -114,7 +117,8 @@ export async function confirmPreparation(
     )
   )
     return false
-  const original = receipt.turn.text
+  const original = proposal.previous?.[0] ?? receipt.turn.text
+  const waiting = proposal.previous && prior?.step.kind === 'paused' ? prior.step.read : undefined
   const job: Preparation = {
     matterId: grant.matterId,
     grant: grant.id,
@@ -123,10 +127,10 @@ export async function confirmPreparation(
     edition,
     limit,
     notify,
-    mandate: [original],
+    mandate: [...(proposal.previous ?? []), receipt.turn.text],
     decisions: prior?.decisions ?? 0,
-    next: now,
-    step: { kind: 'decide' },
+    next: waiting ? Math.max(now, prior!.next) : now,
+    step: waiting ?? { kind: 'decide' },
     questions: [],
     // 重新确认后可以重看已获准的原文，不能沿用旧问题、判断、待发消息或重置预算。
     evidence: prior?.evidence ?? [],
@@ -185,7 +189,6 @@ async function decide(
   job: Preparation,
   sources: string[],
 ): Promise<Step> {
-  if (!conditions(job)) return end('缺少可核对的委托')
   // 资料已经读完时直接作判断，不要求模型把它再抄一遍。
   if (kind === 'verify' || (job.notify && !sources.length)) {
     if (!job.notify || !job.evidence.length) return end('无法核对联系条件')
@@ -225,7 +228,6 @@ function share(book: Book, p: Preparation, proof: number[], now: number) {
   const item = facts.matters.find((m) => m.id === p.matterId)!
   if (
     !p.notify ||
-    !conditions(p) ||
     !proof.length ||
     !isDeepStrictEqual(p.reading?.cite, proof) ||
     !verified(item.title, p, proof)

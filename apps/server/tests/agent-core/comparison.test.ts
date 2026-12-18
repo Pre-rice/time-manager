@@ -89,6 +89,45 @@ it('同一时刻成对提供材料，模型建议、拦截和实际动作分别�
   }
 })
 
+it('思考对照只改变模型开关，样例、原话和输出上限一致，未形成委托也记为失败', async () => {
+  const inputs: string[][] = []
+  for (const group of ['readingEdit', 'thinkingEdit'] as const) {
+    const samples: string[] = []
+    inputs.push(samples)
+    const record = vi.fn()
+    await compare(
+      'isolation',
+      async (_url, init) => {
+        const body = JSON.parse(String(init?.body))
+        expect(body.thinking.type).toBe(group === 'readingEdit' ? 'disabled' : 'enabled')
+        expect(body.max_tokens).toBe(1536)
+        const prompt = body.messages.at(-1).content
+        expect(prompt).not.toMatch(/expected|readingEdit|thinkingEdit|作者须在截稿前/)
+        samples.push(prompt)
+        return Response.json({
+          id: 'offline',
+          model: 'offline',
+          created: 1,
+          choices: [
+            { index: 0, finish_reason: 'stop', message: { role: 'assistant', content: '{}' } },
+          ],
+          usage: { prompt_tokens: 10, completion_tokens: 1, total_tokens: 11 },
+        })
+      },
+      record,
+      group,
+    )
+    expect(samples).toHaveLength(2)
+    for (const [row] of record.mock.calls.filter(([r]) => !r.event)) {
+      expect(row.match).toBe(false)
+      expect(row.receipts).toMatchObject([
+        { ms: expect.any(Number), thinking: group === 'thinkingEdit' },
+      ])
+    }
+  }
+  expect(inputs[0]).toEqual(inputs[1])
+})
+
 it('请求异常时停止，不自动重试', async () => {
   const request = vi.fn(async () => new Response('测试限流', { status: 429 }))
   const record = vi.fn()

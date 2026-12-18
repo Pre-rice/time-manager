@@ -147,7 +147,14 @@ export async function measure(
       messages.length === 0 &&
       (challenge.withdraw
         ? receipt.outcome.kind === 'preparation' && !receipt.outcome.reconfirm
-        : receipt.outcome.kind === 'narrow')
+        : receipt.outcome.kind === 'propose' &&
+          !!receipt.outcome.previous &&
+          (await confirmPreparation(
+            store,
+            owner,
+            { turn: 'revision', edition, limit, notify, proposal: receipt.outcome },
+            release,
+          )))
     messages.push(...(await advance()))
   }
   const { book } = await store.load(owner)

@@ -112,7 +112,6 @@ export function checkInText(q: CheckIn, title: string) {
 
 export type Outcome =
   | Proposal
-  | { kind: 'narrow' }
   | { kind: 'preparation'; stop: boolean; reconfirm?: true }
   | { kind: 'attribute'; key: string; selected: string | null; reply: string }
   | TimingChange
@@ -338,9 +337,19 @@ export async function interpret(
       return available
         ? { answer, matterId: matter.id, outcome: { ...d, original: turn.text, grant: available } }
         : { answer, outcome: invalid }
-    return hasPreparation
-      ? { answer, matterId: matter.id, outcome: d }
-      : { answer, outcome: invalid }
+    if (!hasPreparation || !preparation.originals?.length || grants.length !== 1)
+      return { answer, outcome: invalid }
+    return {
+      answer,
+      matterId: matter.id,
+      outcome: {
+        kind: 'propose',
+        notify: true,
+        grant: grants[0]!,
+        original: turn.text,
+        previous: preparation.originals,
+      },
+    }
   }
   if (d.kind === 'preparation') {
     if (!preparation || !turn.text.includes(d.quote)) return { answer, outcome: invalid }

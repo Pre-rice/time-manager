@@ -31,7 +31,6 @@ import {
   preparationYear,
 } from './preparation'
 import { requirements, amendments } from './requirements'
-
 import { reading } from './reading'
 
 const scenarios = {
@@ -43,6 +42,11 @@ const scenarios = {
   readingLab: reading.bind(null, 5),
   readingLabEdit: reading.bind(null, 6),
   readingWithdraw: reading.bind(null, 7),
+  readingVolunteer: reading.bind(null, 8),
+  thinkingEdit: reading.bind(null, 4),
+  thinkingLabEdit: reading.bind(null, 6),
+  thinkingWithdraw: reading.bind(null, 7),
+  thinkingVolunteer: reading.bind(null, 8),
   journey,
   scope,
   priorities,
@@ -195,6 +199,10 @@ export async function compare(
   record: (row: object) => void,
   experiment: (typeof experiments)[number] = 'original',
 ) {
+  const thinking = experiment.startsWith('thinking')
+  const paired =
+    thinking ||
+    ['readingEdit', 'readingLabEdit', 'readingWithdraw', 'readingVolunteer'].includes(experiment)
   let starts = 0
   const provider = createDeepSeek({
     apiKey,
@@ -212,13 +220,14 @@ export async function compare(
       model: provider('deepseek-flash'),
       system,
       prompt,
-      providerOptions: { deepseek: { thinking: { type: 'disabled' } } },
+      providerOptions: { deepseek: { thinking: { type: thinking ? 'enabled' : 'disabled' } } },
       maxRetries: 0,
-      maxOutputTokens: 384,
+      maxOutputTokens: paired ? 1536 : 384,
       abortSignal: AbortSignal.timeout(30000),
     })
     receipt = {
       ms: Math.round(performance.now() - start),
+      thinking,
       model: result.response.modelId,
       usage: result.usage,
       finish: result.finishReason,

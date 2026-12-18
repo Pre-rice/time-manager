@@ -431,7 +431,16 @@ describe.skipIf(!local)('隔离库的约定、唤醒与回执', () => {
         follow: { kind: 'narrow' },
       }),
     )
-    expect(edit.outcome.kind).toBe('narrow')
+    if (edit.outcome.kind !== 'propose' || !edit.outcome.previous) throw Error('缺修订提议')
+    expect(await store.due(release)).not.toContain(owner)
+    expect(
+      await confirmPreparation(
+        store,
+        owner,
+        { turn: 'narrow', proposal: edit.outcome, edition: '春季学期', notify: true, limit: 3 },
+        release - 1,
+      ),
+    ).toBe(true)
     expect(await store.due(release - 1)).not.toContain(owner)
     expect(await store.due(release)).toContain(owner)
     expect(await scan(release)).toContain(tag)
