@@ -4,6 +4,7 @@ import { active, blocked, followUp } from './actions'
 import { selectRequirements } from './criteria'
 import { readTogether, selectExcerpts, verified, type Reading } from './reading'
 import { conditions, type Proposal } from './mandate'
+import { remainingStatement } from './openMandates'
 import type { Ask } from './agreements'
 import type { Book, Store } from './durable'
 
@@ -28,6 +29,7 @@ type Step =
   | { kind: 'end'; reason: string }
 
 export type Preparation = {
+  hold?: string
   confirmation?: string
   mandate?: string[]
   reading?: Reading
@@ -99,7 +101,7 @@ export async function confirmPreparation(
     !Number.isSafeInteger(limit) ||
     limit <= 0 ||
     typeof notify !== 'boolean' ||
-    proposal.original !== receipt.turn.text ||
+    proposal.original !== remainingStatement(receipt.turn.text, receipt.controls) ||
     !proposal.original.trim() ||
     (notify && proposal.notify !== true) ||
     (proposal.previous &&
@@ -118,7 +120,7 @@ export async function confirmPreparation(
     )
   )
     return false
-  const original = proposal.previous?.[0] ?? receipt.turn.text
+  const original = proposal.previous?.[0] ?? proposal.original
   const waiting = proposal.previous && prior?.step.kind === 'paused' ? prior.step.read : undefined
   const job: Preparation = {
     confirmation: turn,
@@ -129,7 +131,7 @@ export async function confirmPreparation(
     edition,
     limit,
     notify,
-    mandate: [...(proposal.previous ?? []), receipt.turn.text],
+    mandate: [...(proposal.previous ?? []), proposal.original],
     decisions: prior?.decisions ?? 0,
     next: waiting ? Math.max(now, prior!.next) : now,
     step: waiting ?? { kind: 'decide' },
@@ -149,6 +151,7 @@ function* scheduled(book: Book) {
   if (!book.prefs.allowed || book.inbox.length) return
   for (const job of book.preparations ?? []) {
     if (
+      job.hold ||
       job.step.kind === 'end' ||
       job.step.kind === 'paused' ||
       !job.original.trim() ||
@@ -371,6 +374,7 @@ export async function prepare(
       b.facts.owner !== owner ||
       b.state.owner !== owner ||
       !b.prefs.allowed ||
+      p.hold ||
       b.inbox.length ||
       at >= expires ||
       (p.notify && !job.notify) ||

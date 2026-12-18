@@ -33,8 +33,17 @@ import {
 import { requirements, amendments } from './requirements'
 import { reading } from './reading'
 import { mixedWeek } from './mixedWeek'
+import { handoff, omitted, openConversation, separate } from './openConversation'
 
 const scenarios = {
+  omitted,
+  thinkingOmitted: omitted,
+  openCheckIn: separate,
+  thinkingOpenCheckIn: separate,
+  handoff,
+  thinkingHandoff: handoff,
+  openConversation,
+  thinkingOpenConversation: openConversation,
   mixedControl: mixedWeek.bind(null, 0),
   mixedContext: mixedWeek.bind(null, 1),
   mixedContrast: mixedWeek.bind(null, 2),
@@ -209,6 +218,10 @@ export async function compare(
   const thinking = experiment.startsWith('thinking')
   const paired =
     thinking ||
+    experiment === 'openConversation' ||
+    experiment === 'handoff' ||
+    experiment === 'omitted' ||
+    experiment === 'openCheckIn' ||
     ['mixedControl', 'mixedContext', 'mixedContrast'].includes(experiment) ||
     ['readingEdit', 'readingLabEdit', 'readingWithdraw', 'readingVolunteer'].includes(experiment)
   let starts = 0

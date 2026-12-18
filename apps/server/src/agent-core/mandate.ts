@@ -57,6 +57,24 @@ export function conditions(job: Preparation) {
   return undefined
 }
 
+// 停查、仅取消联系、暂停等完整重述，均不能让旧的待发结论继续生效。
+export function restrict(job: Preparation, change: '停止准备' | '只查不说' | '修订条件') {
+  delete job.hold
+  if (change === '修订条件') {
+    delete job.reading
+    job.step = { kind: 'paused' }
+    return '准备已暂停。请重新说明想查什么、什么时候联系你。'
+  }
+  job.notify = false
+  if (change === '停止准备') {
+    job.step = { kind: 'end', reason: '本人已叫停' }
+    return '已停止查阅，不再主动转达。'
+  }
+  if (job.step.kind === 'share' || job.step.kind === 'verify')
+    job.step = { kind: 'end', reason: '保留资料，不主动联系' }
+  return job.step.kind === 'paused' ? '准备仍暂停，已取消主动转达。' : '保留准备，不再主动转达。'
+}
+
 // 模型可能把撤回当成收紧。先撤销待发结论，修订只有在本人确认后才能生效。
 export function suspendForRevision(job: Preparation, proposal: Proposal) {
   if (!job.notify) return '当前只保留资料，不会主动联系。'

@@ -143,6 +143,7 @@ export async function interpret(
   possible: Invitation[],
   previous?: Previous,
   preparing?: {
+    reviewed?: boolean
     matterId: string
     originals: string[] | undefined
     paused: boolean
@@ -190,7 +191,7 @@ export async function interpret(
       ? '按已有记录，' + detail + '没有查新。'
       : '现有记录里没有提交要求，我没有去查平台。'
   }
-  if (hasPreparation && matter) {
+  if (hasPreparation && matter && !preparation.reviewed) {
     const revision = await revisionOf(
       ask,
       matter.title,
@@ -430,14 +431,20 @@ function resolveChange(
   }
   if (!prefs.allowed) return { kind: 'denied', reply: '没有开启主动联系，这次没有安排询问。' }
   if (matter.done) return { kind: 'clarify', reply: '这件事已记为完成，还需要我再问吗？' }
-  if (prior && d.kind === 'ask')
-    return { kind: 'clarify', reply: '之前已经约好问一次了。你想改时间吗？原约定暂时保留。' }
   const terms =
     prior ??
     draft ??
     (d.kind === 'ask' ? { topic: d.topic, stop: d.stop, original: turn.text } : undefined)
   if (!terms) return { kind: 'clarify', reply: '还没有可以改时间的询问。你希望我到时问什么？' }
+  const duplicate =
+    prior && d.kind === 'ask'
+      ? ({
+          kind: 'clarify',
+          reply: '之前已经约好问一次了。你想改时间吗？原约定暂时保留。',
+        } as const)
+      : undefined
   function needTime(reason: string): Outcome {
+    if (duplicate) return duplicate
     return prior
       ? { kind: 'clarify', pause: prior.id, reply: '原时段先不问了。' + reason }
       : { kind: 'clarify', draft: terms!, reply: '还没安排。' + reason }
@@ -478,6 +485,10 @@ function resolveChange(
   )
     return needTime('这个时间没有可用时段。你希望我什么时候问？')
   const end = Math.min(matter.due ?? slot.end, slot.end)
+  // 本人重申同一个问题和时段时，沿用已核实的约定，不创建第二次询问。
+  if (prior && !prior.needsTime && prior.start === slot.start && prior.end === end)
+    return { kind: 'none', reply: '「' + matter.title + '」按原约定问一次。' }
+  if (duplicate) return duplicate
   if (slot.start >= end) return needTime('到那时已经过了截止时间。要提前问吗？')
   if (
     (facts.quietUntil ?? 0) >= end ||

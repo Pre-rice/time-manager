@@ -7,7 +7,8 @@ import { interpret, type CheckIn, type Outcome, type Preferences } from './check
 import { candidates, references, resolveReference } from './references'
 import { review, settle } from './review'
 import { enabled, overviewTurn, type Overview } from './overview'
-import { conditions, suspendForRevision } from './mandate'
+import { openMandates, remainingStatement, type Control } from './openMandates'
+import { conditions, restrict, suspendForRevision } from './mandate'
 import {
   readyShares,
   nextPreparation,
@@ -46,6 +47,7 @@ type Incoming = {
   quoted?: { matterId: string; text: string }
 }
 type Receipt = Incoming & {
+  controls?: Control[]
   proposalVersion?: number
   outcome: Outcome
   stopped?: CheckIn
@@ -131,6 +133,39 @@ function addressed(first: Incoming, job: Preparation, version: number) {
   )
 }
 
+// 先核对整组身份再一起生效。暂缓不会丢掉待发资料，也不重置查阅预算。
+function applyControls(book: Book, first: Incoming, controls: Control[]) {
+  const jobs = controls.map((c) =>
+    book.preparations?.find(
+      (p) =>
+        p.matterId === c.matterId &&
+        p.grant === c.grant &&
+        p.confirmation === c.confirmation &&
+        p.step.kind !== 'end',
+    ),
+  )
+  if (jobs.some((j) => !j || !addressed(first, j, book.facts.version)))
+    throw Error('委托已经变化，消息仍待判断')
+  const replies: string[] = []
+  const options: string[] = []
+  for (const [i, c] of controls.entries()) {
+    const job = jobs[i]!
+    if (c.action === '指向不明') {
+      job.hold = first.turn.id
+      options.push('「' + c.title + '」')
+      continue
+    }
+    if (c.action === '解除暂缓') delete job.hold
+    else replies.push('「' + c.title + '」' + restrict(job, c.action))
+  }
+  if (options.length)
+    replies.push(
+      '你想让我停止查哪一项？' + options.join('、') + '。说清楚前，我先不查也不主动转达这些资料。',
+    )
+  book.facts.version++
+  return replies.join('\n')
+}
+
 function apply(book: Book, outcome: Outcome, first: Incoming, now: number, matterId?: string) {
   const { facts, prefs } = book
   if (outcome.kind === 'propose') {
@@ -160,25 +195,9 @@ function apply(book: Book, outcome: Outcome, first: Incoming, now: number, matte
       book.preparations?.filter((p) => p.matterId === matterId && p.step.kind !== 'end') ?? []
     if (!jobs.length || !jobs.every((p) => addressed(first, p, facts.version)))
       return '准备记录有变化，未改动。'
-    if (outcome.reconfirm) {
-      facts.version++
-      for (const p of jobs) {
-        delete p.reading
-        p.step = { kind: 'paused' }
-      }
-      return '我没能确定新的范围，已暂停这件事的准备。请重新说明想查什么、什么时候联系你。'
-    }
-    for (const p of jobs) {
-      p.notify = false
-      if (outcome.stop) p.step = { kind: 'end', reason: '本人已叫停' }
-      else if (p.step.kind === 'share' || p.step.kind === 'verify')
-        p.step = { kind: 'end', reason: '保留资料，不主动联系' }
-    }
     facts.version++
-    if (outcome.stop) return '已停止这件事的资料准备，不会再查或主动转达。'
-    return jobs.some((p) => p.step.kind === 'paused')
-      ? '准备仍暂停，已取消主动转达。'
-      : '保留准备，不再主动转达。'
+    const change = outcome.reconfirm ? '修订条件' : outcome.stop ? '停止准备' : '只查不说'
+    return jobs.map((j) => restrict(j, change))[0]!
   }
   if (outcome.kind === 'attribute') {
     const s = related(book, { ...first.turn, replyToSignal: outcome.key }, now)
@@ -356,18 +375,21 @@ async function enqueue(store: Store, turn: Turn, now: number) {
   throw new Error('记录持续变化，本次消息尚未收下')
 }
 
-async function understandTurn(before: Book, first: Incoming, now: number, ask: Ask) {
+async function understandTurn(
+  before: Book,
+  first: Incoming,
+  now: number,
+  ask: Ask,
+): Promise<Awaited<ReturnType<typeof interpret>> & { controls?: Control[] }> {
   const turn = first.turn
   // 抵达之后插入的提醒不能倒过来改变本句承接的话题。
   const contactCount = first.contactsAtArrival ?? before.state.contacts.length
   const last = before.receipts.at(-1)
   const lastInvitation = last?.outcome.kind === 'timing' ? last.outcome.invitation : undefined
+  const sameConversation =
+    !first.quoted && !!turn.conversation?.trim() && last?.turn.conversation === turn.conversation
   const previous =
-    !first.quoted &&
-    turn.conversation?.trim() &&
-    last?.turn.conversation === turn.conversation &&
-    last.matterId &&
-    last.contactCount === contactCount
+    sameConversation && last.matterId && last.contactCount === contactCount
       ? {
           ...(last.outcome.kind === 'timing' &&
             last.outcome.rule &&
@@ -390,27 +412,72 @@ async function understandTurn(before: Book, first: Incoming, now: number, ask: A
       : undefined)
   const pending = before.facts.pendingTimings?.find((p) => p.turn === questionId)
   const resolution = pending && resolveReference(before.facts, possible, turn, now, pending)
-  return first.signal
-    ? await resolveSignal(before, { ...turn, replyToSignal: first.signal }, now, ask)
-    : resolution
-      ? { answer: '', ...resolution }
-      : await interpret(
-          before.facts,
-          before.prefs,
-          first.at,
-          statement(first),
-          ask,
-          possible,
-          previous,
-          before.preparations
-            ?.filter((p) => p.step.kind !== 'end')
-            .map((p) => ({
-              matterId: p.matterId,
-              paused: p.step.kind === 'paused',
-              originals: conditions(p),
-              notify: p.notify,
-            })),
+  if (first.signal) return resolveSignal(before, { ...turn, replyToSignal: first.signal }, now, ask)
+  if (resolution) return { answer: '', ...resolution }
+  let controls: Control[] | undefined
+  const request = statement(first)
+  if (
+    !first.quoted &&
+    !turn.focus &&
+    !turn.replyToTiming &&
+    before.preparations?.some((j) => j.step.kind !== 'end' && j.step.kind !== 'paused')
+  ) {
+    const zone = createBusinessTimeZone(before.prefs.timeZone)
+    const day = (at: number) => zone.format(new Date(at * 60000)).slice(0, 10)
+    const sameDay = sameConversation && last.at <= first.at && day(last.at) === day(first.at)
+    // 单独插入的其他作业改期没有提问，不妨碍本人点名选择。省略对象则不能沿用上文。
+    const question =
+      sameDay &&
+      last.controls?.some((c) => c.action === '指向不明') &&
+      before.state.contacts
+        .slice(last.contactCount, contactCount)
+        .every(
+          (c) =>
+            c.alert && c.subjects.every((s) => !last.controls?.some((o) => o.matterId === s.id)),
         )
+        ? last
+        : undefined
+    controls = await openMandates(
+      before,
+      turn,
+      ask,
+      sameDay ? previous?.matterId : undefined,
+      question,
+    )
+    const rest = remainingStatement(turn.text, controls)
+    if (!controls || rest === undefined)
+      return {
+        answer: '',
+        outcome: { kind: 'invalid', reply: '这条消息已经收到，但没能核对委托。资料准备已暂缓。' },
+      }
+    request.text = rest
+    if (!rest && controls.length)
+      return {
+        answer: '',
+        controls,
+        ...(controls.length === 1 && { matterId: controls[0]!.matterId }),
+        outcome: { kind: 'none', reply: '' },
+      }
+  }
+  const parsed = await interpret(
+    before.facts,
+    before.prefs,
+    first.at,
+    request,
+    ask,
+    possible,
+    previous,
+    before.preparations
+      ?.filter((p) => p.step.kind !== 'end')
+      .map((p) => ({
+        matterId: p.matterId,
+        reviewed: !!controls,
+        paused: p.step.kind === 'paused',
+        originals: conditions(p),
+        notify: p.notify,
+      })),
+  )
+  return controls?.length ? { ...parsed, controls } : parsed
 }
 
 export async function receive(store: Store, input: Turn, now: number, ask: Ask) {
@@ -436,10 +503,18 @@ export async function receive(store: Store, input: Turn, now: number, ask: Ask) 
     if (saved) return saved
     if (book.inbox[0]?.turn.id !== id) throw stale()
     if (book.facts.version !== before.facts.version) {
+      const outcome = decision.outcome
+      // 普通对话若仅需澄清，且不改变约定，不让无关的更新阻断已核对的撤回。
+      const asking =
+        decision.controls?.length &&
+        outcome.kind === 'clarify' &&
+        !outcome.questionFor &&
+        !outcome.pause &&
+        !outcome.draft
       if (
         !first.preparations?.length ||
         first.signal ||
-        !['preparation', 'propose', 'none', 'invalid'].includes(decision.outcome.kind)
+        (!asking && !['preparation', 'propose', 'none', 'invalid', 'date'].includes(outcome.kind))
       )
         throw stale()
       const latest = await understandTurn(book, first, now, async (s, i) => {
@@ -462,10 +537,15 @@ export async function receive(store: Store, input: Turn, now: number, ask: Ask) 
     const original = before.facts.checkIns?.find((q) => q.matterId === decision.matterId)
     if (original && !book.facts.checkIns?.some((q) => q.id === original.id))
       throw new Error('原询问已经失效，消息仍待判断')
+    const controls = decision.controls
+
     book.inbox.shift()
     const version = book.facts.version
+    const answer = apply(book, outcome, first, now, decision.matterId)
+    const changed = controls?.length ? applyControls(book, first, controls) : ''
     const receipt: Receipt = {
       ...first,
+      ...(controls?.length && { controls }),
       ...(original &&
         (outcome.kind === 'answered' ||
           (outcome.kind === 'stop' && outcome.basis !== 'cancel')) && {
@@ -474,11 +554,14 @@ export async function receive(store: Store, input: Turn, now: number, ask: Ask) 
       contactCount: book.state.contacts.length,
       ...(decision.matterId && { matterId: decision.matterId }),
       outcome,
-      reply: [decision.answer, apply(book, outcome, first, now, decision.matterId)]
-        .filter(Boolean)
-        .join('\n'),
+      reply: [decision.answer, changed, answer].filter(Boolean).join('\n'),
     }
-    if (outcome.kind === 'propose' && outcome.previous && book.facts.version === version + 1)
+    // 同一句话撤回旧委托并提出另一项时，确认依据也包含刚刚生效的撤回。
+    if (
+      outcome.kind === 'propose' &&
+      ((outcome.previous && book.facts.version === version + 1) ||
+        (!outcome.previous && controls?.length && first.version === version))
+    )
       receipt.proposalVersion = book.facts.version
     delete receipt.preparations
     delete receipt.contactsAtArrival

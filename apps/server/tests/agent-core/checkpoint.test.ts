@@ -10,7 +10,8 @@ import { accept, message, fresh, monday, evening } from './direct'
 import { courses, morning } from './dialogue'
 import { advance, late, project } from './conditions'
 import { ordinary } from './overview'
-import { equipment, release, reservation } from './preparation'
+import { cameraChoice, equipment, release, reservation } from './preparation'
+import { pair } from './openConversation'
 import { checkpoint } from './checkpoint'
 import { arrange, night, warning } from './night'
 import { outstanding } from '../../src/agent-core/commitments'
@@ -386,6 +387,35 @@ describe.skipIf(!local)('隔离库的约定、唤醒与回执', () => {
     const b = (await store.load(owner)).book
     expect(b.overview!.attempts.map((a) => a.at)).toEqual([first, last])
     expect(b.state.contacts).toHaveLength(2)
+  }, 30000)
+  it('重启后仍等待本人选定，改口只解除另一份委托的暂缓，竞争扫描只查一次', async () => {
+    const owner = 'open-question'
+    const { store } = db
+    await db.seed(pair(owner))
+    const turn = { owner, conversation: 'main', id: 'unclear', text: '那个不用查了' }
+    const ask = async () => ({
+      items: [1, 2].map((id) => ({ id, change: '指向不明', quote: turn.text })),
+    })
+    const first = await receive(store, turn, release - 1, ask)
+    expect(first.reply).toContain('冬令营')
+    const tag = '模拟查阅 ' + owner
+    expect(await restart(release, 'prepare')).not.toContain(tag)
+    const selected = { ...turn, id: 'choice', text: '冬令营' }
+    const choose = () =>
+      receive(store, selected, release, async () => {
+        throw Error('标题短答无需再次判断')
+      })
+    const [a, b] = await Promise.all([choose(), choose()])
+    expect(a.reply).toContain('已停止')
+    expect(b.reply).toBe(a.reply)
+    const race = await Promise.all([restart(release, 'prepare'), restart(release, 'prepare')])
+    expect(race.flat().filter((t) => t === tag)).toHaveLength(1)
+    const { book } = await store.load(owner)
+    expect(book.state.readings.map((r) => r.matterId)).toEqual(['project'])
+    expect(book.preparations![1]!.step.kind).toBe('end')
+    await wake(store, owner, release + 1, cameraChoice)
+    expect(await wake(store, owner, release + 2)).toContain(reservation)
+    expect(await store.due(release + 3)).not.toContain(owner)
   }, 30000)
   it('两进程争用公开资料，次日从库内接续，资料与模拟转达各存一份', async () => {
     const owner = 'prepare'
