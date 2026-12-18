@@ -32,8 +32,15 @@ import {
 } from './preparation'
 import { requirements, amendments } from './requirements'
 import { reading } from './reading'
+import { mixedWeek } from './mixedWeek'
 
 const scenarios = {
+  mixedControl: mixedWeek.bind(null, 0),
+  mixedContext: mixedWeek.bind(null, 1),
+  mixedContrast: mixedWeek.bind(null, 2),
+  thinkingMixedControl: mixedWeek.bind(null, 0),
+  thinkingMixedContext: mixedWeek.bind(null, 1),
+  thinkingMixedContrast: mixedWeek.bind(null, 2),
   readingPaper: reading.bind(null, 0),
   readingYear: reading.bind(null, 1),
   readingDisplay: reading.bind(null, 2),
@@ -202,6 +209,7 @@ export async function compare(
   const thinking = experiment.startsWith('thinking')
   const paired =
     thinking ||
+    ['mixedControl', 'mixedContext', 'mixedContrast'].includes(experiment) ||
     ['readingEdit', 'readingLabEdit', 'readingWithdraw', 'readingVolunteer'].includes(experiment)
   let starts = 0
   const provider = createDeepSeek({

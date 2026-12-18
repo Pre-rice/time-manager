@@ -1,3 +1,5 @@
+import { z } from 'zod'
+import type { Ask } from './agreements'
 import type { Snapshot } from './actions'
 import type { Preparation } from './preparation'
 
@@ -7,6 +9,40 @@ export type Proposal = {
   previous?: string[]
   notify: boolean
   grant: Snapshot['grants'][number]
+}
+
+const revision = z.strictObject({
+  change: z.enum(['停止准备', '只查不说', '追加限制', '重新确认', '没有改变']),
+  quote: z.string().trim().min(1),
+  date: z.boolean().optional(),
+})
+
+// 对已生效的委托单独判断。通用对话中的“无跟进”不能隐式续用查阅和联系许可。
+export async function revisionOf(
+  ask: Ask,
+  title: string,
+  originals: string[] | undefined,
+  notify: boolean,
+  text: string,
+) {
+  const raw = await ask(
+    `你正在按本人的委托准备资料。只判断这次发言对你接下来查阅、主动联系本人的许可有什么影响。以本人现在的决定为准，分清别人的话、假设和本人的意愿。
+只输出 JSON {"change":"决定","quote":"本次发言中支持判断的连续原话"}。
+停止准备：本人放弃了此事或不再让你查。
+只查不说：本人取消主动联系，或只让保留资料。
+追加限制：本人仍要主动联系，只增加了必须同时满足的条件。
+重新确认：本人想替换、放宽条件或改动含义不清。
+没有改变：明确照旧，或说的是别的事、单纯提问、假设或转述。
+若本人同时询问这件事已有的应交日期，可加 "date":true。`,
+    JSON.stringify({
+      当前事项: title,
+      当前准备的本人交代: originals,
+      允许有条件主动联系: notify,
+      本人这次说: text,
+    }),
+  )
+  const result = revision.safeParse(raw).data
+  return result && text.includes(result.quote) ? result : undefined
 }
 
 // 只接受按顺序保存的完整交代。旧版拆分记录不能被误当成已复核的新委托。

@@ -382,9 +382,8 @@ it('同刻先履行询问，不能因准备提前或推迟本人约定', async (
 
 const turn = { id: 'change', owner, focus: 'project', text: '不报了，不用查了' }
 const change = (stop: boolean, quote = turn.text) => ({
-  date: false,
-  scope: 'current',
-  follow: { kind: 'preparation', change: stop ? '停止准备' : '只查不说', quote },
+  change: stop ? '停止准备' : '只查不说',
+  quote,
 })
 it('收下改口就暂停。只停止本人所指的准备，不影响另一项，迟到的响应无效', async () => {
   const b = project()
@@ -447,10 +446,14 @@ it('不能用编造的引语停止工作，保留待处理消息，恢复后按�
   const result = await receive(store, quoted, monday, async () => change(true))
   expect(result.outcome.kind).toBe('invalid')
   expect(wakeAt(await saved(store))).toBeNull()
-  await receive(store, quoted, monday + 1, async () => ({
-    date: false,
-    scope: 'other',
-    follow: { kind: 'none' },
-  }))
+  await receive(store, quoted, monday + 1, async (_, i) =>
+    JSON.parse(i).当前准备的本人交代
+      ? { change: '没有改变', quote: quoted.text }
+      : {
+          date: false,
+          scope: 'other',
+          follow: { kind: 'none' },
+        },
+  )
   expect(await run(store)).toHaveLength(1)
 })

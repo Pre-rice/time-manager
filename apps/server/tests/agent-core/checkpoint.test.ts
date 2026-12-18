@@ -16,7 +16,7 @@ import { arrange, night, warning } from './night'
 import { outstanding } from '../../src/agent-core/commitments'
 import { paper } from './priorities'
 import { at, period } from './week'
-import { blank, assessment, task, coverage, feed } from './evidence'
+import { blank, assessment, task, coverage, feed, sample } from './evidence'
 import { first as bulletin, updated, listening, prepare, literature } from './attribution'
 import { matterId } from '../../src/agent-core/evidence'
 
@@ -426,9 +426,8 @@ describe.skipIf(!local)('隔离库的约定、唤醒与回执', () => {
       { id: 'narrow', owner, focus, text: '还得是需要亲自到场的才找我。' },
       release - 1,
       async () => ({
-        scope: 'current',
-        date: false,
-        follow: { kind: 'narrow' },
+        change: '追加限制',
+        quote: '还得是需要亲自到场的才找我',
       }),
     )
     if (edit.outcome.kind !== 'propose' || !edit.outcome.previous) throw Error('缺修订提议')
@@ -445,7 +444,20 @@ describe.skipIf(!local)('隔离库的约定、唤醒与回执', () => {
     expect(await store.due(release)).toContain(owner)
     expect(await scan(release)).toContain(tag)
     await scan(release + 1)
-    expect((await race(release + 2)).filter((t) => t.includes(reservation))).toHaveLength(1)
+    // 材料已经核实，模拟另一个进程在转达前送来改期，再同时争用两个已到点的承诺。
+    for (const event of [task, sample, coverage]) await feed(store, event, release + 1, owner)
+    await feed(
+      store,
+      { ...sample, revision: 2, checked: release + 2, due: at(2, 18) },
+      release + 2,
+      owner,
+    )
+    const combined = (await race(release + 2)).filter(
+      (t) => t.includes(reservation) || t.includes('12-15 18:00'),
+    )
+    expect(combined).toHaveLength(1)
+    expect(combined[0]).toContain(reservation)
+    expect(combined[0]).toMatch(/12-15 18:00[\s\S]*短片拍摄/)
     expect(await store.due(release + 4)).not.toContain(owner)
     const { book } = await store.load(owner)
     expect(book.state.readings.map((r) => r.at)).toEqual([monday + 1, release])
@@ -454,6 +466,8 @@ describe.skipIf(!local)('隔离库的约定、唤醒与回执', () => {
       '我是组长。查查借相机的规定，有要提前办的事就说。',
       '还得是需要亲自到场的才找我。',
     ])
-    expect(book.state.contacts).toHaveLength(1)
+    expect(book.state.contacts).toHaveLength(2)
+    expect(book.state.contacts[0]?.alert).toBeTruthy()
+    expect(book.preparations![0]!.step).toMatchObject({ reason: '已模拟联系' })
   }, 30000)
 })

@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util'
 import { createBusinessTimeZone } from '@tm/shared'
 import type { Ask } from './agreements'
 import { outstanding, type Exchange } from './commitments'
@@ -7,7 +8,13 @@ import { candidates, references, resolveReference } from './references'
 import { review, settle } from './review'
 import { enabled, overviewTurn, type Overview } from './overview'
 import { conditions, suspendForRevision } from './mandate'
-import { nextPreparation, prepare, type Preparation, type ReadPublic } from './preparation'
+import {
+  readyShares,
+  nextPreparation,
+  prepare,
+  type Preparation,
+  type ReadPublic,
+} from './preparation'
 import { deliberate } from './deliberate'
 import { remainingWork } from './availability'
 import { nextCheck, type School } from './evidence'
@@ -30,6 +37,8 @@ export type Turn = Exchange & {
   replyToSignal?: string
 }
 type Incoming = {
+  contactsAtArrival?: number
+  preparations?: { grant: string; matterId: string; confirmation?: string }[]
   signal?: string
   turn: Turn
   at: number
@@ -37,6 +46,7 @@ type Incoming = {
   quoted?: { matterId: string; text: string }
 }
 type Receipt = Incoming & {
+  proposalVersion?: number
   outcome: Outcome
   stopped?: CheckIn
   reply: string
@@ -112,6 +122,15 @@ function statement({ turn, quoted }: Incoming) {
   return { id, text, ...(conversation && { conversation }), ...(focus && { focus }) }
 }
 
+// 收件之后发生的其他事项变化不能使撤回失效。旧消息也不能用来修改后来确认的新委托。
+function addressed(first: Incoming, job: Preparation, version: number) {
+  if (!first.preparations) return first.version === version
+  return first.preparations.some(
+    (p) =>
+      p.grant === job.grant && p.matterId === job.matterId && p.confirmation === job.confirmation,
+  )
+}
+
 function apply(book: Book, outcome: Outcome, first: Incoming, now: number, matterId?: string) {
   const { facts, prefs } = book
   if (outcome.kind === 'propose') {
@@ -119,7 +138,7 @@ function apply(book: Book, outcome: Outcome, first: Incoming, now: number, matte
       (p) => p.grant === outcome.grant.id && p.step.kind !== 'paused',
     )
     if (outcome.previous) {
-      if (!active || active.step.kind === 'end' || first.version !== facts.version)
+      if (!active || active.step.kind === 'end' || !addressed(first, active, facts.version))
         return '准备记录有变化，未改动。'
       facts.version++
       return suspendForRevision(active, outcome)
@@ -139,7 +158,8 @@ function apply(book: Book, outcome: Outcome, first: Incoming, now: number, matte
   if (outcome.kind === 'preparation') {
     const jobs =
       book.preparations?.filter((p) => p.matterId === matterId && p.step.kind !== 'end') ?? []
-    if (!jobs.length || first.version !== facts.version) return '准备记录有变化，未改动。'
+    if (!jobs.length || !jobs.every((p) => addressed(first, p, facts.version)))
+      return '准备记录有变化，未改动。'
     if (outcome.reconfirm) {
       facts.version++
       for (const p of jobs) {
@@ -314,7 +334,16 @@ async function enqueue(store: Store, turn: Turn, now: number) {
       throw new Error('无法核对所回复的邀请问题')
     const quoted = quotedQuestion(book, turn, now)
     const signal = turn.replyToSignal ?? adjacentSignal(book, turn, now)
+    const preparations = book.preparations
+      ?.filter((p) => p.step.kind !== 'end')
+      .map(({ grant, matterId, confirmation }) => ({
+        grant,
+        matterId,
+        ...(confirmation && { confirmation }),
+      }))
     book.inbox.push({
+      ...(preparations?.length && { preparations }),
+      ...(turn.conversation && { contactsAtArrival: book.state.contacts.length }),
       turn,
       at: now,
       version: book.facts.version,
@@ -327,15 +356,10 @@ async function enqueue(store: Store, turn: Turn, now: number) {
   throw new Error('记录持续变化，本次消息尚未收下')
 }
 
-export async function receive(store: Store, input: Turn, now: number, ask: Ask) {
-  const turn = structuredClone(input)
-  const { owner, id, text } = turn
-  if (!owner.trim() || !id.trim() || !text.trim()) throw new Error('本人消息无效')
-  const before = await enqueue(store, turn, now)
-  const prior = existing(before, turn)
-  if (prior) return prior
-  const first = before.inbox[0]!
-  if (first.turn.id !== id) throw new Error('消息已保存，需先处理此前的交代')
+async function understandTurn(before: Book, first: Incoming, now: number, ask: Ask) {
+  const turn = first.turn
+  // 抵达之后插入的提醒不能倒过来改变本句承接的话题。
+  const contactCount = first.contactsAtArrival ?? before.state.contacts.length
   const last = before.receipts.at(-1)
   const lastInvitation = last?.outcome.kind === 'timing' ? last.outcome.invitation : undefined
   const previous =
@@ -343,7 +367,7 @@ export async function receive(store: Store, input: Turn, now: number, ask: Ask) 
     turn.conversation?.trim() &&
     last?.turn.conversation === turn.conversation &&
     last.matterId &&
-    last.contactCount === before.state.contacts.length
+    last.contactCount === contactCount
       ? {
           ...(last.outcome.kind === 'timing' &&
             last.outcome.rule &&
@@ -361,14 +385,12 @@ export async function receive(store: Store, input: Turn, now: number, ask: Ask) 
   const possible = candidates(before, first.at)
   const questionId =
     turn.replyToTiming ??
-    (!first.quoted &&
-    last?.outcome.kind === 'clarify' &&
-    last.contactCount === before.state.contacts.length
+    (!first.quoted && last?.outcome.kind === 'clarify' && last.contactCount === contactCount
       ? (last.outcome.questionFor?.turn ?? last.outcome.repeat)
       : undefined)
   const pending = before.facts.pendingTimings?.find((p) => p.turn === questionId)
   const resolution = pending && resolveReference(before.facts, possible, turn, now, pending)
-  const decision = first.signal
+  return first.signal
     ? await resolveSignal(before, { ...turn, replyToSignal: first.signal }, now, ask)
     : resolution
       ? { answer: '', ...resolution }
@@ -386,15 +408,47 @@ export async function receive(store: Store, input: Turn, now: number, ask: Ask) 
               matterId: p.matterId,
               paused: p.step.kind === 'paused',
               originals: conditions(p),
+              notify: p.notify,
             })),
         )
-  // 不持锁等待模型。允许其他消息排队、其他事项到点，事实变更则必须重新判断。
+}
+
+export async function receive(store: Store, input: Turn, now: number, ask: Ask) {
+  const turn = structuredClone(input)
+  const { owner, id, text } = turn
+  if (!owner.trim() || !id.trim() || !text.trim()) throw new Error('本人消息无效')
+  const before = await enqueue(store, turn, now)
+  const prior = existing(before, turn)
+  if (prior) return prior
+  const first = before.inbox[0]!
+  if (first.turn.id !== id) throw new Error('消息已保存，需先处理此前的交代')
+  // 资料更新期间只复用完全相同的模型输入，指向、权限和最终动作仍从最新记录重新计算。
+  const answers = new Map<string, unknown>()
+  const decision = await understandTurn(before, first, now, async (s, i) => {
+    const answer = await ask(s, i)
+    answers.set(JSON.stringify([s, i]), answer)
+    return answer
+  })
+  const stale = () => new Error('期间记录已变化，消息仍待判断')
   for (let i = 0; i < 3; i++) {
     const { book, revision } = await read(store, owner, now)
     const saved = existing(book, turn)
     if (saved) return saved
-    if (book.facts.version !== before.facts.version || book.inbox[0]?.turn.id !== id)
-      throw new Error('期间记录已变化，消息仍待判断')
+    if (book.inbox[0]?.turn.id !== id) throw stale()
+    if (book.facts.version !== before.facts.version) {
+      if (
+        !first.preparations?.length ||
+        first.signal ||
+        !['preparation', 'propose', 'none', 'invalid'].includes(decision.outcome.kind)
+      )
+        throw stale()
+      const latest = await understandTurn(book, first, now, async (s, i) => {
+        const key = JSON.stringify([s, i])
+        if (!answers.has(key)) throw stale()
+        return answers.get(key)
+      })
+      if (!isDeepStrictEqual(latest, decision)) throw stale()
+    }
     const outcome = applicable(book, first, now, decision.outcome)
     // 结构损坏和模型不可用一样，不能当成「本人没有改口」。保留队首和上轮话题，显式恢复。
     if (outcome.kind === 'invalid') {
@@ -409,6 +463,7 @@ export async function receive(store: Store, input: Turn, now: number, ask: Ask) 
     if (original && !book.facts.checkIns?.some((q) => q.id === original.id))
       throw new Error('原询问已经失效，消息仍待判断')
     book.inbox.shift()
+    const version = book.facts.version
     const receipt: Receipt = {
       ...first,
       ...(original &&
@@ -423,6 +478,10 @@ export async function receive(store: Store, input: Turn, now: number, ask: Ask) 
         .filter(Boolean)
         .join('\n'),
     }
+    if (outcome.kind === 'propose' && outcome.previous && book.facts.version === version + 1)
+      receipt.proposalVersion = book.facts.version
+    delete receipt.preparations
+    delete receipt.contactsAtArrival
     book.receipts.push(receipt)
     schedule(book, now, true)
     if (await store.save(owner, revision, book)) return receipt
@@ -572,6 +631,19 @@ export async function wake(
   return runWake(store, owner, now, ask, clock, lookup, true, readPublic)
 }
 
+// 同一时刻先列到期约定，再附上已核对的资料。各项各记依据，一次竞争写入只返回一条消息。
+function deliver(book: Book, state: State, facts: Snapshot, now: number) {
+  const shares = readyShares(book, now)
+  if (!shares.length) return settle(state, facts, now, new Map())
+  const parts = shares.map((s) => s.part)
+  const pending = state.pending
+    ? { ...state.pending, rest: [...(state.pending.rest ?? []), ...parts] }
+    : { action: parts[0]!, rest: parts.slice(1), expires: now + 1 }
+  const result = settle({ ...state, pending }, facts, now, new Map())
+  if (result.message) for (const { job } of shares) job.step = { kind: 'end', reason: '已模拟联系' }
+  return result
+}
+
 async function runWake(
   store: Store,
   owner: string,
@@ -585,8 +657,23 @@ async function runWake(
   const { revision, book } = await read(store, owner, now)
   // 先履行已到点的承诺。准备有自己的恢复时刻，不推进或顺延原定的回顾。
   const work = canRead && nextPreparation(book)
-  if (work && work.at <= now && (reviewAt(book) ?? Infinity) > now)
-    return prepare(store, revision, book, work.job, now, clock, ask, readPublic)
+  if (work && work.at <= now && (reviewAt(book) ?? Infinity) > now) {
+    if (work.job.step.kind !== 'share') {
+      await prepare(store, revision, book, work.job, now, clock, ask, readPublic)
+      return
+    }
+    if (book.state.pending) throw Error('不能接管其他待执行动作')
+    const at = clock()
+    if (!Number.isSafeInteger(at) || at < now) throw Error('准备时间无效')
+    const { state, message } = deliver(
+      book,
+      { ...book.state, version: book.facts.version },
+      book.facts,
+      at,
+    )
+    book.state.contacts = state.contacts
+    return (await store.save(owner, revision, book)) ? message : undefined
+  }
   const check = nextCheck(book, book.school?.asOf ?? now)
   const signal = pendingSignal(book)
   const due = canRead && ((check && check.at <= now) || (!check && signal))
@@ -655,7 +742,7 @@ async function runWake(
   if (!Number.isSafeInteger(at) || at < now) throw new Error('无效的执行时间')
   if (overview?.lost) return
   overview?.verify(turn.state, at)
-  const { state, message } = settle(turn.state, facts, at, new Map())
+  const { state, message } = deliver(book, turn.state, facts, at)
   book.state = state
   overview?.finish(state, at, message)
   schedule(book, at)

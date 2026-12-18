@@ -25,11 +25,7 @@ const proposal = (notify: boolean) => ({
   scope: 'current',
   follow: { kind: 'propose', notify },
 })
-const correction = {
-  date: false,
-  scope: 'current',
-  follow: { kind: 'narrow' },
-}
+const correction = { change: '追加限制', quote: edit.text }
 const load = async (store: Store) => (await store.load(owner)).book
 const job = async (store: Store) => (await load(store)).preparations![0]!
 function blank() {
@@ -198,9 +194,8 @@ it('不能表达改口时先暂停，重新确认后沿用已查原文和剩余�
   await advancePreparation(store, owner, choose, read, monday + 4)
   expect((await job(store)).step.kind).toBe('share')
   const result = await receive(store, edit, monday + 6, async () => ({
-    date: false,
-    scope: 'current',
-    follow: { kind: 'unsupported' },
+    change: '重新确认',
+    quote: edit.text,
   }))
   expect(result.reply).toContain('已暂停')
   expect(wakeAt(await load(store))).toBeNull()
@@ -250,7 +245,10 @@ it('撤回转达被误判成新增限制时，旧提醒取消，不能由模型�
   await advancePreparation(store, owner, choose, readGuide, monday + 4)
   expect((await job(store)).step.kind).toBe('share')
   const text = '可以继续查，查到留着就好，不要主动来找我。'
-  const receipt = await receive(store, { ...edit, text }, release, async () => correction)
+  const receipt = await receive(store, { ...edit, text }, release, async () => ({
+    ...correction,
+    quote: text,
+  }))
   if (receipt.outcome.kind !== 'propose') throw Error('未复现收紧误判')
   expect(receipt.outcome.previous).toEqual([request.text])
   expect(receipt.reply).toContain('暂停')
@@ -292,9 +290,8 @@ it('对同一项的放宽提议不能借用过去的联系许可', async () => {
   const store = memory(project())
   const text = '改成只要有手续就说吧。'
   const r = await receive(store, { ...edit, text }, monday, async () => ({
-    date: false,
-    scope: 'current',
-    follow: { kind: 'preparation', change: '重新确认', quote: text },
+    change: '重新确认',
+    quote: text,
   }))
   expect(r.reply).toContain('暂停')
   expect(wakeAt(await load(store))).toBeNull()

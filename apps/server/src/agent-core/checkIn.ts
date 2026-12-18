@@ -1,6 +1,6 @@
 import { createBusinessTimeZone, formatBusinessDate, shiftBusinessDate } from '@tm/shared'
 import { z } from 'zod'
-import type { Proposal } from './mandate'
+import { revisionOf, type Proposal } from './mandate'
 import type { Ask } from './agreements'
 import type { Snapshot } from './actions'
 import { identify, references, type PendingTiming } from './references'
@@ -47,10 +47,9 @@ export type Preferences = {
 const follow = z.discriminatedUnion('kind', [
   timing,
   z.strictObject({ kind: z.literal('propose'), notify: z.boolean() }),
-  z.strictObject({ kind: z.literal('narrow') }),
   z.strictObject({
     kind: z.literal('preparation'),
-    change: z.enum(['停止准备', '只查不说', '照旧', '重新确认']),
+    change: z.enum(['停止准备', '只查不说']),
     quote: z.string().trim().min(1),
   }),
   z.strictObject({ kind: z.literal('retract'), restore: z.boolean() }),
@@ -143,7 +142,12 @@ export async function interpret(
   ask: Ask,
   possible: Invitation[],
   previous?: Previous,
-  preparing?: { matterId: string; originals: string[] | undefined; paused: boolean }[],
+  preparing?: {
+    matterId: string
+    originals: string[] | undefined
+    paused: boolean
+    notify: boolean
+  }[],
 ): Promise<{ answer: string; outcome: Outcome; matterId?: string }> {
   const { matters, checkIns = [] } = facts
   const zone = createBusinessTimeZone(prefs.timeZone)
@@ -176,6 +180,50 @@ export async function interpret(
     if (i.until <= now || rule?.wait.event !== 'reported' || rule.wait.matterId !== focus) return []
     return [rule.original]
   })
+  const invalid = {
+    kind: 'invalid',
+    reply: '这条消息已经收到，但处理失败了。还没改动安排，需要重试。',
+  } as const
+  function answerDate(item: Snapshot['matters'][number]) {
+    const detail = describeSubmission(item, local)
+    return detail
+      ? '按已有记录，' + detail + '没有查新。'
+      : '现有记录里没有提交要求，我没有去查平台。'
+  }
+  if (hasPreparation && matter) {
+    const revision = await revisionOf(
+      ask,
+      matter.title,
+      preparation.originals,
+      preparation.notify,
+      turn.text,
+    )
+    if (!revision) return { answer: '', outcome: invalid }
+    const base = { answer: revision.date ? answerDate(matter) : '', matterId: matter.id }
+    if (revision.change === '追加限制') {
+      if (!preparation.originals?.length || grants.length !== 1)
+        return { ...base, outcome: invalid }
+      return {
+        ...base,
+        outcome: {
+          kind: 'propose',
+          notify: true,
+          grant: grants[0]!,
+          original: turn.text,
+          previous: preparation.originals,
+        },
+      }
+    }
+    if (revision.change !== '没有改变')
+      return {
+        ...base,
+        outcome: {
+          kind: 'preparation',
+          stop: revision.change === '停止准备',
+          ...(revision.change === '重新确认' && { reconfirm: true }),
+        },
+      }
+  }
   const parsed = intent.safeParse(
     await ask(
       [
@@ -184,8 +232,6 @@ export async function interpret(
           '本人让你查当前事项的公开资料时，follow 用 {"kind":"propose","notify":true} 提出待确认的委托。本人只要留存或没要求主动告知时 notify 为 false。本人只是考虑、自查、转述他人交代时用 none。',
         preparation?.paused &&
           '这项准备已暂停。本人完整重述委托用 propose。若明确叫停或取消转达用 {"kind":"preparation","change":"停止准备 或 只查不说","quote":"本人决定的逐字原话"}。',
-        hasPreparation &&
-          '正在为当前事项准备公开资料。本人只增加联系限制时用 {"kind":"narrow"}。其他交代用 {"kind":"preparation","change":"停止准备 或 只查不说 或 照旧 或 重新确认","quote":"本人决定的逐字原话"}。明确放弃此事或停止查资料用停止准备。明确要求别主动告知用只查不说。换条件、放宽或有歧义用重新确认。本人维持原意、假设、转述和犹豫用照旧。',
         (target || canIdentify) && timingInstruction,
         canIdentify &&
           named.filter((m) => possible.some((i) => i.matterId === m.id)).length > 1 &&
@@ -218,15 +264,10 @@ export async function interpret(
             交代: q.original,
             时段: q.needsTime ? '等待重新约时间' : local(q.start) + ' 至 ' + local(q.end),
           })),
-        当前准备的本人交代: preparation?.originals,
         本人这次说: turn.text,
       }),
     ),
   )
-  const invalid = {
-    kind: 'invalid',
-    reply: '这条消息已经收到，但处理失败了。还没改动安排，需要重试。',
-  } as const
   if (!parsed.success) return { answer: '', outcome: invalid }
   const { date, scope } = parsed.data
   const change = follow.safeParse(parsed.data.follow)
@@ -317,51 +358,19 @@ export async function interpret(
   }
   if (!date && d?.kind === 'none') return { answer: '', outcome: none }
   if (!matter || scope !== 'current') return { answer: '', outcome: d ? unclear : invalid }
-  const detail = date && describeSubmission(matter, local)
-  const answer = !date
-    ? ''
-    : detail
-      ? '按已有记录，' + detail + '没有查新。'
-      : '现有记录里没有提交要求，我没有去查平台。'
+  const answer = date ? answerDate(matter) : ''
   if (!d) return { answer, outcome: invalid }
   if (!canCancel && d.kind === 'cancel') return { answer, outcome: invalid }
-  // 已指向正在准备的事项却无法表达改动时，旧许可不能替代新交代。
-  if (hasPreparation && d.kind === 'unsupported')
-    return {
-      answer,
-      matterId: matter.id,
-      outcome: { kind: 'preparation', stop: false, reconfirm: true },
-    }
-  if (d.kind === 'propose' || d.kind === 'narrow') {
-    if (d.kind === 'propose')
-      return available
-        ? { answer, matterId: matter.id, outcome: { ...d, original: turn.text, grant: available } }
-        : { answer, outcome: invalid }
-    if (!hasPreparation || !preparation.originals?.length || grants.length !== 1)
-      return { answer, outcome: invalid }
-    return {
-      answer,
-      matterId: matter.id,
-      outcome: {
-        kind: 'propose',
-        notify: true,
-        grant: grants[0]!,
-        original: turn.text,
-        previous: preparation.originals,
-      },
-    }
-  }
+  if (d.kind === 'propose')
+    return available
+      ? { answer, matterId: matter.id, outcome: { ...d, original: turn.text, grant: available } }
+      : { answer, outcome: invalid }
   if (d.kind === 'preparation') {
-    if (!preparation || !turn.text.includes(d.quote)) return { answer, outcome: invalid }
-    if (d.change === '照旧') return { answer, outcome: none }
+    if (!preparation?.paused || !turn.text.includes(d.quote)) return { answer, outcome: invalid }
     return {
       answer,
       matterId: matter.id,
-      outcome: {
-        kind: 'preparation',
-        stop: d.change === '停止准备',
-        ...(d.change === '重新确认' && { reconfirm: true }),
-      },
+      outcome: { kind: 'preparation', stop: d.change === '停止准备' },
     }
   }
   if (d.kind === 'ask' && d.timeQuote && !turn.text.includes(d.timeQuote))

@@ -51,7 +51,8 @@ export const readGuide: ReadPublic = async (q) => ({
         ? ['上届资格证明可以直接下载。', proof]
         : ['上届开营前必须本人到校登记。'],
 })
-export const choose: Ask = async (_s, input) => {
+export const choose: Ask = async (system, input) => {
+  if (system.includes('供本人以后查阅')) return { cite: [2, 4] }
   const data = JSON.parse(input)
   if (!data.可查来源) return { reason: '办理需要提前到场', result: '符合', cite: [4] }
   if (!data.资料.length) return { kind: 'read', source: 2, question: '要提前办什么材料？' }

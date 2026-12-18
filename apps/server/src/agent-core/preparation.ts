@@ -1,8 +1,8 @@
 import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
-import { active, blocked, followUp, settle, type State } from './actions'
+import { active, blocked, followUp } from './actions'
 import { selectRequirements } from './criteria'
-import { readTogether, verified, type Reading } from './reading'
+import { readTogether, selectExcerpts, verified, type Reading } from './reading'
 import { conditions, type Proposal } from './mandate'
 import type { Ask } from './agreements'
 import type { Book, Store } from './durable'
@@ -28,6 +28,7 @@ type Step =
   | { kind: 'end'; reason: string }
 
 export type Preparation = {
+  confirmation?: string
   mandate?: string[]
   reading?: Reading
   grant: string
@@ -84,7 +85,7 @@ export async function confirmPreparation(
     receipt.turn.id !== turn ||
     receipt.turn.owner !== owner ||
     facts.owner !== owner ||
-    receipt.version + (proposal.previous ? 1 : 0) !== facts.version ||
+    (receipt.proposalVersion ?? receipt.version + (proposal.previous ? 1 : 0)) !== facts.version ||
     !isDeepStrictEqual(receipt.outcome, proposal) ||
     !grant?.preparationOnly ||
     grant.matterId !== receipt.matterId ||
@@ -120,6 +121,7 @@ export async function confirmPreparation(
   const original = proposal.previous?.[0] ?? receipt.turn.text
   const waiting = proposal.previous && prior?.step.kind === 'paused' ? prior.step.read : undefined
   const job: Preparation = {
+    confirmation: turn,
     matterId: grant.matterId,
     grant: grant.id,
     scope: structuredClone(grant),
@@ -143,9 +145,8 @@ export async function confirmPreparation(
 }
 
 // 调度独立于事项是否有截止时间。没有准备目的时，单独一份读取授权不会自动触发工作。
-export function nextPreparation(book: Book) {
+function* scheduled(book: Book) {
   if (!book.prefs.allowed || book.inbox.length) return
-  let first: { at: number; job: Preparation } | undefined
   for (const job of book.preparations ?? []) {
     if (
       job.step.kind === 'end' ||
@@ -163,8 +164,13 @@ export function nextPreparation(book: Book) {
             followUp(book.facts, job.matterId)?.at ?? 0,
           )
         : job.next
-    if (access(book, job, at) && (!first || at < first.at)) first = { job, at }
+    if (access(book, job, at)) yield { job, at }
   }
+}
+
+export function nextPreparation(book: Book) {
+  let first: { at: number; job: Preparation } | undefined
+  for (const work of scheduled(book)) if (!first || work.at < first.at) first = work
   return first
 }
 
@@ -201,7 +207,9 @@ async function decide(
     if (result.result === '符合') return { kind: 'share', proof: [...result.cite] }
     return end(result.result === '不明' ? '缺少适用依据' : '没有同时符合的步骤')
   }
-  const pick = await selectRequirements(ask, title, job, sources)
+  const pick = sources.length
+    ? await selectRequirements(ask, title, job, sources)
+    : await selectExcerpts(ask, title, job)
   if (!pick) return end('无法核对模型提议')
   if (pick.kind === 'read') {
     const source =
@@ -239,15 +247,18 @@ function share(book: Book, p: Preparation, proof: number[], now: number) {
     ...quotes.map((q) => q.source + '「' + q.text + '」'),
   ].join('\n')
   const action = { kind: 'contact' as const, matters: [p.matterId], text }
-  if (state.pending || blocked(state, facts, action, now)) return
-  const pending: State = {
-    ...state,
-    version: facts.version,
-    pending: { action, rest: [], expires: now + 1 },
-  }
-  const result = settle(pending, facts, now, new Map())
-  if (result.message) state.contacts = result.state.contacts
-  return result.message
+  return blocked(state, facts, action, now) ? undefined : action
+}
+
+// 准备只提供已经核准的内容，不能独立决定再发一条消息。
+export function readyShares(book: Book, now: number) {
+  return Array.from(scheduled(book)).flatMap(({ at, job }) => {
+    if (at > now || job.step.kind !== 'share') return []
+    const part = access(book, job, now) && share(book, job, job.step.proof, now)
+    if (part) return [{ job, part }]
+    job.step = end('联系条件不再满足')
+    return []
+  })
 }
 
 const nonempty = z.string().refine((t) => t.trim().length > 0)
@@ -304,21 +315,15 @@ export async function prepare(
   const { facts, state } = book
   const { owner } = facts
   const step = job.step
-  async function save(reason: string, message?: string) {
+  async function save(reason: string) {
     job.step = end(reason)
-    return (await store.save(owner, revision, book)) ? message : undefined
+    await store.save(owner, revision, book)
   }
   const grant = access(book, job, now)
   if (!grant) return save('授权或目的已失效')
   if (step.kind === 'end' || step.kind === 'paused') return
   if (step.kind === 'running') return save('尝试中断，未自动重试')
-  if (step.kind === 'share') {
-    const at = clock()
-    if (!Number.isSafeInteger(at) || at < now) throw Error('准备时间无效')
-    if (!access(book, job, at)) return save('转达前授权已过期')
-    const message = share(book, job, step.proof, at)
-    return save(message ? '已模拟联系' : '联系条件不再满足', message)
-  }
+  if (step.kind === 'share') throw Error('待转达的资料应由共同回顾处理')
   const used = state.readings.filter((r) => r.grant === grant.id)
   const sources =
     used.length >= grant.reads ? [] : grant.sources.filter((s) => !used.some((r) => r.source === s))
@@ -357,21 +362,35 @@ export async function prepare(
   job.next = expires
   if (!(await store.save(owner, revision, book))) return
   revision++
-  const latest = await store.load(owner)
+  // 版本用于竞争写入。判定本次尝试是否仍有效，只核对它真实依赖的委托、资料和已花次数。
+  const readings = (state: Book['state']) => state.readings.filter((r) => r.grant === job.grant)
+  function current(b: Book, at: number) {
+    const p = b.preparations?.find((p) => p.step.kind === 'running' && p.step.revision === revision)
+    if (
+      !p ||
+      b.facts.owner !== owner ||
+      b.state.owner !== owner ||
+      !b.prefs.allowed ||
+      b.inbox.length ||
+      at >= expires ||
+      (p.notify && !job.notify) ||
+      !isDeepStrictEqual(p, { ...job, notify: p.notify }) ||
+      !isDeepStrictEqual(access(b, p, at), grant) ||
+      b.facts.matters.find((m) => m.id === p.matterId)?.title !==
+        facts.matters.find((m) => m.id === job.matterId)?.title ||
+      !isDeepStrictEqual(readings(b.state), readings(state))
+    )
+      return
+    return p
+  }
   function time(after: number) {
     const at = clock()
     if (!Number.isSafeInteger(at) || at < after) throw Error('准备时间无效')
     return at
   }
+  const latest = await store.load(owner)
   const start = time(now)
-  if (
-    latest.revision !== revision ||
-    latest.book.facts.owner !== owner ||
-    latest.book.inbox.length ||
-    !latest.book.prefs.allowed
-  )
-    return
-  if (start >= expires || !access(latest.book, job, start)) return save('执行前已过期')
+  if (!current(latest.book, start)) return
   let result: Result
   try {
     result = await run(start)
@@ -379,9 +398,13 @@ export async function prepare(
     await save(step.kind === 'read' ? '读取失败' : '判断失败')
     throw Error('本次准备中断，未自动重试')
   }
-  const at = time(start)
-  if (at >= expires || !access(book, job, at)) return save('结果已过期')
-  function finish(p: Preparation) {
+  // 冲突时重做的只有本地合入。不能重复读取或重复调用模型，也不能覆盖新写入的提醒。
+  for (let i = 0; i < 3; i++) {
+    const saved = await store.load(owner)
+    const at = time(start)
+    if (at >= expires) return save('结果已过期')
+    const p = current(saved.book, at)
+    if (!p) return
     p.evidence.push(...(result.evidence ?? []))
     p.questions = draft.questions
     if (draft.selected) p.selected = draft.selected
@@ -391,32 +414,7 @@ export async function prepare(
         ? end('保留资料，不主动联系')
         : result.step
     p.next = Math.max(result.later ?? 0, at + 1)
+    if (await store.save(owner, saved.revision, saved.book)) return
   }
-  const reserved = { ...job, notify: false, evidence: [...job.evidence] }
-  finish(job)
-  if (await store.save(owner, revision, book)) return
-  // 同一次准备期间若仅收回转达许可，保住查阅结果。只合入当前尝试，不回写旧快照。
-  const current = await store.load(owner)
-  const b = current.book
-  const last = b.receipts.at(-1)
-  const p = b.preparations?.find((p) => p.step.kind === 'running' && p.step.revision === revision)
-  const currentAt = time(at)
-  if (
-    currentAt < expires &&
-    p &&
-    !p.notify &&
-    b.prefs.allowed &&
-    !b.inbox.length &&
-    b.facts.owner === owner &&
-    b.facts.version === facts.version + 1 &&
-    last?.matterId === job.matterId &&
-    last.outcome.kind === 'preparation' &&
-    !last.outcome.stop &&
-    isDeepStrictEqual(p, reserved) &&
-    isDeepStrictEqual(access(b, p, currentAt), grant)
-  ) {
-    finish(p)
-    await store.save(owner, current.revision, b)
-  }
-  return undefined
+  throw Error('记录持续变化，尚未保存准备结果')
 }
