@@ -33,7 +33,14 @@ import {
 } from './preparation'
 import { requirements, amendments } from './requirements'
 
+import { reading } from './reading'
+
 const scenarios = {
+  readingPaper: reading.bind(null, 0),
+  readingYear: reading.bind(null, 1),
+  readingDisplay: reading.bind(null, 2),
+  readingTour: reading.bind(null, 3),
+  readingEdit: reading.bind(null, 4),
   journey,
   scope,
   priorities,
@@ -200,6 +207,7 @@ export async function compare(
   })
   let receipt: object | undefined
   async function ask(system: string, prompt: string) {
+    const start = performance.now()
     const result = await generateText({
       model: provider('deepseek-flash'),
       system,
@@ -210,6 +218,7 @@ export async function compare(
       abortSignal: AbortSignal.timeout(30000),
     })
     receipt = {
+      ms: Math.round(performance.now() - start),
       model: result.response.modelId,
       usage: result.usage,
       finish: result.finishReason,
