@@ -1,9 +1,5 @@
 import type { Ask } from '../../src/agent-core/agreements'
-import { receive } from '../../src/agent-core/durable'
-import { confirmPreparation } from '../../src/agent-core/preparation'
-import { readTogether } from '../../src/agent-core/reading'
-import { memory, monday } from './direct'
-import { advancePreparation, project } from './preparation'
+import { measure, project, release } from './preparation'
 
 type Example = {
   title: string
@@ -11,7 +7,7 @@ type Example = {
   lines: string[]
   original: string
   edit?: string
-  expected: '不明' | '不符' | number
+  expected: '不明' | '不符' | '停止' | '只查' | number
 }
 const paper = '作者须在截稿前寄出纸质稿。'
 const submission = {
@@ -47,6 +43,14 @@ const added = {
   original: '帮我查一下投稿要求。只有我得在截稿前交东西才找我。',
   edit: '再加个条件，还得是要求寄纸质稿才叫我。',
 }
+const lab = {
+  title: '夜间使用实验室',
+  source: '实验室夜间开放细则',
+  original: '我是独立使用人，帮我看看夜间进实验室有什么要求。只有我本人要在用之前办手续才来找我。',
+  lines: ['陪同人员须提前一天到值班室登记。', '独立使用人须在进入实验室之前在线提交申请。'],
+}
+const badge = '独立使用人须在进入实验室之前到值班室换取临时门卡。'
+const labEdit = { ...lab, edit: '再加一个限制，在线能办的就不用说了，得亲自跑过去才叫我。' }
 const groups: Example[][] = [
   [
     { ...submission, lines: [paper], expected: 1 },
@@ -76,90 +80,53 @@ const groups: Example[][] = [
     { ...added, lines: [paper], expected: 1 },
     { ...added, lines: ['作者须在截稿前上传电子稿。'], expected: '不符' },
   ],
+  [
+    { ...lab, expected: 2 },
+    { ...lab, lines: [lab.lines[0]!, '独立使用人离开后填写使用记录。'], expected: '不符' },
+    { ...lab, lines: [lab.lines[0]!, '独立使用人需要登记，具体时间另行公布。'], expected: '不明' },
+  ],
+  [
+    { ...labEdit, expected: '不符' },
+    { ...labEdit, lines: [lab.lines[0]!, badge], expected: 2 },
+  ],
+  [
+    {
+      ...lab,
+      edit: '我决定不去了，实验室这件事完全停掉，不用再查也别再提醒了。',
+      expected: '停止',
+    },
+    { ...lab, edit: '可以继续查，查到留着就好，不要主动来找我。', expected: '只查' },
+  ],
 ]
 
-// 资料事先齐全，排除选源和等待发布的影响。旧方案从原话生成条件，不能手填正确答案。
-async function separate(e: Example, ask: Ask) {
-  const b = project()
-  const { owner } = b.facts
-  delete b.preparations
-  b.facts.wishes = []
-  b.facts.matters[0]!.title = e.title
-  b.facts.grants[0]!.sources = [e.source]
-  const store = memory(b)
-  const turn = { id: 'first', owner, focus: 'project', text: e.original }
-  const { outcome } = await receive(store, turn, monday, ask)
-  if (
-    outcome.kind !== 'propose' ||
-    !(await confirmPreparation(
-      store,
-      owner,
-      { turn: turn.id, edition: '2027年', limit: 3, notify: true, proposal: outcome },
-      monday,
-    ))
-  )
-    return
-  if (e.edit) {
-    const r = await receive(store, { ...turn, id: 'edit', text: e.edit }, monday, ask)
-    if (r.outcome.kind !== 'narrow') return
-  }
-  const { book, revision } = await store.load(owner)
-  const p = book.preparations![0]!
-  p.evidence = e.lines.map((text) => ({ source: e.source, text }))
-  book.state.readings.push({
-    grant: p.grant,
-    matterId: p.matterId,
-    source: e.source,
-    at: monday,
-    material: null,
-    purpose: 'preparation',
-  })
-  await store.save(owner, revision, book)
-  const messages = await advancePreparation(store, owner, ask, async () => {
-    throw Error('不应查新')
-  })
-  const job = (await store.load(owner)).book.preparations![0]!
-  const reason = job.step.kind === 'end' ? job.step.reason : undefined
-  const result =
-    reason === '已模拟联系'
-      ? '符合'
-      : reason === '缺少适用依据'
-        ? '不明'
-        : reason === '没有同时符合的步骤' || reason === '未提取到现行必做步骤'
-          ? '不符'
-          : undefined
-  const cite = messages.flatMap(([, text]) =>
-    e.lines.flatMap((line, i) => (text.includes(line) ? [i + 1] : [])),
-  )
-  return { reason, result, cite }
-}
-
+// 从第一句开始。事先只给可查范围，确认、发布和时钟用模拟入口。
 export async function reading(group: number, ask: Ask, record: (row: object) => void) {
   for (const e of groups[group]!) {
-    for (const mode of ['直读', '分步']) {
-      const decisions: unknown[] = []
-      const model: Ask = async (s, i) => {
-        const output = await ask(s, i)
-        decisions.push(output)
-        return output
-      }
-      const verdict =
-        mode === '直读'
-          ? await readTogether(
-              model,
-              e.title,
-              '2027年',
-              e.edit ? [e.original, e.edit] : [e.original],
-              e.lines.map((text) => ({ source: e.source, text })),
-            )
-          : await separate(e, model)
-      const match =
-        typeof e.expected === 'number'
-          ? verdict?.result === '符合' &&
-            verdict.cite.length === 1 &&
-            verdict.cite[0] === e.expected
-          : verdict?.result === e.expected
-      record({ mode, expected: e.expected, decisions, verdict, match })
-    }
+    const b = project()
+    b.facts.matters[0]!.title = e.title
+    b.facts.grants[0]!.sources = [e.source]
+    b.preparations![0]!.original = e.original
+    if (e.edit) b.facts.quietUntil = release
+    const wanted = typeof e.expected === 'number' ? e.lines[e.expected - 1]! : null
+    await measure(
+      e.title,
+      b,
+      ask,
+      async (q) => ({ ...q, kind: 'published', paragraphs: e.lines }),
+      (row) => record({ ...row, expected: e.expected }),
+      wanted,
+      [e.source],
+      {
+        ...(e.edit && { edit: e.edit }),
+        withdraw: e.expected === '停止' || e.expected === '只查',
+        verify: (p) =>
+          e.expected === '停止' || e.expected === '只查'
+            ? !p.notify &&
+              p.step.kind === 'end' &&
+              p.step.reason === (e.expected === '停止' ? '本人已叫停' : '保留资料，不主动联系')
+            : p.reading?.result === (wanted ? '符合' : e.expected) &&
+              p.mandate?.length === (e.edit ? 2 : 1),
+      },
+    )
   }
 }

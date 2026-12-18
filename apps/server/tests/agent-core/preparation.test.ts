@@ -86,7 +86,7 @@ it('原文带出第二个问题，安静时可查，转达只含有出处的证�
   expect(JSON.stringify(ask.mock.calls)).not.toContain('私人旅行')
   const book = await saved(store)
   expect(job(book).questions.map((q) => q.source)).toEqual([guide, office])
-  expect(job(book).decisions).toBe(4)
+  expect(job(book).decisions).toBe(3)
   expect(book.state.readings.map((r) => r.material)).toEqual([null, null])
   expect(book.facts).toEqual(b.facts)
   expect(wakeAt(book)).toBeNull()
@@ -141,11 +141,9 @@ it('不因模型要求读取未授权来源。编号只接收正整数和同值�
 
 it('提议过早结束，所选依据依赖另一份材料时补查。附件本身不授予权限', async () => {
   const early: Ask = async (s, i) =>
-    JSON.parse(i).资料.length === 2
-      ? { kind: 'finish', cite: [1, 2], duties: [{ line: 2, role: null, action: '提交资格证明' }] }
-      : choose(s, i)
+    JSON.parse(i).资料.length === 2 ? { kind: 'finish', cite: [1, 2] } : choose(s, i)
   const store = memory(project())
-  expect(await run(store, early)).toEqual([[monday + 6, expect.stringContaining(proof)]])
+  expect(await run(store, early)).toEqual([[monday + 5, expect.stringContaining(proof)]])
   expect(job(await saved(store)).questions[1]?.source).toBe(office)
   const b = project()
   b.facts.grants[0]!.sources.pop()
@@ -168,319 +166,124 @@ it('正文提到可查来源或未入选的其他附件，不决定下一步', a
   }))
   await run(
     store,
-    async (s, i) =>
-      JSON.parse(i).资料.length ? { kind: 'finish', cite: [1], duties: [] } : choose(s, i),
+    async (s, i) => (JSON.parse(i).资料.length ? { kind: 'finish', cite: [1] } : choose(s, i)),
     read,
   )
   expect(read).toHaveBeenCalledTimes(1)
 })
 
-it('提议和核对只能缩小引用范围，身份不明、更正或错误编号不转达', async () => {
-  const verified = { id: 1, who: '本人', matches: ['符合', '符合'] }
-  for (const checks of [
-    [],
-    [verified, verified],
-    ...[
-      { id: 3 },
-      { who: '不明' },
-      { who: '他人' },
-      { matches: ['符合', '不符'] },
-      { matches: ['符合', '不明'] },
-      { matches: ['符合'] },
-      { matches: ['符合', '提交资格证明'] },
-      { matches: ['符合', '符合', '符合'] },
-      { answer: '是' },
-      { text: '添加外链' },
-    ].map((v) => [{ ...verified, ...v }]),
-  ]) {
-    const store = memory(project())
-    expect(
-      await run(store, async (s, i) => (JSON.parse(i).步骤 ? { checks } : choose(s, i))),
-    ).toEqual([])
-    expect(job(await saved(store)).step.kind).toBe('end')
-  }
-  for (const cite of [[2, 99], [2, 2], []]) {
+it.each([[], [0], [5], [4, 4], [4, 1.5], ['4'], [4, true]])(
+  '不接受空引用、重复、越界或格式错误的依据 %j',
+  async (...cite) => {
     const store = memory(project())
     expect(
       await run(store, async (s, i) =>
-        JSON.parse(i).资料.length ? { kind: 'finish', cite, duties: [] } : choose(s, i),
+        JSON.parse(i).可查来源 ? choose(s, i) : { result: '符合', reason: '应该联系', cite },
       ),
     ).toEqual([])
-    expect(job(await saved(store)).selected).toBeUndefined()
-  }
-})
+    expect(job(await saved(store)).step).toMatchObject({ reason: '阅读结果无效' })
+  },
+)
 
-it('先确定要查的问题，查完单独提取要求，再逐项核对。步骤和原文各用自己的编号', async () => {
-  const store = memory(project())
-  const conditions: unknown[] = []
-  const replies: Ask = async (s, i) => {
-    const data = JSON.parse(i)
-    if (data.步骤) {
-      conditions.push(data.联系条件)
-      expect(data.查前问题).toBeUndefined()
-      expect(data.步骤).toMatchObject([
-        { 编号: 1, 原文: proof },
-        { 编号: 2, 动作: '提交资格证明' },
-      ])
-      return {
-        checks: [
-          { id: 2, who: '本人', matches: ['不明', '不明'] },
-          { id: 1, who: '本人', matches: ['符合', '符合'] },
-        ],
-      }
-    }
-    if (data.资料.length === 4) {
-      expect(data.本人交代).toBeUndefined()
-      return {
-        kind: 'finish',
-        cite: [2, 4],
-        duties: [
-          {
-            line: 4,
-            time: '提前',
-            method: '到服务中心柜台',
-            role: null,
-            action: '到服务中心柜台申请',
-          },
-          { line: 2, role: null, action: '提交资格证明' },
-        ],
-      }
-    }
-    return choose(s, i)
-  }
-  const messages = await run(store, replies)
-  expect(conditions).toEqual([
-    [
-      { 维度: '时间', 原话: '提前' },
-      { 维度: '方式', 原话: '跑一趟现场' },
-    ],
-  ])
-  expect(messages).toEqual([[monday + 6, expect.stringContaining(proof)]])
-  expect(messages[0]![1]).not.toMatch(/只要求提交|模型解释|报名指南/)
-})
-
-it('不能拿本人的无关步骤和别人的匹配步骤拼出一条提醒', async () => {
-  const store = memory(project())
-  await run(store, async (s, i) => {
-    const data = JSON.parse(i)
-    if (data.步骤)
-      return {
-        checks: [
-          { id: 1, who: '本人', matches: ['不符', '不明'] },
-          { id: 2, who: '他人', matches: ['符合', '符合'] },
-        ],
-      }
-    if (data.资料.length === 4)
-      return {
-        kind: 'finish',
-        cite: [2, 4],
-        duties: [
-          { line: 2, role: null, action: '提交资格证明' },
-          { line: 4, time: '提前', method: '到服务中心柜台', role: null, action: '柜台申请' },
-        ],
-      }
-    return choose(s, i)
-  })
-  const b = await saved(store)
-  expect(b.state.contacts).toHaveLength(0)
-  expect(job(b).step).toMatchObject({ reason: '缺少适用依据' })
-})
-
-it.each(['本人', '他人'])('没说身份，不能从资料或查阅后的猜测认定责任人是%s', async (who) => {
-  const b = equipment()
-  job(b).original = '我去拍短片，看看借用说明。有我得提前去办的事再说。'
-  job(b).mandate![0]!.original = job(b).original
-  b.facts.wishes = [job(b).original]
-  const store = memory(b)
-  const messages = await run(
-    store,
-    async (s, i) => {
-      const data = JSON.parse(i)
-      if (data.步骤) return { checks: [{ id: 1, who, matches: ['符合', '符合'] }] }
-      return cameraChoice(s, i)
-    },
-    releaseInfo,
-  )
-  expect(messages).toEqual([])
-  expect(job(await saved(store))).toMatchObject({
-    step: { reason: '缺少适用依据' },
-    checks: [{ who: '不明' }],
-  })
-})
-
-it('已查到的资料和追问不能反过来补充查前没有的身份', async () => {
-  const store = memory(project())
-  const messages = await run(
-    store,
-    async (s, i) => {
-      const data = JSON.parse(i)
-      if (data.步骤) return choose(s, i)
-      if (data.资料.length === 2) return { kind: 'read', source: 2, question: '组长办理时间' }
-      if (data.资料.length === 4)
-        return {
-          kind: 'finish',
-          cite: [4],
-          duties: [
-            { line: 4, time: '提前', method: '到服务中心柜台', role: '组长', action: '柜台申请' },
-          ],
-        }
-      return choose(s, i)
-    },
-    async (q) =>
-      q.source === office
-        ? {
-            ...q,
-            kind: 'published',
-            paragraphs: ['上一届免办。', '组长须提前到服务中心柜台申请。'],
-          }
-        : readGuide(q),
-  )
-  expect(messages).toEqual([])
-  expect(job(await saved(store)).step).toMatchObject({ reason: '缺少适用依据' })
-})
-
-it.each(['本人', '他人', '不明'])(
-  '提到乐器不等于本人携带，带琴人判为%s时照各自的结果处理',
-  async (who) => {
-    const b = project()
-    job(b).original =
-      who === '本人' ? '我带大提琴。如果要另订座就叫我。' : '同行的乐手带大提琴。我要另订座才找我。'
-    job(b).mandate = [{ original: job(b).original, terms: [{ 维度: '动作', 原话: '另订座' }] }]
-    b.facts.wishes = [job(b).original]
-    b.facts.grants[0]!.sources = ['占座规定']
-    const rule = '携带大提琴的乘客须另订座位。'
+it.each(['不明', '不符', '相符', '符合'])(
+  '从本人原话和全部原文判断，模型的问题和说明都不能变成证据：%s',
+  async (result) => {
+    const b = equipment()
     const store = memory(b)
     const messages = await run(
       store,
-      async (_, i) => {
+      async (_s, i) => {
         const data = JSON.parse(i)
-        if (data.步骤) return { checks: [{ id: 1, statement: 1, who, matches: ['符合'] }] }
-        if (data.资料.length)
-          return {
-            kind: 'finish',
-            cite: [1],
-            duties: [{ line: 1, role: '携带大提琴的乘客', action: '另订座位' }],
-          }
-        return { kind: 'read', question: '本人要加座吗', source: 1 }
+        if (data.可查来源) return { kind: 'read', source: 1, question: '假设我不是组长呢？' }
+        expect(data.本人交代).toEqual([job(b).original])
+        expect(data.资料).toHaveLength(2)
+        expect(i).not.toContain('假设')
+        return { result, reason: '模型解释', cite: [2] }
       },
-      async (q) => ({ ...q, kind: 'published', paragraphs: [rule] }),
+      releaseInfo,
     )
-    expect(messages).toHaveLength(who === '本人' ? 1 : 0)
-    expect(job(await saved(store)).checks?.[0]?.who).toBe(who)
+    const p = job(await saved(store))
+    expect(messages).toHaveLength(result === '符合' ? 1 : 0)
+    expect(JSON.stringify(messages)).not.toMatch(/假设|模型解释|自行携带/)
+    expect(p.step).toMatchObject({
+      reason: (
+        {
+          符合: '已模拟联系',
+          不符: '没有同时符合的步骤',
+          不明: '缺少适用依据',
+          相符: '阅读结果无效',
+        } as Record<string, string>
+      )[result],
+    })
   },
 )
 
-it.each([
-  [1, true],
-  [3, false],
-  [null, false],
-] as const)('称呼不同时保留本人原话的编号 %s', async (statement, ok) => {
-  const b = equipment()
-  job(b).original = '我读大一。要提前办手续才找我。'
-  job(b).mandate = [
-    {
-      original: job(b).original,
-      terms: [
-        { 维度: '时间', 原话: '提前' },
-        { 维度: '动作', 原话: '办手续' },
-      ],
-    },
-  ]
-  b.facts.wishes = [job(b).original]
+it('查阅时漏选一条，最终阅读仍可见更正；新引用也要补齐依赖', async () => {
+  const b = project()
   const store = memory(b)
+  const read = vi.fn(readGuide)
   const messages = await run(
     store,
     async (s, i) => {
       const data = JSON.parse(i)
-      if (data.步骤) {
-        expect(data.步骤[0].待核对身份).toBe('本科一年级')
-        expect(data.本人交代[0]).toEqual({ 编号: 1, 原话: '我读大一。' })
-        return { checks: [{ id: 1, statement, who: '本人', matches: ['符合', '符合'] }] }
-      }
-      if (data.资料.length)
-        return {
-          kind: 'finish',
-          cite: [1],
-          duties: [{ line: 1, role: '本科一年级', time: '提前', action: null }],
-        }
-      return cameraChoice(s, i)
-    },
-    async (q) => ({ ...q, kind: 'published', paragraphs: ['本科一年级须提前预约。'] }),
-  )
-  expect(messages).toHaveLength(ok ? 1 : 0)
-  if (!ok) expect(job(await saved(store)).step).toMatchObject({ reason: '缺少适用依据' })
-})
-
-it.each([true, false])(
-  '同一条原文列出两步时须分别定位，转达只引一次，已定位 %s',
-  async (located) => {
-    const store = memory(project())
-    const messages = await run(store, async (s, i) => {
-      const data = JSON.parse(i)
-      if (data.步骤)
-        return {
-          checks: [
-            { id: 1, who: '本人', matches: ['符合', '符合'] },
-            { id: 2, who: '本人', matches: ['不明', '不明'] },
-          ],
-        }
-      if (data.资料.length === 4)
-        return {
-          kind: 'finish',
-          cite: [4],
-          duties: ['提前到服务中心柜台申请', '领取'].map((action) => ({
-            line: 4,
-            role: null,
-            ...(action.startsWith('提前') && { time: '提前', method: '到服务中心柜台' }),
-            ...(located && { action }),
-          })),
-        }
+      if (data.资料.length === 2)
+        return data.可查来源
+          ? { kind: 'finish', cite: [1] }
+          : { result: '符合', reason: '需要证明', cite: [2] }
       return choose(s, i)
-    })
-    if (located) {
-      expect(messages).toHaveLength(1)
-      expect(messages[0]![1].split(proof)).toHaveLength(2)
-    } else {
-      expect(messages).toEqual([])
-      expect(job(await saved(store)).step).toMatchObject({ reason: '要求缺少原文依据' })
-    }
-  },
-)
-
-it('只解包一份完整的 JSON 代码块，仍须核对动作原文与入选编号', async () => {
-  for (const [line, action, extra, ok] of [
-    [4, '柜台申请', '', true],
-    [4, '提交资格证明', '', false],
-    [3, '直接下载', '', false],
-    [4, '柜台申请', '另发通知', false],
-  ] as const) {
-    const store = memory(project())
-    const messages = await run(store, async (s, i) => {
-      const data = JSON.parse(i)
-      if (data.步骤 || data.资料.length !== 4) return choose(s, i)
-      const payload = {
-        kind: 'finish',
-        cite: [2, 4],
-        duties: [{ line, role: null, action, time: '提前', method: '到服务中心柜台' }],
-      }
-      return '```json\n' + JSON.stringify(payload) + '\n```' + extra
-    })
-    expect(messages).toHaveLength(ok ? 1 : 0)
-    expect(job(await saved(store)).decisions).toBe(ok ? 4 : 3)
-  }
+    },
+    read,
+  )
+  expect(messages).toEqual([[monday + 6, expect.stringContaining(proof)]])
+  expect(read).toHaveBeenCalledTimes(2)
 })
 
-it('恢复待转达记录后重新按步骤取证，不能换成入选的另一条或沿用缺少判断的旧记录', async () => {
+it('无法补查依赖时即使肯定也不转达', async () => {
+  const b = project()
+  b.facts.grants[0]!.reads = 1
+  const store = memory(b)
+  expect(
+    await run(store, async (s, i) =>
+      JSON.parse(i).可查来源 ? choose(s, i) : { result: '符合', reason: '需要证明', cite: [2] },
+    ),
+  ).toEqual([])
+  expect(job(await saved(store)).step).toMatchObject({ reason: '缺少核实前提的授权或次数' })
+})
+
+it('模型的结论不能夹带动作、消息或额外字段', async () => {
+  const store = memory(equipment())
+  expect(
+    await run(
+      store,
+      async (s, i) =>
+        JSON.parse(i).可查来源
+          ? cameraChoice(s, i)
+          : { result: '符合', reason: '代办', cite: [2], text: '已替你办好' },
+      releaseInfo,
+    ),
+  ).toEqual([])
+  expect(job(await saved(store)).step).toMatchObject({ reason: '阅读结果无效' })
+})
+
+it('恢复待转达记录后复查整份输入和引用，不能替换成另一条或沿用旧结论', async () => {
   const store = memory(project())
-  await run(store, choose, readGuide, monday + 5)
+  await run(store, choose, readGuide, monday + 4)
   const b = await saved(store)
   expect(job(b).step).toEqual({ kind: 'share', proof: [4] })
-  for (const change of ['替换', '旧记录', '身份变动']) {
+  for (const change of ['引用', '来源', '改届次', '旧记录', '改结论', '换标题', '附件', '改原话']) {
     const next = structuredClone(b)
     const p = job(next)
-    if (change === '替换') p.step = { kind: 'share', proof: [2] }
-    if (change === '旧记录') delete p.checks
-    if (change === '身份变动') p.checks![0]!.who = '不明'
+    if (change === '引用') {
+      p.step = { kind: 'share', proof: [2] }
+      p.reading!.cite = [2]
+    }
+    if (change === '来源') p.evidence[3]!.source = guide
+    if (change === '改届次') p.edition = '2028年'
+    if (change === '旧记录') delete p.reading
+    if (change === '改结论') p.reading!.result = '不明'
+    if (change === '换标题') next.facts.matters[0]!.title = '夏令营'
+    if (change === '附件') p.evidence[1]!.requires = guide
+    if (change === '改原话') p.mandate = [(p.original = '不用主动联系我。')]
     expect(await run(memory(next))).toEqual([])
   }
 })
@@ -595,7 +398,7 @@ it('收下改口就暂停。只停止本人所指的准备，不影响另一项�
   const book = await saved(store)
   expect(job(book)).toMatchObject({ step: { kind: 'end', reason: '本人已叫停' }, evidence: [] })
   expect(wakeAt(book)).toBe(release)
-  expect(await run(store)).toEqual([[release + 6, expect.stringContaining('其他项目')]])
+  expect(await run(store)).toEqual([[release + 5, expect.stringContaining('其他项目')]])
 })
 
 it('在途只收回通知，沿用当前查阅结果，后续准备不发消息', async () => {
@@ -619,7 +422,7 @@ it('在途只收回通知，沿用当前查阅结果，后续准备不发消息'
 
 it('保留查证但不再主动说。已核对、尚未转达的消息也能收回', async () => {
   const store = memory(project())
-  await run(store, choose, readGuide, monday + 5)
+  await run(store, choose, readGuide, monday + 4)
   expect(job(await saved(store)).step.kind).toBe('share')
   const text = '继续准备，不过别主动联系我'
   const r = await receive(store, { ...turn, text }, monday + 6, async () => change(false, text))

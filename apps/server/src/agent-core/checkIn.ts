@@ -1,6 +1,6 @@
 import { createBusinessTimeZone, formatBusinessDate, shiftBusinessDate } from '@tm/shared'
 import { z } from 'zod'
-import { terms, quotedTerms, type Proposal, type Term } from './mandate'
+import type { Proposal } from './mandate'
 import type { Ask } from './agreements'
 import type { Snapshot } from './actions'
 import { identify, references, type PendingTiming } from './references'
@@ -46,8 +46,8 @@ export type Preferences = {
 }
 const follow = z.discriminatedUnion('kind', [
   timing,
-  z.strictObject({ kind: z.literal('propose'), terms }),
-  z.strictObject({ kind: z.literal('narrow'), terms: terms.refine((items) => items.length > 0) }),
+  z.strictObject({ kind: z.literal('propose'), notify: z.boolean() }),
+  z.strictObject({ kind: z.literal('narrow') }),
   z.strictObject({
     kind: z.literal('preparation'),
     change: z.enum(['停止准备', '只查不说', '照旧', '重新确认']),
@@ -112,7 +112,7 @@ export function checkInText(q: CheckIn, title: string) {
 
 export type Outcome =
   | Proposal
-  | { kind: 'narrow'; terms: Term[] }
+  | { kind: 'narrow' }
   | { kind: 'preparation'; stop: boolean; reconfirm?: true }
   | { kind: 'attribute'; key: string; selected: string | null; reply: string }
   | TimingChange
@@ -144,7 +144,7 @@ export async function interpret(
   ask: Ask,
   possible: Invitation[],
   previous?: Previous,
-  preparing?: { matterId: string; terms: Term[] | undefined; paused: boolean }[],
+  preparing?: { matterId: string; originals: string[] | undefined; paused: boolean }[],
 ): Promise<{ answer: string; outcome: Outcome; matterId?: string }> {
   const { matters, checkIns = [] } = facts
   const zone = createBusinessTimeZone(prefs.timeZone)
@@ -182,13 +182,11 @@ export async function interpret(
       [
         instruction(canCancel),
         available &&
-          '本人明确交代帮忙查当前事项的公开要求，可提出待本人确认的委托，follow 用 {"kind":"propose","terms":{"时间":null,"方式":null,"动作":null}}。只查不说时各项为 null。本人只是考虑、自查、转述他人交代时用 none。',
+          '本人让你查当前事项的公开资料时，follow 用 {"kind":"propose","notify":true} 提出待确认的委托。本人只要留存或没要求主动告知时 notify 为 false。本人只是考虑、自查、转述他人交代时用 none。',
         preparation?.paused &&
           '这项准备已暂停。本人完整重述委托用 propose。若明确叫停或取消转达用 {"kind":"preparation","change":"停止准备 或 只查不说","quote":"本人决定的逐字原话"}。',
         hasPreparation &&
-          '正在为当前事项准备公开资料。本人只增加联系限制时用 {"kind":"narrow","terms":{"时间":null,"方式":null,"动作":null}}。其他交代用 {"kind":"preparation","change":"停止准备 或 只查不说 或 照旧 或 重新确认","quote":"本人决定的逐字原话"}。明确放弃此事或停止查资料用停止准备。明确要求别主动告知用只查不说。换条件、放宽或有歧义用重新确认。本人维持原意、假设、转述和犹豫用照旧。',
-        (available || hasPreparation) &&
-          'terms 将本人要求在同一步骤上同时满足的条件拆开。时间只摘什么时候办理，方式只摘在哪里或用什么渠道，动作只摘做什么或交什么，不要把时间和方式混入动作。每项用本人连续原话，缺少的填 null。不含本人身份、让你查资料的话或提醒时机。不能确定或有多种任选条件时不提议。',
+          '正在为当前事项准备公开资料。本人只增加联系限制时用 {"kind":"narrow"}。其他交代用 {"kind":"preparation","change":"停止准备 或 只查不说 或 照旧 或 重新确认","quote":"本人决定的逐字原话"}。明确放弃此事或停止查资料用停止准备。明确要求别主动告知用只查不说。换条件、放宽或有歧义用重新确认。本人维持原意、假设、转述和犹豫用照旧。',
         (target || canIdentify) && timingInstruction,
         canIdentify &&
           named.filter((m) => possible.some((i) => i.matterId === m.id)).length > 1 &&
@@ -221,7 +219,7 @@ export async function interpret(
             交代: q.original,
             时段: q.needsTime ? '等待重新约时间' : local(q.start) + ' 至 ' + local(q.end),
           })),
-        当前准备的联系条件: preparation?.terms,
+        当前准备的本人交代: preparation?.originals,
         本人这次说: turn.text,
       }),
     ),
@@ -336,10 +334,9 @@ export async function interpret(
       outcome: { kind: 'preparation', stop: false, reconfirm: true },
     }
   if (d.kind === 'propose' || d.kind === 'narrow') {
-    if (!quotedTerms({ original: turn.text, terms: d.terms })) return { answer, outcome: invalid }
     if (d.kind === 'propose')
       return available
-        ? { answer, matterId: matter.id, outcome: { ...d, grant: available } }
+        ? { answer, matterId: matter.id, outcome: { ...d, original: turn.text, grant: available } }
         : { answer, outcome: invalid }
     return hasPreparation
       ? { answer, matterId: matter.id, outcome: d }

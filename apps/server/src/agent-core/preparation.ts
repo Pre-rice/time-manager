@@ -1,14 +1,9 @@
 import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
 import { active, blocked, followUp, settle, type State } from './actions'
-import {
-  selectRequirements,
-  matchRequirements,
-  matchedProof,
-  supported,
-  type Criteria,
-} from './criteria'
-import type { Proposal } from './mandate'
+import { selectRequirements } from './criteria'
+import { readTogether, verified, type Reading } from './reading'
+import { conditions, type Proposal } from './mandate'
 import type { Ask } from './agreements'
 import type { Book, Store } from './durable'
 
@@ -32,7 +27,9 @@ type Step =
   | { kind: 'running'; revision: number }
   | { kind: 'end'; reason: string }
 
-export type Preparation = Criteria & {
+export type Preparation = {
+  mandate?: string[]
+  reading?: Reading
   grant: string
   scope?: Book['facts']['grants'][number]
   matterId: string
@@ -100,7 +97,9 @@ export async function confirmPreparation(
     !Number.isSafeInteger(limit) ||
     limit <= 0 ||
     typeof notify !== 'boolean' ||
-    (notify && !proposal.terms.length) ||
+    proposal.original !== receipt.turn.text ||
+    !proposal.original.trim() ||
+    (notify && proposal.notify !== true) ||
     (prior &&
       (prior.step.kind !== 'paused' ||
         !isDeepStrictEqual(prior.scope, grant) ||
@@ -124,7 +123,7 @@ export async function confirmPreparation(
     edition,
     limit,
     notify,
-    mandate: [{ original, terms: proposal.terms }],
+    mandate: [original],
     decisions: prior?.decisions ?? 0,
     next: now,
     step: { kind: 'decide' },
@@ -168,7 +167,37 @@ export function nextPreparation(book: Book) {
 function end(reason: string): Step {
   return { kind: 'end', reason }
 }
-async function choose(ask: Ask, title: string, job: Preparation, sources: string[]): Promise<Step> {
+function dependency(job: Preparation, sources: string[], cite: number[]): Step | undefined {
+  for (const id of cite) {
+    const source = job.evidence[id - 1]!.requires
+    if (!source || job.evidence.some((e) => e.source === source)) continue
+    if (!sources.includes(source)) return end('缺少核实前提的授权或次数')
+    job.questions.push({ source, question: '核实原文第' + id + '条所需的前置要求' })
+    return { kind: 'read', source }
+  }
+  return undefined
+}
+
+async function decide(
+  ask: Ask,
+  kind: 'decide' | 'verify',
+  title: string,
+  job: Preparation,
+  sources: string[],
+): Promise<Step> {
+  if (!conditions(job)) return end('缺少可核对的委托')
+  // 资料已经读完时直接作判断，不要求模型把它再抄一遍。
+  if (kind === 'verify' || (job.notify && !sources.length)) {
+    if (!job.notify || !job.evidence.length) return end('无法核对联系条件')
+    const result = await readTogether(ask, title, job)
+    if (!result) return end('阅读结果无效')
+    const missing = dependency(job, sources, result.cite)
+    if (missing) return missing
+    job.reading = result
+    job.selected = result.cite
+    if (result.result === '符合') return { kind: 'share', proof: [...result.cite] }
+    return end(result.result === '不明' ? '缺少适用依据' : '没有同时符合的步骤')
+  }
   const pick = await selectRequirements(ask, title, job, sources)
   if (!pick) return end('无法核对模型提议')
   if (pick.kind === 'read') {
@@ -185,26 +214,24 @@ async function choose(ask: Ask, title: string, job: Preparation, sources: string
   if (!pick.cite.length) return end('未找到可用依据')
   if (new Set(pick.cite).size !== pick.cite.length) return end('重复引用')
   if (pick.cite.some((id) => !job.evidence[id - 1])) return end('引用无法核对')
-  for (const id of pick.cite) {
-    const source = job.evidence[id - 1]!.requires
-    if (!source || job.evidence.some((e) => e.source === source)) continue
-    if (!sources.includes(source)) return end('缺少核实前提的授权或次数')
-    job.questions.push({ source, question: '核实原文第' + id + '条所需的前置要求' })
-    return { kind: 'read', source }
-  }
-  if (!supported(pick.duties, pick.cite, job.evidence)) return end('要求缺少原文依据')
+  const missing = dependency(job, sources, pick.cite)
+  if (missing) return missing
   job.selected = pick.cite
-  job.duties = pick.duties
-  if (!job.notify) return end('保留资料，不主动联系')
-  if (!pick.duties.length) return end('未提取到现行必做步骤')
-  return { kind: 'verify' }
+  return job.notify ? { kind: 'verify' } : end('保留资料，不主动联系')
 }
 
 function share(book: Book, p: Preparation, proof: number[], now: number) {
-  if (!p.notify || !proof.length || !isDeepStrictEqual(matchedProof(p), proof)) return
-  const quotes = proof.map((n) => p.evidence[n - 1]!)
   const { facts, state } = book
   const item = facts.matters.find((m) => m.id === p.matterId)!
+  if (
+    !p.notify ||
+    !conditions(p) ||
+    !proof.length ||
+    !isDeepStrictEqual(p.reading?.cite, proof) ||
+    !verified(item.title, p, proof)
+  )
+    return
+  const quotes = proof.map((n) => p.evidence[n - 1]!)
   const text = [
     '我查了「' + item.title + '」' + p.edition + '的公开说明，找到了你关心的要求。',
     ...quotes.map((q) => q.source + '「' + q.text + '」'),
@@ -219,31 +246,6 @@ function share(book: Book, p: Preparation, proof: number[], now: number) {
   const result = settle(pending, facts, now, new Map())
   if (result.message) state.contacts = result.state.contacts
   return result.message
-}
-
-async function decide(
-  ask: Ask,
-  kind: 'decide' | 'verify',
-  title: string,
-  job: Preparation,
-  sources: string[],
-): Promise<Step> {
-  if (kind === 'verify') {
-    const proof = await matchRequirements(ask, job)
-    if (!proof) return end('复核结果无效')
-    if (proof.length) return { kind: 'share', proof }
-    return end(
-      job.checks?.some(
-        (c) =>
-          c.who !== '他人' &&
-          !c.matches.includes('不符') &&
-          (c.who === '不明' || c.matches.includes('不明')),
-      )
-        ? '缺少适用依据'
-        : '没有同时符合的步骤',
-    )
-  }
-  return choose(ask, title, job, sources)
 }
 
 const nonempty = z.string().refine((t) => t.trim().length > 0)
@@ -381,8 +383,7 @@ export async function prepare(
     p.evidence.push(...(result.evidence ?? []))
     p.questions = draft.questions
     if (draft.selected) p.selected = draft.selected
-    if (draft.duties) p.duties = draft.duties
-    if (draft.checks) p.checks = draft.checks
+    if (draft.reading && p.notify) p.reading = draft.reading
     p.step =
       !p.notify && (result.step.kind === 'verify' || result.step.kind === 'share')
         ? end('保留资料，不主动联系')

@@ -117,11 +117,15 @@ function apply(book: Book, outcome: Outcome, first: Incoming, now: number, matte
   if (outcome.kind === 'propose') {
     if (book.preparations?.some((p) => p.grant === outcome.grant.id && p.step.kind !== 'paused'))
       return '这份查阅许可已使用，未重新开始。'
-    const when = outcome.terms.length
-      ? '只有同一项要求同时符合「' + outcome.terms.map((t) => t.原话).join('」「') + '」才联系你'
-      : '只保留资料，不主动联系'
+    const when = outcome.notify ? '只有符合你说的条件才主动联系你' : '只保留资料，不主动联系'
     return (
-      '我可以查「' + outcome.grant.sources.join('」「') + '」。' + when + '。等你确认范围再开始。'
+      '按你的交代「' +
+      outcome.original +
+      '」，我可以查「' +
+      outcome.grant.sources.join('」「') +
+      '」。' +
+      when +
+      '。等你确认范围再开始。'
     )
   }
   if (outcome.kind === 'preparation' || outcome.kind === 'narrow') {
@@ -131,9 +135,9 @@ function apply(book: Book, outcome: Outcome, first: Incoming, now: number, matte
     if (outcome.kind === 'narrow' || outcome.reconfirm) {
       facts.version++
       if (jobs.length === 1 && outcome.kind === 'narrow')
-        return narrow(jobs[0]!, { original: first.turn.text, terms: outcome.terms }, now)
+        return narrow(jobs[0]!, first.turn.text, now)
       for (const p of jobs) {
-        delete p.checks
+        delete p.reading
         p.step = { kind: 'paused' }
       }
       return '我没能确定新的范围，已暂停这件事的准备。请重新说明想查什么、什么时候联系你。'
@@ -375,7 +379,7 @@ export async function receive(store: Store, input: Turn, now: number, ask: Ask) 
             .map((p) => ({
               matterId: p.matterId,
               paused: p.step.kind === 'paused',
-              terms: p.notify ? conditions(p) : [],
+              originals: conditions(p),
             })),
         )
   // 不持锁等待模型。允许其他消息排队、其他事项到点，事实变更则必须重新判断。

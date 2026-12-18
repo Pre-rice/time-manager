@@ -20,7 +20,6 @@ import { conditions, combined } from './conditions'
 import { attribution, shorthand, audience } from './attribution'
 import { overview, continuation, recheck } from './overview'
 import {
-  preparationManuscript,
   preparation,
   preparationTransfer,
   preparationChange,
@@ -41,6 +40,9 @@ const scenarios = {
   readingDisplay: reading.bind(null, 2),
   readingTour: reading.bind(null, 3),
   readingEdit: reading.bind(null, 4),
+  readingLab: reading.bind(null, 5),
+  readingLabEdit: reading.bind(null, 6),
+  readingWithdraw: reading.bind(null, 7),
   journey,
   scope,
   priorities,
@@ -70,8 +72,6 @@ const scenarios = {
   continuation,
   recheck,
   preparation,
-  preparationManuscript: preparationManuscript.bind(null, false),
-  preparationRevision: preparationManuscript.bind(null, true),
   preparationTransfer: preparationTransfer.bind(null, false),
   preparationTransferExtra: preparationTransfer.bind(null, true),
   preparationChange,

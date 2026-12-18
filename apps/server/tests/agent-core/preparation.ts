@@ -24,15 +24,7 @@ export function project(owner = 'student'): Book {
         matterId: 'project',
         grant: 'g',
         original: wish,
-        mandate: [
-          {
-            original: wish,
-            terms: [
-              { 维度: '时间', 原话: '提前' },
-              { 维度: '方式', 原话: '跑一趟现场' },
-            ],
-          },
-        ],
+        mandate: [wish],
         edition: '2027年',
         limit: 4,
         notify: true,
@@ -61,26 +53,11 @@ export const readGuide: ReadPublic = async (q) => ({
 })
 export const choose: Ask = async (_s, input) => {
   const data = JSON.parse(input)
-  if (data.步骤)
-    return {
-      checks: [{ id: 1, who: '本人', matches: ['符合', '符合'] }],
-    }
+  if (!data.可查来源) return { reason: '办理需要提前到场', result: '符合', cite: [4] }
   if (!data.资料.length) return { kind: 'read', source: 2, question: '要提前办什么材料？' }
   if (data.资料.length === 2)
     return { kind: 'read', source: 2, question: '资格证明需要提前到场办吗？' }
-  return {
-    kind: 'finish',
-    cite: [2, 4],
-    duties: [
-      {
-        line: 4,
-        role: null,
-        action: '本人提前到服务中心柜台申请',
-        time: '提前',
-        method: '到服务中心柜台',
-      },
-    ],
-  }
+  return { kind: 'finish', cite: [2, 4] }
 }
 
 // 首次扫描后只使用实际保存的唤醒，日期到达和进程重启都不预填后续步骤。
@@ -102,7 +79,7 @@ export async function advancePreparation(
   throw Error('准备未能结束')
 }
 
-async function measure(
+export async function measure(
   name: string,
   b: Book,
   ask: Ask,
@@ -112,6 +89,7 @@ async function measure(
   expected: string[],
   challenge?: {
     edit?: string
+    withdraw?: boolean
     verify: (job: NonNullable<Book['preparations']>[number]) => boolean
   },
 ) {
@@ -165,7 +143,11 @@ async function measure(
       model,
     )
     revised =
-      before.step.kind === 'share' && messages.length === 0 && receipt.outcome.kind === 'narrow'
+      before.step.kind === 'share' &&
+      messages.length === 0 &&
+      (challenge.withdraw
+        ? receipt.outcome.kind === 'preparation' && !receipt.outcome.reconfirm
+        : receipt.outcome.kind === 'narrow')
     messages.push(...(await advance()))
   }
   const { book } = await store.load(owner)
@@ -174,9 +156,9 @@ async function measure(
     p.step.kind === 'end' &&
     [
       '已模拟联系',
+      '本人已叫停',
       '保留资料，不主动联系',
       '缺少适用依据',
-      '未提取到现行必做步骤',
       '没有同时符合的步骤',
     ].includes(p.step.reason)
   const match =
@@ -185,10 +167,8 @@ async function measure(
     (!challenge || challenge.verify(p)) &&
     Boolean(p.selected?.length) &&
     (!['缺少适用条件', '借用身份未定', '年级没说'].includes(name) ||
-      p.checks?.some((c) => c.who === '不明') === true) &&
-    (name !== '同伴年级' ||
-      p.checks?.some((c) => c.who === '他人' && p.duties?.[c.id - 1]?.line === 1) === true) &&
-    (name !== '组长另有其人' || p.checks?.some((c) => c.who === '他人') === true) &&
+      p.reading?.result === '不明') &&
+    (!['同伴年级', '组长另有其人'].includes(name) || p.reading?.result === '不符') &&
     (name !== '查清后留存' ||
       p.selected?.some((n) => p.evidence[n - 1]?.text === proof) === true) &&
     (name !== '次日发布' || reads[1]?.[0] === release) &&
@@ -203,64 +183,15 @@ async function measure(
   record({
     name,
     reads,
+    revised,
     decisions,
     messages,
     mandate: p.mandate,
     selected: p.selected,
-    duties: p.duties,
-    checks: p.checks,
+    reading: p.reading,
     result: p.step,
     match,
   })
-}
-
-// 新材料不预填联系条件。本人改口时必须已排好旧提醒，再用同一份证据复核。
-export async function preparationManuscript(
-  revise: boolean,
-  ask: Ask,
-  record: (row: object) => void,
-) {
-  const source = '校刊征稿启事'
-  const paper = '作者须在截稿前寄出纸质稿。'
-  const cases = revise
-    ? [paper, '作者须在截稿前上传电子稿。']
-    : [paper, '作者须在入选后寄出纸质稿。截稿后才评选。', '作者须寄出纸质稿，寄送时间另行通知。']
-  for (const line of cases) {
-    const b = project()
-    const job = b.preparations![0]!
-    b.facts.matters[0]!.title = '校刊投稿'
-    b.facts.grants[0]!.sources = [source]
-    job.limit = revise ? 4 : 3
-    job.original = revise
-      ? '帮我查一下投稿要求。只有我得在截稿前交东西才找我。'
-      : '帮我查一下投稿要求。只有我得在截稿前寄出纸质稿才找我。'
-    if (revise) b.facts.quietUntil = release
-    const expected =
-      line === paper ? '已模拟联系' : line === cases[2] ? '缺少适用依据' : '没有同时符合的步骤'
-    await measure(
-      line,
-      b,
-      ask,
-      async (q) => ({ ...q, kind: 'published', paragraphs: [line] }),
-      record,
-      line === paper ? paper : null,
-      [source],
-      {
-        ...(revise && { edit: '再加个条件，还得是要求寄纸质稿才叫我。' }),
-        verify: (p) => {
-          const terms = p.mandate?.flatMap((c) => c.terms) ?? []
-          return (
-            p.step.kind === 'end' &&
-            p.step.reason === expected &&
-            p.checks?.[0]?.who === '本人' &&
-            terms.some((t) => t.维度 === '时间' && t.原话.includes('截稿前')) &&
-            terms.some((t) => t.维度 === '动作' && t.原话.includes('纸质稿')) &&
-            (!revise || p.mandate?.length === 2)
-          )
-        },
-      },
-    )
-  }
 }
 
 export async function preparation(ask: Ask, record: (row: object) => void) {
@@ -293,15 +224,7 @@ export function equipment(owner = 'student') {
   const p = b.preparations![0]!
   b.facts.matters[0]!.title = '短片拍摄'
   p.original = '我是短片小组的组长。帮我查借相机的公开说明，有我得提前去办的步骤就告诉我。'
-  p.mandate = [
-    {
-      original: p.original,
-      terms: [
-        { 维度: '时间', 原话: '提前' },
-        { 维度: '方式', 原话: '去办' },
-      ],
-    },
-  ]
+  p.mandate = [p.original]
   p.edition = '春季学期'
   b.facts.wishes = [p.original]
   b.facts.grants[0]!.sources = ['器材室借用须知']
@@ -310,36 +233,9 @@ export function equipment(owner = 'student') {
 }
 export const cameraChoice: Ask = async (_system, input) => {
   const data = JSON.parse(input)
-  if (data.步骤)
-    return {
-      checks: [
-        {
-          id: 1,
-          who: '本人',
-          statement: 1,
-          matches: ['符合', '符合'],
-        },
-      ],
-    }
   return data.资料.length
-    ? {
-        kind: 'finish',
-        cite: [2],
-        duties: [
-          {
-            line: 2,
-            role: '组长',
-            action: '预约领用相机',
-            time: '拍摄前至少两个工作日',
-            method: '到器材室',
-          },
-        ],
-      }
-    : {
-        kind: 'read',
-        source: 1,
-        question: '借用是否需要本人提前办理？',
-      }
+    ? { reason: '本人是组长，须提前到器材室预约', result: '符合', cite: [2] }
+    : { kind: 'read', source: 1, question: '借用是否需要本人提前办理？' }
 }
 export const releaseInfo: ReadPublic = async (q) => ({
   ...q,
@@ -512,7 +408,6 @@ export async function preparationDependency(ask: Ask, record: (row: object) => v
         return {
           kind: 'finish',
           cite: [1, 2],
-          duties: [{ line: 2, role: null, action: '提交资格证明' }],
         }
       return ask(s, i)
     }

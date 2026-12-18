@@ -402,7 +402,7 @@ describe.skipIf(!local)('隔离库的约定、唤醒与回执', () => {
       async () => ({
         scope: 'current',
         date: false,
-        follow: { kind: 'propose', terms: { 时间: '提前' } },
+        follow: { kind: 'propose', notify: true },
       }),
     )
     if (outcome.kind !== 'propose') throw Error('未提出委托')
@@ -428,7 +428,7 @@ describe.skipIf(!local)('隔离库的约定、唤醒与回执', () => {
       async () => ({
         scope: 'current',
         date: false,
-        follow: { kind: 'narrow', terms: { 方式: '亲自到场' } },
+        follow: { kind: 'narrow' },
       }),
     )
     expect(edit.outcome.kind).toBe('narrow')
@@ -436,15 +436,14 @@ describe.skipIf(!local)('隔离库的约定、唤醒与回执', () => {
     expect(await store.due(release)).toContain(owner)
     expect(await scan(release)).toContain(tag)
     await scan(release + 1)
-    await scan(release + 2)
-    expect((await race(release + 3)).filter((t) => t.includes(reservation))).toHaveLength(1)
+    expect((await race(release + 2)).filter((t) => t.includes(reservation))).toHaveLength(1)
     expect(await store.due(release + 4)).not.toContain(owner)
     const { book } = await store.load(owner)
     expect(book.state.readings.map((r) => r.at)).toEqual([monday + 1, release])
     expect(book.preparations![0]!.evidence).toHaveLength(2)
-    expect(book.preparations![0]!.checks?.[0]?.terms.map((t) => t.原话)).toEqual([
-      '提前',
-      '亲自到场',
+    expect(book.preparations![0]!.mandate).toEqual([
+      '我是组长。查查借相机的规定，有要提前办的事就说。',
+      '还得是需要亲自到场的才找我。',
     ])
     expect(book.state.contacts).toHaveLength(1)
   }, 30000)
