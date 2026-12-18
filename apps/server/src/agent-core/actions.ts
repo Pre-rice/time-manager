@@ -40,6 +40,8 @@ export type Snapshot = Calendar & {
   startWarning?: { original: string; timeZone: string; onConflict?: boolean }
   quietUntil?: number
   awaiting?: string[]
+  awaitingSubmissions?: string[]
+  stoppedSubmissions?: { matterId: string; turn: string }[]
   wishes: string[]
   invitations?: Invitation[]
   timings?: Timing[]
@@ -391,7 +393,9 @@ export function blocked(
   if (action.kind !== 'read') {
     const ids = 'matters' in action ? action.matters : [action.matterId]
     const limit = contactLimit(
-      facts,
+      action.kind === 'submission' && facts.awaitingSubmissions
+        ? { ...facts, awaiting: facts.awaitingSubmissions }
+        : facts,
       ids,
       now,
       action.kind === 'contact' ? action.startBy : undefined,
@@ -551,6 +555,7 @@ function reminderAt(facts: Snapshot, item: Matter) {
 }
 
 export function alertAt(state: State, facts: Snapshot, item: Matter) {
+  if (facts.stoppedSubmissions?.some((s) => s.matterId === item.id)) return
   const alert = item.submission?.alert
   if (!alert) return
   const prior = lastAlert(state, item)

@@ -19,7 +19,11 @@ const batch =
   (...items: object[]) =>
   async () => ({ items })
 const ambiguous = '那个不用了'
-const unclear = batch(...[1, 2].map((id) => change(id, '指向不明', ambiguous)))
+const wait = (quote: string) => ({ alerts: [{ id: 1, decision: '等待', quote }] })
+const unclear = async (_: string, i: string) =>
+  JSON.parse(i).提交提醒
+    ? wait(ambiguous)
+    : batch(...[1, 2].map((id) => change(id, '指向不明', ambiguous)))()
 const jobs = async (store: ReturnType<typeof memory>) =>
   (await store.load(owner)).book.preparations!
 
@@ -81,6 +85,8 @@ it('漏评的独立委托须单独核实，无关改期不会重复请求或挡�
   const calls: string[] = []
   const r = await receive(store, turn, now, async (_, i) => {
     const input = JSON.parse(i)
+    if (input.提交提醒)
+      return { alerts: [{ id: 1, decision: '照旧', quote: '论文照旧', name: '论文' }] }
     calls.push(input.在办委托 ? '整组' : (input.当前事项 ?? input.本人这次说))
     if (input.在办委托) return { items: [stop] }
     if (!input.当前准备的本人交代) return { scope: 'other', date: false, follow: { kind: 'none' } }
@@ -154,7 +160,9 @@ it('待选期间插入论文改期不吞掉短答，答错编号不能影响任�
   await until(now, release)
   expect(messages).toEqual([[now, expect.stringContaining('期末论文')]])
   expect((await store.load(owner)).book.state.readings).toHaveLength(0)
-  const r = await receive(store, say('相机', 'answer'), release, async () => ({ choice: 2 }))
+  const r = await receive(store, say('相机', 'answer'), release, async (_, i) =>
+    JSON.parse(i).提交提醒 ? wait('相机') : { choice: 2 },
+  )
   expect(r.outcome.kind).toBe('invalid')
   expect((await jobs(store)).every((j) => j.hold)).toBe(true)
   await resume(store, owner, release, async () => ({ choice: 1 }))
@@ -211,9 +219,11 @@ it('委托和普通对话可以同时生效，不能因同一条消息停查而�
   await school(store)
   const turn = say('学术写作 · 期末论文我写完了，相机别查了')
   const r = await receive(store, turn, monday, async (_, i) =>
-    JSON.parse(i).在办委托
-      ? { items: [stop, same(2, turn.text)] }
-      : { scope: 'current', date: false, follow: { kind: 'report', status: 'finished' } },
+    JSON.parse(i).提交提醒
+      ? wait(turn.text)
+      : JSON.parse(i).在办委托
+        ? { items: [stop, same(2, turn.text)] }
+        : { scope: 'current', date: false, follow: { kind: 'report', status: 'finished' } },
   )
   expect(r.reply).toContain('已停止')
   expect(r.reply).toContain('做完')
@@ -250,6 +260,7 @@ it('普通对话还有问题要问清，改期也不能阻断同一句已核实�
   await school(store)
   const turn = say('相机别查了。那个明天改一下呢？')
   const r = await receive(store, turn, update.checked, async (_, i) => {
+    if (JSON.parse(i).提交提醒) return wait(turn.text)
     if (!JSON.parse(i).在办委托)
       return { scope: 'unclear', date: false, follow: { kind: 'unsupported' } }
     await feed(store, update, update.checked)
@@ -295,6 +306,7 @@ it('用固定判断回放无当前事项的对话，校验查阅、暂缓和论�
   await openConversation(
     async (_, i) => {
       const { 在办委托: items, 本人这次说: text } = JSON.parse(i)
+      if (JSON.parse(i).提交提醒) return wait(text)
       if (!items) return { scope: 'other', date: false, follow: { kind: 'none' } }
       const action =
         text === '那个不用了。' || text === '不用继续查了。'

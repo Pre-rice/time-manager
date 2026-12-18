@@ -8,6 +8,16 @@ import { candidates, references, resolveReference } from './references'
 import { review, settle } from './review'
 import { enabled, overviewTurn, type Overview } from './overview'
 import { openMandates, remainingStatement, type Control } from './openMandates'
+import {
+  contactTargets,
+  sameContact,
+  reviewContacts,
+  pendingSubmissions,
+  stopContacts,
+  stopped,
+  type ContactReview,
+  type Target,
+} from './submissionContact'
 import { conditions, restrict, suspendForRevision } from './mandate'
 import {
   readyShares,
@@ -38,6 +48,8 @@ export type Turn = Exchange & {
   replyToSignal?: string
 }
 type Incoming = {
+  targets?: Target[]
+  alerts?: ContactReview[]
   contactsAtArrival?: number
   preparations?: { grant: string; matterId: string; confirmation?: string }[]
   signal?: string
@@ -360,7 +372,14 @@ async function enqueue(store: Store, turn: Turn, now: number) {
         matterId,
         ...(confirmation && { confirmation }),
       }))
+    const titleAnswer = book.preparations?.some(
+      (j) =>
+        j.hold &&
+        book.facts.matters.some((m) => m.id === j.matterId && m.title === turn.text.trim()),
+    )
+    const targets = !signal && !titleAnswer && contactTargets(book, turn, now)
     book.inbox.push({
+      ...(targets && { targets }),
       ...(preparations?.length && { preparations }),
       ...(turn.conversation && { contactsAtArrival: book.state.contacts.length }),
       turn,
@@ -381,7 +400,10 @@ async function understandTurn(
   now: number,
   ask: Ask,
 ): Promise<Awaited<ReturnType<typeof interpret>> & { controls?: Control[] }> {
-  const turn = first.turn
+  const text = remainingStatement(first.turn.text, stopped(first.alerts))
+  if (text === undefined) throw Error('无法核对提交提醒的原话')
+  const turn = { ...first.turn, text }
+  if (!turn.text) return { answer: '', outcome: { kind: 'none', reply: '' } }
   // 抵达之后插入的提醒不能倒过来改变本句承接的话题。
   const contactCount = first.contactsAtArrival ?? before.state.contacts.length
   const last = before.receipts.at(-1)
@@ -415,7 +437,7 @@ async function understandTurn(
   if (first.signal) return resolveSignal(before, { ...turn, replyToSignal: first.signal }, now, ask)
   if (resolution) return { answer: '', ...resolution }
   let controls: Control[] | undefined
-  const request = statement(first)
+  const request = statement({ ...first, turn })
   if (
     !first.quoted &&
     !turn.focus &&
@@ -484,11 +506,35 @@ export async function receive(store: Store, input: Turn, now: number, ask: Ask) 
   const turn = structuredClone(input)
   const { owner, id, text } = turn
   if (!owner.trim() || !id.trim() || !text.trim()) throw new Error('本人消息无效')
-  const before = await enqueue(store, turn, now)
+  let before = await enqueue(store, turn, now)
   const prior = existing(before, turn)
   if (prior) return prior
-  const first = before.inbox[0]!
+  let first = before.inbox[0]!
   if (first.turn.id !== id) throw new Error('消息已保存，需先处理此前的交代')
+  // 先保存独立的提醒判断。查阅许可或普通对话失败时，后台和恢复进程都能看见同一结论。
+  if (first.targets && !first.alerts) {
+    const alerts = await reviewContacts(before, turn, first.targets, ask)
+    if (!alerts) {
+      const reply = '还没核对清楚这句话对提交提醒的影响。相关提醒暂缓，可能错过原时段。'
+      return { ...first, outcome: { kind: 'invalid' as const, reply }, reply, matterId: undefined }
+    }
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const { revision, book } = await read(store, owner, now)
+      const saved = existing(book, turn)
+      if (saved) return saved
+      const head = book.inbox[0]!
+      if (head.turn.id !== id) throw Error('消息顺序已变化')
+      if (!head.alerts) {
+        head.alerts = alerts
+        schedule(book, now, true)
+        if (!(await store.save(owner, revision, book))) continue
+      }
+      before = book
+      first = head
+      break
+    }
+    if (!first.alerts) throw Error('记录持续变化，提交提醒仍待核对')
+  }
   // 资料更新期间只复用完全相同的模型输入，指向、权限和最终动作仍从最新记录重新计算。
   const answers = new Map<string, unknown>()
   const decision = await understandTurn(before, first, now, async (s, i) => {
@@ -543,6 +589,9 @@ export async function receive(store: Store, input: Turn, now: number, ask: Ask) 
     const version = book.facts.version
     const answer = apply(book, outcome, first, now, decision.matterId)
     const changed = controls?.length ? applyControls(book, first, controls) : ''
+    const revised = book.facts.version === version + 1
+    const withdrawals = stopped(first.alerts)
+    const notices = stopContacts(book, turn, now, withdrawals)
     const receipt: Receipt = {
       ...first,
       ...(controls?.length && { controls }),
@@ -554,16 +603,19 @@ export async function receive(store: Store, input: Turn, now: number, ask: Ask) 
       contactCount: book.state.contacts.length,
       ...(decision.matterId && { matterId: decision.matterId }),
       outcome,
-      reply: [decision.answer, changed, answer].filter(Boolean).join('\n'),
+      reply: [decision.answer, ...notices, changed, answer].filter(Boolean).join('\n'),
     }
     // 同一句话撤回旧委托并提出另一项时，确认依据也包含刚刚生效的撤回。
     if (
       outcome.kind === 'propose' &&
-      ((outcome.previous && book.facts.version === version + 1) ||
-        (!outcome.previous && controls?.length && first.version === version))
+      ((outcome.previous && revised) ||
+        (!outcome.previous &&
+          (controls?.length || withdrawals.length) &&
+          first.version === version))
     )
       receipt.proposalVersion = book.facts.version
     delete receipt.preparations
+    delete receipt.targets
     delete receipt.contactsAtArrival
     book.receipts.push(receipt)
     schedule(book, now, true)
@@ -580,6 +632,8 @@ function applicable(book: Book, first: Incoming, now: number, outcome: Outcome):
       reply: '处理时已经错过原定起点，还没安排。要改个时间吗？',
       ...(outcome.kind === 'move' && { pause: outcome.question.id }),
     }
+  if (outcome.kind === 'report' && first.version !== book.facts.version)
+    return { kind: 'clarify', reply: '这期间记录变了，还没记下进度。现在做到哪一步了？' }
   const question = outcome.kind === 'clarify' && outcome.questionFor
   if (outcome.kind !== 'timing' && outcome.kind !== 'retract' && !question) return outcome
   if (first.version !== book.facts.version)
@@ -602,6 +656,33 @@ function applicable(book: Book, first: Incoming, now: number, outcome: Outcome):
       return { kind: 'clarify', reply: '这次邀请或适用时段已经结束，没改动偏好。' }
   }
   return outcome
+}
+
+// 仅由本人在原停联回执上明确撤销。不能用旧操作重开后来的停联或已更换的课程约定。
+export async function restoreSubmission(
+  store: Store,
+  owner: string,
+  turn: string,
+  matterId: string,
+  now: number,
+) {
+  const { book, revision } = await read(store, owner, now)
+  const muted = book.facts.stoppedSubmissions
+  if (book.inbox.length || !muted?.some((s) => s.matterId === matterId && s.turn === turn))
+    return false
+  const receipt = book.receipts.find((r) => r.turn.id === turn)
+  const original = stopped(receipt?.alerts).find((c) => c.matterId === matterId)
+  if (
+    !receipt ||
+    now < receipt.at ||
+    !original ||
+    !contactTargets(book, receipt.turn, now, true)?.some((c) => sameContact(c, original))
+  )
+    return false
+  book.facts.stoppedSubmissions = muted.filter((s) => s.matterId !== matterId)
+  book.facts.version++
+  schedule(book, now, true)
+  return store.save(owner, revision, book)
 }
 
 // 由恢复进程显式处理队首。模型不可用时停止，保留原话，不在这里循环重试。
@@ -657,6 +738,7 @@ function waitingFor(book: Book) {
       ? new Set(book.facts.signals?.find((s) => s.key === entry.signal)?.options.map((o) => o.id))
       : references(book.facts, statement(entry)).ids,
     at: entry.at,
+    entry,
   }))
 }
 
@@ -775,13 +857,14 @@ async function runWake(
   }
   if (!book.prefs.allowed) return due ? verify() : undefined
   const ready = { ...book.state, next: now }
-  // 收件后到理解完成前，所有相关主动联系都要等，不能从另一类约定绕过。
+  // 已核对的提交提醒可独立继续，不把这份结论拿去解除其他主动联系的限制。
   const waiting = waitingFor(book)
   const facts =
     waiting.length || check || signal
       ? {
           ...book.facts,
           ...((check || signal) && { invitations: [] }),
+          awaitingSubmissions: pendingSubmissions(book, waiting),
           awaiting: book.facts.matters
             .filter((m) => waiting.some(({ ids }) => !ids.size || ids.has(m.id)))
             .map((m) => m.id),

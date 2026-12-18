@@ -33,8 +33,9 @@ const examples = [
   ['不用继续查了。', '查', '停', '冬令营'],
 ] as const
 
-export async function openConversation(ask: Ask, record: (row: object) => void) {
+export async function openConversation(ask: Ask, record: (row: object) => void, group?: number) {
   for (const [i, [name, camera, camp, answer]] of examples.entries()) {
+    if (group !== undefined && Math.floor(i / 4) !== group) continue
     const book = pair()
     if (i % 2) book.preparations!.reverse()
     const store = memory(book)

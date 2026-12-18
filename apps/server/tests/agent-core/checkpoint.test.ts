@@ -11,6 +11,7 @@ import { courses, morning } from './dialogue'
 import { advance, late, project } from './conditions'
 import { ordinary } from './overview'
 import { cameraChoice, equipment, release, reservation } from './preparation'
+import { interrupt, keep, now as interruptedAt } from './interruption'
 import { pair } from './openConversation'
 import { checkpoint } from './checkpoint'
 import { arrange, night, warning } from './night'
@@ -387,6 +388,32 @@ describe.skipIf(!local)('隔离库的约定、唤醒与回执', () => {
     const b = (await store.load(owner)).book
     expect(b.overview!.attempts.map((a) => a.at)).toEqual([first, last])
     expect(b.state.contacts).toHaveLength(2)
+  }, 30000)
+  it('提交提醒核对后进程退出，重启争用只留一条改期消息，其他交代仍待处理', async () => {
+    const owner = 'interrupted-alert'
+    const { store } = db
+    await db.seed(pair(owner))
+    for (const event of [{ ...task, course: '中断实验课' }, sample, assessment, coverage])
+      await feed(store, event, monday, owner)
+    await interrupt(
+      store,
+      keep,
+      async () => ({ alerts: [{ id: 1, decision: '照旧', quote: '论文照旧', name: '论文' }] }),
+      owner,
+    )
+    await feed(
+      store,
+      { ...sample, revision: 2, checked: interruptedAt, due: at(2, 18) },
+      interruptedAt,
+      owner,
+    )
+    const runs = await Promise.all([restart(release, 'prepare'), restart(release, 'prepare')])
+    expect(runs.flat().filter((t) => t.includes('中断实验课'))).toHaveLength(1)
+    expect(runs.flat()).not.toContain('模拟查阅 ' + owner)
+    const { book } = await store.load(owner)
+    expect(book.inbox[0]?.alerts?.[0]?.decision).toBe('照旧')
+    expect(book.state.contacts).toHaveLength(1)
+    expect(book.state.readings).toEqual([])
   }, 30000)
   it('重启后仍等待本人选定，改口只解除另一份委托的暂缓，竞争扫描只查一次', async () => {
     const owner = 'open-question'

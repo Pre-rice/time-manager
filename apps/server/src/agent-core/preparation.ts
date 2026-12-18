@@ -5,6 +5,7 @@ import { selectRequirements } from './criteria'
 import { readTogether, selectExcerpts, verified, type Reading } from './reading'
 import { conditions, type Proposal } from './mandate'
 import { remainingStatement } from './openMandates'
+import { stopped } from './submissionContact'
 import type { Ask } from './agreements'
 import type { Book, Store } from './durable'
 
@@ -101,7 +102,11 @@ export async function confirmPreparation(
     !Number.isSafeInteger(limit) ||
     limit <= 0 ||
     typeof notify !== 'boolean' ||
-    proposal.original !== remainingStatement(receipt.turn.text, receipt.controls) ||
+    proposal.original !==
+      remainingStatement(
+        remainingStatement(receipt.turn.text, stopped(receipt.alerts)) ?? '',
+        receipt.controls,
+      ) ||
     !proposal.original.trim() ||
     (notify && proposal.notify !== true) ||
     (proposal.previous &&

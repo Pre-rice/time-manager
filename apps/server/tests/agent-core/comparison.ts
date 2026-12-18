@@ -34,16 +34,26 @@ import { requirements, amendments } from './requirements'
 import { reading } from './reading'
 import { mixedWeek } from './mixedWeek'
 import { handoff, omitted, openConversation, separate } from './openConversation'
+import { interruptedContact, simultaneous } from './interruption'
 
+const openGroup =
+  (group: number) => (ask: Parameters<typeof openConversation>[0], record: (row: object) => void) =>
+    openConversation(ask, record, group)
 const scenarios = {
+  simultaneous,
+  thinkingSimultaneous: simultaneous,
+  interruptedContact,
+  thinkingInterruptedContact: interruptedContact,
   omitted,
   thinkingOmitted: omitted,
   openCheckIn: separate,
   thinkingOpenCheckIn: separate,
   handoff,
   thinkingHandoff: handoff,
-  openConversation,
-  thinkingOpenConversation: openConversation,
+  openConversation: openGroup(0),
+  openConversationExtra: openGroup(1),
+  thinkingOpenConversation: openGroup(0),
+  thinkingOpenConversationExtra: openGroup(1),
   mixedControl: mixedWeek.bind(null, 0),
   mixedContext: mixedWeek.bind(null, 1),
   mixedContrast: mixedWeek.bind(null, 2),
@@ -219,6 +229,9 @@ export async function compare(
   const paired =
     thinking ||
     experiment === 'openConversation' ||
+    experiment === 'openConversationExtra' ||
+    experiment === 'interruptedContact' ||
+    experiment === 'simultaneous' ||
     experiment === 'handoff' ||
     experiment === 'omitted' ||
     experiment === 'openCheckIn' ||

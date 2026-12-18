@@ -27,7 +27,7 @@ export type Control = {
 }
 
 // 一段改口不能再拿去取消另一次询问。只剥离首尾独立的完整分句，不能拼接两段话造出新意思。
-export function remainingStatement(text: string, controls?: Control[]) {
+export function remainingStatement(text: string, controls?: { quote: string }[]) {
   if (!controls?.length) return text
   text = text.trim()
   const boundary = /[，,。！？!?；;\n]/
