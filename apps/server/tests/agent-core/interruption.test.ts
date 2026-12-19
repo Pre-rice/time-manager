@@ -88,7 +88,9 @@ it('同时点名别的事项，停联仍跨过中断和后续改期，不动查�
 it('后到的撤回也要挡住旧的维持结论，按序恢复前后都不发', async () => {
   const store = await setup()
   await interrupt(store, keep, same)
-  await expect(receive(store, say(stop, 'next'), now, withdraw)).rejects.toThrow('此前')
+  await expect(receive(store, say(stop, 'next'), now, withdraw)).resolves.toMatchObject({
+    outcome: { kind: 'queued' },
+  })
   expect(await advance(store)).toEqual([])
   await resume(store, owner, afterStart, finish)
   expect(await wake(store, owner, afterStart)).toBeUndefined()

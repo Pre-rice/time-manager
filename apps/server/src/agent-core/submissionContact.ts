@@ -2,7 +2,7 @@ import { z } from 'zod'
 import type { Ask } from './agreements'
 import type { Book, Turn } from './durable'
 import { active } from './actions'
-import { remainingStatement } from './openMandates'
+import { clauseAt, remainingStatement } from './openMandates'
 import { namesIn, readMessage } from './turnReading'
 import { createBusinessTimeZone } from '@tm/shared'
 
@@ -10,6 +10,7 @@ export type Target = { matterId: string; title: string; revision: number }
 export type ContactReview = Target & {
   decision: '照旧' | '停止' | '等待' | '今天暂停'
   until?: number
+  restatement?: true
   quote: string
 }
 
@@ -109,12 +110,16 @@ export async function reviewContacts(
   )
     return
   const checks: ContactReview[] = []
-  const restatements: { quote: string }[] = []
   for (const [i, target] of targets.entries()) {
     const entry =
       result.alerts.find((r) => r.id === i + 1) ??
       (reading.sparse && { decision: '等待' as const, quote: turn.text, name: null })
-    if (!entry || !turn.text.includes(entry.quote)) return
+    // 单项维持错引不能放行该项。撤回证据或编号出错时，不能排除撤回指向其他项。
+    if (!entry) return
+    if (!turn.text.includes(entry.quote)) {
+      if (entry.decision === '照旧' || entry.decision === '无关') continue
+      return
+    }
     const { name, decision } = entry
     // 到期后的维持说明有自己的分句。只扣除今天的要求，保留后文供对话判断。
     const quote =
@@ -129,10 +134,13 @@ export async function reviewContacts(
     const direct = !/[，,。！？!?；;\n“”‘’「」"『』]/.test(clauseText)
     const clause = remainingStatement(turn.text, [{ quote }])
     const unique =
-      mentioned && direct && clause !== undefined && target.title.includes(name) && !other
+      mentioned &&
+      direct &&
+      clauseAt(turn.text.trim(), quote) &&
+      target.title.includes(name) &&
+      !other
     const keep = decision === '照旧' && unique
-    if (keep && /^(照旧|照常(?:提醒)?|不变)$/.test(clauseText.replace(name, '')))
-      restatements.push({ quote })
+    const restatement = keep && /^(照旧|照常(?:提醒)?|不变)$/.test(clauseText.replace(name, ''))
     // 明确点名的是另一项已约询问，且没有提醒动作，不能让错配的作业编号吞掉这句改口。
     const retract = decision === '停止' || decision === '今天暂停'
     const withdrawal =
@@ -185,6 +193,7 @@ export async function reviewContacts(
       ...target,
       quote,
       ...(until && { until }),
+      ...(restatement && { restatement: true as const }),
       decision: until
         ? '今天暂停'
         : withdrawal && decision === '停止'
@@ -194,8 +203,8 @@ export async function reviewContacts(
             : '等待',
     })
   }
-  if (remainingStatement(turn.text, stopped(checks)) === undefined) return
-  return { checks, draft: { context: reading.context, dialogue: result.dialogue, restatements } }
+  if (!checks.length || remainingStatement(turn.text, stopped(checks)) === undefined) return
+  return { checks, draft: { context: reading.context, dialogue: result.dialogue } }
 }
 
 export function stopped(checks?: ContactReview[]) {

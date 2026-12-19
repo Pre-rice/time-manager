@@ -36,12 +36,21 @@ import { mixedWeek } from './mixedWeek'
 import { handoff, omitted, openConversation, separate } from './openConversation'
 import { interruptedContact, simultaneous } from './interruption'
 
+import { recovery } from './recovery'
 import { campus } from './campus'
 
 const openGroup =
   (group: number) => (ask: Parameters<typeof openConversation>[0], record: (row: object) => void) =>
     openConversation(ask, record, group)
 const scenarios = {
+  recoveryCorrection: recovery('更正'),
+  thinkingRecoveryCorrection: recovery('更正'),
+  recoveryEmpty: recovery('无结果'),
+  recoveryQuote: recovery('错引'),
+  recoveryProgress: recovery('进度'),
+  thinkingRecoveryEmpty: recovery('无结果'),
+  thinkingRecoveryQuote: recovery('错引'),
+  thinkingRecoveryProgress: recovery('进度'),
   campusChat: campus(0),
   campusFollow: campus(1),
   campusHold: campus(2),
@@ -236,6 +245,7 @@ export async function compare(
   const thinking = experiment.startsWith('thinking')
   const paired =
     thinking ||
+    experiment.startsWith('recovery') ||
     experiment.startsWith('campus') ||
     experiment === 'openConversation' ||
     experiment === 'openConversationExtra' ||

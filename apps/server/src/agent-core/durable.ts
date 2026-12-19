@@ -18,7 +18,7 @@ import {
   type ContactReview,
   type Target,
 } from './submissionContact'
-import { currentReading, skipMandates, noRequest, type Reading } from './turnReading'
+import { currentReading, skipMandates, isChat, type Reading } from './turnReading'
 import { conditions, restrict, suspendForRevision } from './mandate'
 import {
   readyShares,
@@ -49,6 +49,7 @@ export type Turn = Exchange & {
   replyToSignal?: string
 }
 type Incoming = {
+  progressAtArrival?: ReturnType<typeof namedSubmission>
   targets?: Target[]
   alerts?: ContactReview[]
   contactsAtArrival?: number
@@ -290,7 +291,7 @@ function apply(book: Book, outcome: Outcome, first: Incoming, now: number, matte
     matterId &&
     'basis' in outcome &&
     outcome.basis !== 'cancel' &&
-    first.version === facts.version
+    (outcome.kind === 'report' || first.version === facts.version)
   ) {
     const item = facts.matters.find((m) => m.id === matterId)!
     const blocks =
@@ -347,6 +348,20 @@ function apply(book: Book, outcome: Outcome, first: Incoming, now: number, matte
   return `${outcome.kind === 'move' ? '已改到' : '已安排在'} ${time(Math.max(q.start, facts.quietUntil ?? q.start))} 至 ${time(q.end).slice(-5)} 间问一次「${title}」${topic}。${stop}这次不查平台。`
 }
 
+// 本人直接点名一份作业时，保留进度所依赖的事实。依赖上下文或已有询问时仍按整版核对。
+function namedSubmission(facts: Snapshot, turn: Turn) {
+  if (turn.focus || turn.replyToCheckIn || turn.replyToSignal || turn.replyToTiming) return
+  const { named } = references(facts, turn)
+  const item = named[0]
+  if (
+    named.length !== 1 ||
+    !item?.submission ||
+    facts.checkIns?.some((q) => q.matterId === item.id)
+  )
+    return
+  return { item, reports: (facts.progress ?? []).filter((p) => p.matterId === item.id) }
+}
+
 // 先收下原话，避免理解期间后台抢先打扰。重试只针对写入竞争，不重复调用模型。
 async function enqueue(store: Store, turn: Turn, now: number) {
   for (let i = 0; i < 3; i++) {
@@ -380,7 +395,9 @@ async function enqueue(store: Store, turn: Turn, now: number) {
         book.facts.matters.some((m) => m.id === j.matterId && m.title === turn.text.trim()),
     )
     const targets = !signal && !titleAnswer && contactTargets(book, turn, now)
+    const progress = namedSubmission(book.facts, turn)
     book.inbox.push({
+      ...(progress && { progressAtArrival: structuredClone(progress) }),
       ...(targets && { targets }),
       ...(preparations?.length && { preparations }),
       ...(turn.conversation && { contactsAtArrival: book.state.contacts.length }),
@@ -489,7 +506,18 @@ async function understandTurn(
         outcome: { kind: 'none', reply: '' },
       }
   }
-  if (!previous && !possible.length && noRequest(draft, request.text)) {
+  // 只略去已经核对的简单维持分句。省略主语时保留上文，不能把「我交了」移给另一件事。
+  const kept = first.alerts?.filter((c) => c.restatement)
+  const rest = remainingStatement(request.text, kept)
+  const named = first.progressAtArrival?.item
+  if (
+    rest &&
+    named &&
+    rest.includes(named.title) &&
+    !before.facts.grants.some((g) => g.preparationOnly && g.matterId === named.id)
+  )
+    request.text = rest
+  if (!previous && !possible.length && (isChat(draft) || rest === '')) {
     return {
       answer: '',
       ...(controls?.length && { controls }),
@@ -517,40 +545,66 @@ async function understandTurn(
   return controls?.length ? { ...parsed, controls } : parsed
 }
 
+function missingContacts(entry: Incoming) {
+  return entry.targets?.filter((t) => !entry.alerts?.some((c) => sameContact(c, t)))
+}
+
+// 每条收件独立核对提醒。只补缺项，落后的并发判断不能改写先保存的证据。
+async function reviewIncoming(
+  store: Store,
+  before: Book,
+  entry: Incoming,
+  now: number,
+  ask: Ask,
+): Promise<{ book: Book; draft?: Reading }> {
+  const missing = missingContacts(entry)
+  if (!missing?.length) return { book: before }
+  const { turn } = entry
+  const review = await reviewContacts(before, turn, missing, entry.at, ask)
+  if (!review) return { book: before }
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const { revision, book } = await read(store, turn.owner, now)
+    const current = book.inbox.find((r) => r.turn.id === turn.id)
+    if (!current || !isDeepStrictEqual(current.alerts, entry.alerts)) return { book }
+    const checks = [...(current.alerts ?? []), ...review.checks]
+    if (remainingStatement(turn.text, stopped(checks)) === undefined) return { book }
+    current.alerts = checks
+    schedule(book, now, true)
+    if (await store.save(turn.owner, revision, book))
+      return entry.alerts ? { book } : { book, draft: review.draft }
+  }
+  throw Error('记录持续变化，提交提醒仍待核对')
+}
+
+// 原话落库后进程可能退出。恢复进程可以只核对一条缺失的提醒，不用等队首的普通对话。
+export async function resumeContacts(store: Store, owner: string, now: number, ask: Ask) {
+  const { book } = await read(store, owner, now)
+  const pending = book.inbox.find((e) => missingContacts(e)?.length)
+  if (!pending) return
+  const latest = await reviewIncoming(store, book, pending, now, ask)
+  const entry = latest.book.inbox.find((e) => e.turn.id === pending.turn.id)
+  return { id: pending.turn.id, complete: !entry || !missingContacts(entry)?.length }
+}
+
 export async function receive(store: Store, input: Turn, now: number, ask: Ask) {
   const turn = structuredClone(input)
   const { owner, id, text } = turn
   if (!owner.trim() || !id.trim() || !text.trim()) throw new Error('本人消息无效')
-  let before = await enqueue(store, turn, now)
-  const prior = existing(before, turn)
+  const queued = await enqueue(store, turn, now)
+  const prior = existing(queued, turn)
   if (prior) return prior
-  let first = before.inbox[0]!
-  if (first.turn.id !== id) throw new Error('消息已保存，需先处理此前的交代')
-  let draft: Reading | undefined
-  // 先保存独立的提醒判断。查阅许可或普通对话失败时，后台和恢复进程都能看见同一结论。
-  if (first.targets && !first.alerts) {
-    const review = await reviewContacts(before, turn, first.targets, first.at, ask)
-    if (!review) {
-      const reply = '还没核对清楚这句话对提交提醒的影响。相关提醒暂缓，可能错过原时段。'
-      return { ...first, outcome: { kind: 'invalid' as const, reply }, reply, matterId: undefined }
-    }
-    for (let attempt = 0; attempt < 3; attempt++) {
-      const { revision, book } = await read(store, owner, now)
-      const saved = existing(book, turn)
-      if (saved) return saved
-      const head = book.inbox[0]!
-      if (head.turn.id !== id) throw Error('消息顺序已变化')
-      if (!head.alerts) {
-        head.alerts = review.checks
-        schedule(book, now, true)
-        if (!(await store.save(owner, revision, book))) continue
-        draft = review.draft
-      }
-      before = book
-      first = head
-      break
-    }
-    if (!first.alerts) throw Error('记录持续变化，提交提醒仍待核对')
+  const entry = queued.inbox.find((r) => r.turn.id === id)!
+  const { book: before, draft } = await reviewIncoming(store, queued, entry, now, ask)
+  const completed = existing(before, turn)
+  if (completed) return completed
+  const first = before.inbox.find((r) => r.turn.id === id)!
+  if (first !== before.inbox[0]) {
+    const reply = '这条消息已收下。前一句还没处理完，可能受影响的提醒先暂停。'
+    return { ...first, outcome: { kind: 'queued' as const, reply }, reply, matterId: undefined }
+  }
+  if (missingContacts(first)?.length) {
+    const reply = '还没核对清楚这句话对提交提醒的影响。未核实的提醒暂缓，可能错过原时段。'
+    return { ...first, outcome: { kind: 'invalid' as const, reply }, reply, matterId: undefined }
   }
   // 资料更新期间只复用完全相同的模型输入，指向、权限和最终动作仍从最新记录重新计算。
   const answers = new Map<string, unknown>()
@@ -599,7 +653,7 @@ export async function receive(store: Store, input: Turn, now: number, ask: Ask) 
       )
       if (!isDeepStrictEqual(latest, decision)) throw stale()
     }
-    const outcome = applicable(book, first, now, decision.outcome)
+    const outcome = applicable(book, first, now, decision.outcome, decision.matterId)
     // 结构损坏和模型不可用一样，不能当成「本人没有改口」。保留队首和上轮话题，显式恢复。
     if (outcome.kind === 'invalid') {
       const paused = book.facts.checkIns?.some((q) => q.awaiting && !q.needsTime)
@@ -644,6 +698,7 @@ export async function receive(store: Store, input: Turn, now: number, ask: Ask) 
     )
       receipt.proposalVersion = book.facts.version
     delete receipt.preparations
+    delete receipt.progressAtArrival
     delete receipt.targets
     delete receipt.contactsAtArrival
     book.receipts.push(receipt)
@@ -654,7 +709,13 @@ export async function receive(store: Store, input: Turn, now: number, ask: Ask) 
 }
 
 // 跨日恢复仍从收件时解释「明晚」。旧消息不能修改后来才生效的约定。
-function applicable(book: Book, first: Incoming, now: number, outcome: Outcome): Outcome {
+function applicable(
+  book: Book,
+  first: Incoming,
+  now: number,
+  outcome: Outcome,
+  matterId?: string,
+): Outcome {
   if (
     outcome.kind === 'retopic' &&
     (first.version !== book.facts.version || now >= outcome.question.start)
@@ -666,8 +727,33 @@ function applicable(book: Book, first: Incoming, now: number, outcome: Outcome):
       reply: '处理时已经错过原定起点，还没安排。要改个时间吗？',
       ...(outcome.kind === 'move' && { pause: outcome.question.id }),
     }
-  if (outcome.kind === 'report' && first.version !== book.facts.version)
+  if (
+    (outcome.kind === 'report' ||
+      (first.progressAtArrival && 'basis' in outcome && outcome.basis !== 'cancel')) &&
+    first.version !== book.facts.version &&
+    (!first.progressAtArrival ||
+      first.progressAtArrival.item.id !== matterId ||
+      !isDeepStrictEqual(first.progressAtArrival, namedSubmission(book.facts, first.turn)))
+  )
     return { kind: 'clarify', reply: '这期间记录变了，还没记下进度。现在做到哪一步了？' }
+  // 两句一起等恢复时，第一句自报会改变版本。只允许后一句撤回紧邻的那份自报。
+  if (outcome.kind === 'retract' && !outcome.restore && first.progressAtArrival) {
+    const prior = book.receipts.at(-1)
+    const current = namedSubmission(book.facts, first.turn)
+    if (
+      !first.progressAtArrival.reports.length &&
+      current?.reports.length === 1 &&
+      current.reports[0]!.turn === outcome.turn &&
+      isDeepStrictEqual(current.item, first.progressAtArrival.item) &&
+      prior?.turn.id === outcome.turn &&
+      prior.outcome.kind === 'report' &&
+      prior.matterId === matterId &&
+      prior.at <= first.at &&
+      first.turn.conversation?.trim() &&
+      prior.turn.conversation === first.turn.conversation
+    )
+      return outcome
+  }
   const question = outcome.kind === 'clarify' && outcome.questionFor
   if (outcome.kind !== 'timing' && outcome.kind !== 'retract' && !question) return outcome
   if (first.version !== book.facts.version)

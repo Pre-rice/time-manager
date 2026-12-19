@@ -31,7 +31,7 @@ it('交代和撤回连着到达，按收件先后恢复，中间不发问。跨�
     ).rejects.toThrow('判断中断')
     await expect(
       receive(store, { ...message, id: 'withdraw', text: '不用问了' }, monday + 1, agree),
-    ).rejects.toThrow('消息已保存')
+    ).resolves.toMatchObject({ outcome: { kind: 'queued' } })
     const first = await resume(store, owner, now, agree)
     expect(first?.outcome.kind).toBe(now < evening ? 'add' : 'clarify')
     expect(await store.due(evening + 100)).toEqual([])

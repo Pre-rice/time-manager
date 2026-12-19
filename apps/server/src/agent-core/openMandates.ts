@@ -26,26 +26,51 @@ export type Control = {
   quote: string
 }
 
+const boundary = /[，,。！？!?；;\n]/
+
+// 只核实是否独立成句。中间的分句也可以作证，但不能直接扣去它拼接首尾。
+export function clauseAt(text: string, quote: string) {
+  const start = text.indexOf(quote)
+  const end = start + quote.length
+  if (start < 0 || start !== text.lastIndexOf(quote)) return
+  if (start && !boundary.test(text.slice(start - 1, start + 1))) return
+  if (end < text.length && !boundary.test(text.slice(end - 1, end + 1))) return
+  return { start, end }
+}
+
 // 一段改口不能再拿去取消另一次询问。只剥离首尾独立的完整分句，不能拼接两段话造出新意思。
 export function remainingStatement(text: string, controls?: { quote: string }[]) {
   if (!controls?.length) return text
   text = text.trim()
-  const boundary = /[，,。！？!?；;\n]/
   const quotes = [...new Set(controls.map((c) => c.quote.trim()))]
   const gaps: string[] = []
   let cursor = 0
   for (const quote of quotes.sort((a, b) => text.indexOf(a) - text.indexOf(b))) {
-    const start = text.indexOf(quote)
-    const end = start + quote.length
-    if (start < cursor || start !== text.lastIndexOf(quote)) return
-    if (start && !boundary.test(text.slice(start - 1, start + 1))) return
-    if (end < text.length && !boundary.test(text.slice(end - 1, end + 1))) return
-    gaps.push(text.slice(cursor, start))
-    cursor = end
+    const clause = clauseAt(text, quote)
+    if (!clause || clause.start < cursor) return
+    gaps.push(text.slice(cursor, clause.start))
+    cursor = clause.end
   }
   gaps.push(text.slice(cursor))
   const rest = gaps.map((s) => s.replace(/^[，,。！？!?；;\s]+|[，,；;\s]+$/g, '')).filter(Boolean)
   return rest.length <= 1 ? (rest[0] ?? '') : undefined
+}
+
+const words = new Intl.Segmenter('zh', { granularity: 'word' })
+
+// 模型只能从原话里找称呼。给出两边共有的词供定位，最终仍核对整段引文、称呼和委托。
+export function matchingTerms<T>(text: string, names: { id: T; lines: string[] }[]) {
+  const fragments = new Set<string>()
+  for (const { segment, isWordLike } of words.segment(text))
+    if (isWordLike && segment.length >= 2) fragments.add(segment)
+  for (const n of names) {
+    const title = n.lines[0]
+    if (title && text.includes(title)) fragments.add(title)
+  }
+  return names.map((n) => ({
+    id: n.id,
+    terms: [...fragments].filter((s) => n.lines.some((l) => l.includes(s))),
+  }))
 }
 
 // “不再问”可能指另一个约好的问题。只提示本人在这句话里已经点名的标题。
@@ -129,11 +154,21 @@ export async function openMandates(
       if (choice.choice) return choose(choice.choice - 1)
     }
   }
+  const hints = matchingTerms(
+    turn.text,
+    options.map((o) => ({
+      id: o.id,
+      lines: [o.事项!, ...o.本人交代!],
+    })),
+  )
   const result = assessment.safeParse(
     await ask(
       instruction,
       JSON.stringify({
-        在办委托: options,
+        在办委托: options.map((o, i) => ({
+          ...o,
+          ...(hints[i]!.terms.length && { 原话中可能的称呼: hints[i]!.terms }),
+        })),
         本句点名的进度询问: namedQuestions(book, turn.text),
         待回答的追问: choices.length ? question?.reply : undefined,
         本人这次说: turn.text,

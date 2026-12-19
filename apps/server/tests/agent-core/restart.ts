@@ -1,5 +1,6 @@
 import { checkpoint } from './checkpoint'
-import { resume, wake } from '../../src/agent-core/durable'
+import { resumeContacts, resume, wake } from '../../src/agent-core/durable'
+import { correction as contactChange, later } from './recovery'
 import { response } from './evidence'
 import { risk, judgment, correction } from './attribution'
 import { cameraChoice, release, releaseInfo } from './preparation'
@@ -10,6 +11,16 @@ import type { Query } from '../../src/agent-core/evidence'
 const { pool, store } = checkpoint(process.argv[2]!)
 const now = Number(process.argv[3])
 try {
+  if (process.argv[4] === 'contacts') {
+    for (const owner of await store.pending()) {
+      await resumeContacts(store, owner, now, async (_, i) => {
+        const input = JSON.parse(i)
+        if (input.本人这次说 !== later || input.提交提醒.length !== 2)
+          throw new Error('只应恢复后到消息的两份提醒')
+        return contactChange
+      })
+    }
+  }
   if (process.argv[4] === 'resume') {
     for (const owner of await store.pending()) {
       await resume(store, owner, now, async (_system, input) => {

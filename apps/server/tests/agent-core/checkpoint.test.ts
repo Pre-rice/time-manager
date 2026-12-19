@@ -12,6 +12,8 @@ import { advance, late, project } from './conditions'
 import { ordinary } from './overview'
 import { cameraChoice, equipment, release, reservation } from './preparation'
 import { interrupt, keep, now as interruptedAt } from './interruption'
+import { lab } from './campus'
+import { earlier, initial, later, twoCourses } from './recovery'
 import { pair } from './openConversation'
 import { checkpoint } from './checkpoint'
 import { arrange, night, warning } from './night'
@@ -414,6 +416,39 @@ describe.skipIf(!local)('隔离库的约定、唤醒与回执', () => {
     expect(book.inbox[0]?.alerts?.[0]?.decision).toBe('照旧')
     expect(book.state.contacts).toHaveLength(1)
     expect(book.state.readings).toEqual([])
+  }, 30000)
+  it('后到改口刚收下就退出，两个进程可单独恢复提醒，不越过尚未处理的委托', async () => {
+    const owner = 'queued-contact'
+    const { store } = db
+    const seed = await twoCourses()
+    const { book } = await seed.load('student')
+    book.facts.owner = book.state.owner = owner
+    await db.seed(book)
+    const turn = { owner, id: 'old', text: earlier }
+    await receive(store, turn, monday, async (_, i) => (JSON.parse(i).提交提醒 ? initial : null))
+    await expect(
+      receive(store, { ...turn, id: 'later', text: later }, monday + 1, async () => {
+        throw Error('模拟停机')
+      }),
+    ).rejects.toThrow('模拟停机')
+    const now = monday + 2
+    for (const { courseId, assignmentId } of [task, lab])
+      await feed(
+        store,
+        { ...sample, courseId, assignmentId, revision: 2, checked: now, due: at(2, 18) },
+        now,
+        owner,
+      )
+    expect(await wake(store, owner, now)).toBeUndefined()
+    const runs = await Promise.all([restart(now, 'contacts'), restart(now, 'contacts')])
+    expect(runs.flat().filter((v) => v.includes('计算机网络 · 实验报告'))).toHaveLength(1)
+    const { book: b } = await store.load(owner)
+    expect(b.state.contacts).toHaveLength(1)
+    expect(b.state.contacts[0]!.subjects.map((s) => s.id)).toEqual([matterId(lab)])
+    expect(b.inbox.map((e) => e.turn.id)).toEqual(['old', 'later'])
+    expect(b.inbox[1]!.alerts?.map((a) => a.decision)).toEqual(['停止', '照旧'])
+    expect(b.receipts).toEqual([])
+    expect(b.state.readings).toEqual([])
   }, 30000)
   it('重启后仍等待本人选定，改口只解除另一份委托的暂缓，竞争扫描只查一次', async () => {
     const owner = 'open-question'

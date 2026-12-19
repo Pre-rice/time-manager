@@ -122,7 +122,7 @@ it('模型只返回时间片段时保留原消息和上轮话题，恢复前后�
   expect((await store.load('student')).book.receipts).toHaveLength(2)
   await expect(
     receive(store, turn('4', '我写完了，还没交。'), monday + 3, async () => report),
-  ).rejects.toThrow('消息已保存')
+  ).resolves.toMatchObject({ outcome: { kind: 'queued' } })
   expect(await wake(store, 'student', evening)).toBeUndefined()
   const recovered = await resume(store, 'student', evening + 1, async (_system, input) => {
     expect(JSON.parse(input)).toMatchObject({ 当前事项: '期末论文', 本人这次说: move.text })
@@ -210,7 +210,7 @@ it('以收件时刻区分改约和过期，判断中断、后来又收件都不�
     ).rejects.toThrow('判断中断')
     await expect(
       receive(store, turn('3', '统计实验哪天交？'), evening + 91, async () => date),
-    ).rejects.toThrow('消息已保存')
+    ).resolves.toMatchObject({ outcome: { kind: 'queued' } })
     const retry = await resume(store, 'student', evening + 92, async () => change('明早'))
     expect(retry?.outcome.kind).toBe(late ? 'clarify' : 'move')
     await resume(store, 'student', evening + 93, async () => date)
