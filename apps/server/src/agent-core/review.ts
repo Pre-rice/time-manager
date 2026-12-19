@@ -100,6 +100,8 @@ function nextReview(state: State, { now, facts, capacity }: Context) {
   }
   for (const limit of facts.limits ?? [])
     if (limit.until !== null) consider(limit.until, '单次暂停结束')
+  for (const s of facts.stoppedSubmissions ?? [])
+    if (s.until !== undefined) consider(s.until, '提交提醒暂停结束')
   if (facts.roundup) consider(facts.roundup.start, '约定简报')
   for (const q of facts.checkIns ?? [])
     if (!q.awaiting && !q.needsTime) consider(q.start, '约定询问')

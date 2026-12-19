@@ -25,7 +25,15 @@ export async function setup(withPreparation = true) {
 export async function interrupt(store: Store, text: string, ask: Ask, user = owner) {
   const failure = Error('模拟后续对话中断')
   try {
-    await receive(store, { ...say(text), owner: user }, now, async (s, i) => {
+    const interrupted: Store = {
+      ...store,
+      async save(id, revision, book) {
+        const ok = await store.save(id, revision, book)
+        if (ok && book.inbox[0]?.alerts && book.preparations?.length) throw failure
+        return ok
+      },
+    }
+    await receive(interrupted, { ...say(text), owner: user }, now, async (s, i) => {
       if (!JSON.parse(i).提交提醒) throw failure
       return ask(s, i)
     })

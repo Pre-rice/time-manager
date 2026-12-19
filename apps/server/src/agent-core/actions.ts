@@ -41,7 +41,7 @@ export type Snapshot = Calendar & {
   quietUntil?: number
   awaiting?: string[]
   awaitingSubmissions?: string[]
-  stoppedSubmissions?: { matterId: string; turn: string }[]
+  stoppedSubmissions?: { matterId: string; turn: string; until?: number }[]
   wishes: string[]
   invitations?: Invitation[]
   timings?: Timing[]
@@ -555,14 +555,15 @@ function reminderAt(facts: Snapshot, item: Matter) {
 }
 
 export function alertAt(state: State, facts: Snapshot, item: Matter) {
-  if (facts.stoppedSubmissions?.some((s) => s.matterId === item.id)) return
+  const stop = facts.stoppedSubmissions?.find((s) => s.matterId === item.id)
+  if (stop && stop.until === undefined) return
   const alert = item.submission?.alert
   if (!alert) return
   const prior = lastAlert(state, item)
-  if ((alert.advice || alert.previous) && prior?.alert !== alert.key) return 0
+  if ((alert.advice || alert.previous) && prior?.alert !== alert.key) return stop?.until ?? 0
   const at = reminderAt(facts, item)
   if (at === undefined || (prior?.alert === alert.key && prior.at >= at)) return
-  return at
+  return Math.max(at, stop?.until ?? at)
 }
 
 function renderPart(

@@ -18,6 +18,7 @@ import {
   type ContactReview,
   type Target,
 } from './submissionContact'
+import { currentReading, skipMandates, noRequest, type Reading } from './turnReading'
 import { conditions, restrict, suspendForRevision } from './mandate'
 import {
   readyShares,
@@ -342,6 +343,7 @@ function apply(book: Book, outcome: Outcome, first: Incoming, now: number, matte
     finished: '如果之前你说已经做完，我就不问了。',
   }[q.stop]
   const topic = { finished: '是否做完', submitted: '是否提交', progress: '的进展' }[q.topic]
+  if (outcome.kind === 'retopic') return `时间不变，改问「${title}」${topic}。${stop}`
   return `${outcome.kind === 'move' ? '已改到' : '已安排在'} ${time(Math.max(q.start, facts.quietUntil ?? q.start))} 至 ${time(q.end).slice(-5)} 间问一次「${title}」${topic}。${stop}这次不查平台。`
 }
 
@@ -399,6 +401,7 @@ async function understandTurn(
   first: Incoming,
   now: number,
   ask: Ask,
+  reading?: Reading,
 ): Promise<Awaited<ReturnType<typeof interpret>> & { controls?: Control[] }> {
   const text = remainingStatement(first.turn.text, stopped(first.alerts))
   if (text === undefined) throw Error('无法核对提交提醒的原话')
@@ -438,10 +441,15 @@ async function understandTurn(
   if (resolution) return { answer: '', ...resolution }
   let controls: Control[] | undefined
   const request = statement({ ...first, turn })
+  const draft =
+    !pending && !before.preparations?.some((p) => p.hold)
+      ? currentReading(reading, before, first.turn.text)
+      : undefined
   if (
     !first.quoted &&
     !turn.focus &&
     !turn.replyToTiming &&
+    (previous || possible.length || !skipMandates(draft)) &&
     before.preparations?.some((j) => j.step.kind !== 'end' && j.step.kind !== 'paused')
   ) {
     const zone = createBusinessTimeZone(before.prefs.timeZone)
@@ -481,6 +489,13 @@ async function understandTurn(
         outcome: { kind: 'none', reply: '' },
       }
   }
+  if (!previous && !possible.length && noRequest(draft, request.text)) {
+    return {
+      answer: '',
+      ...(controls?.length && { controls }),
+      outcome: { kind: 'none', reply: '' },
+    }
+  }
   const parsed = await interpret(
     before.facts,
     before.prefs,
@@ -511,10 +526,11 @@ export async function receive(store: Store, input: Turn, now: number, ask: Ask) 
   if (prior) return prior
   let first = before.inbox[0]!
   if (first.turn.id !== id) throw new Error('消息已保存，需先处理此前的交代')
+  let draft: Reading | undefined
   // 先保存独立的提醒判断。查阅许可或普通对话失败时，后台和恢复进程都能看见同一结论。
   if (first.targets && !first.alerts) {
-    const alerts = await reviewContacts(before, turn, first.targets, ask)
-    if (!alerts) {
+    const review = await reviewContacts(before, turn, first.targets, first.at, ask)
+    if (!review) {
       const reply = '还没核对清楚这句话对提交提醒的影响。相关提醒暂缓，可能错过原时段。'
       return { ...first, outcome: { kind: 'invalid' as const, reply }, reply, matterId: undefined }
     }
@@ -525,9 +541,10 @@ export async function receive(store: Store, input: Turn, now: number, ask: Ask) 
       const head = book.inbox[0]!
       if (head.turn.id !== id) throw Error('消息顺序已变化')
       if (!head.alerts) {
-        head.alerts = alerts
+        head.alerts = review.checks
         schedule(book, now, true)
         if (!(await store.save(owner, revision, book))) continue
+        draft = review.draft
       }
       before = book
       first = head
@@ -537,11 +554,17 @@ export async function receive(store: Store, input: Turn, now: number, ask: Ask) 
   }
   // 资料更新期间只复用完全相同的模型输入，指向、权限和最终动作仍从最新记录重新计算。
   const answers = new Map<string, unknown>()
-  const decision = await understandTurn(before, first, now, async (s, i) => {
-    const answer = await ask(s, i)
-    answers.set(JSON.stringify([s, i]), answer)
-    return answer
-  })
+  const decision = await understandTurn(
+    before,
+    first,
+    now,
+    async (s, i) => {
+      const answer = await ask(s, i)
+      answers.set(JSON.stringify([s, i]), answer)
+      return answer
+    },
+    draft,
+  )
   const stale = () => new Error('期间记录已变化，消息仍待判断')
   for (let i = 0; i < 3; i++) {
     const { book, revision } = await read(store, owner, now)
@@ -563,11 +586,17 @@ export async function receive(store: Store, input: Turn, now: number, ask: Ask) 
         (!asking && !['preparation', 'propose', 'none', 'invalid', 'date'].includes(outcome.kind))
       )
         throw stale()
-      const latest = await understandTurn(book, first, now, async (s, i) => {
-        const key = JSON.stringify([s, i])
-        if (!answers.has(key)) throw stale()
-        return answers.get(key)
-      })
+      const latest = await understandTurn(
+        book,
+        first,
+        now,
+        async (s, i) => {
+          const key = JSON.stringify([s, i])
+          if (!answers.has(key)) throw stale()
+          return answers.get(key)
+        },
+        draft,
+      )
       if (!isDeepStrictEqual(latest, decision)) throw stale()
     }
     const outcome = applicable(book, first, now, decision.outcome)
@@ -626,6 +655,11 @@ export async function receive(store: Store, input: Turn, now: number, ask: Ask) 
 
 // 跨日恢复仍从收件时解释「明晚」。旧消息不能修改后来才生效的约定。
 function applicable(book: Book, first: Incoming, now: number, outcome: Outcome): Outcome {
+  if (
+    outcome.kind === 'retopic' &&
+    (first.version !== book.facts.version || now >= outcome.question.start)
+  )
+    return { kind: 'clarify', reply: '记录或时段已变化，还没改动原询问。要重新约吗？' }
   if ('question' in outcome && now >= outcome.question.start)
     return {
       kind: 'clarify',
@@ -668,7 +702,12 @@ export async function restoreSubmission(
 ) {
   const { book, revision } = await read(store, owner, now)
   const muted = book.facts.stoppedSubmissions
-  if (book.inbox.length || !muted?.some((s) => s.matterId === matterId && s.turn === turn))
+  if (
+    book.inbox.length ||
+    !muted?.some(
+      (s) => s.matterId === matterId && s.turn === turn && (s.until === undefined || s.until > now),
+    )
+  )
     return false
   const receipt = book.receipts.find((r) => r.turn.id === turn)
   const original = stopped(receipt?.alerts).find((c) => c.matterId === matterId)

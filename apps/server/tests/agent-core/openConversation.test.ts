@@ -89,12 +89,12 @@ it('漏评的独立委托须单独核实，无关改期不会重复请求或挡�
       return { alerts: [{ id: 1, decision: '照旧', quote: '论文照旧', name: '论文' }] }
     calls.push(input.在办委托 ? '整组' : (input.当前事项 ?? input.本人这次说))
     if (input.在办委托) return { items: [stop] }
-    if (!input.当前准备的本人交代) return { scope: 'other', date: false, follow: { kind: 'none' } }
+    expect(input.当前准备的本人交代).toBeDefined()
     await feed(store, update, now)
     await until(now, now)
     return { change: '没有改变', quote: turn.text }
   })
-  expect(calls).toEqual(['整组', '冬令营', '论文照旧'])
+  expect(calls).toEqual(['整组', '冬令营'])
   expect(r.reply).toContain('已停止')
   await until(now, now)
   expect(messages).toEqual([[now, expect.stringContaining('期末论文')]])

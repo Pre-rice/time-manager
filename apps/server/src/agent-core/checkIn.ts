@@ -65,6 +65,7 @@ const follow = z.discriminatedUnion('kind', [
     topic: subject.optional(),
     stop: stop.optional(),
   }),
+  z.strictObject({ kind: z.literal('retopic'), topic: subject, quote: z.string().trim().min(1) }),
   z.strictObject({ kind: z.literal('cancel') }),
   z.strictObject({ kind: z.literal('report'), status: z.enum(['finished', 'submitted']) }),
   z.strictObject({ kind: z.literal('unsupported') }),
@@ -84,8 +85,8 @@ date 表示本人现在是否在问已有的应交日期，独立于后续询问
 follow 描述跟进约定或本人进度的变化，以本人最后的意思为准。只用以下一种：
 {"kind":"ask","timeQuote":"本人说的完整时间短语或缺失时用null","topic":"progress 或 finished 或 submitted","stop":"none 或 finished 或 submitted"}。只要请你以后来问一次就提取，时间含糊也保留。topic 分别指进展、做完没、交没交。stop 仅在本人明确说自己报做完或报已交后不用问时填相应值。只问本人，无需同步、查平台。
 {"kind":"time","timeQuote":"本句的新时间原文，没有新时间用null"} 回答上轮询问的时间，或只改已有询问的时间。撤回旧时间想换个时间也属于此类。不能重复旧时间。
-${canCancel ? '{"kind":"cancel"} 本人取消询问且不打算另约。' : ''}{"kind":"report","status":"finished 或 submitted"} 本人明确报已做完或已提交。
-{"kind":"unsupported"} 需要外部操作、重复、另有无法表达的条件或修改时间之外的条件。
+${canCancel ? '{"kind":"cancel"} 本人取消询问且不打算另约。' : ''}{"kind":"report","status":"finished 或 submitted"} 本人明确报已做完或已提交。否定、询问内容、将来的条件、他人的进度均不算。
+{"kind":"unsupported"} 需要外部操作、重复、另有无法表达的条件或修改停止条件。
 {"kind":"none"} 无跟进变化，包括只提问、讨论、假设、转述、拟回复、说自己的打算或当场收回新请求。`
 
 // 只解析选中的时间原文，不借日期词判断用户是否在委托。不能让模型把「明晚」排到后天。
@@ -115,7 +116,7 @@ export type Outcome =
   | { kind: 'attribute'; key: string; selected: string | null; reply: string }
   | TimingChange
   | { kind: 'retract'; turn: string; restore: boolean }
-  | { kind: 'add' | 'move'; question: CheckIn }
+  | { kind: 'add' | 'move' | 'retopic'; question: CheckIn }
   | { kind: 'stop'; id: string; basis: 'cancel' | 'finished' | 'submitted' }
   | { kind: 'answered'; id: string; basis: 'finished' | 'submitted' }
   | { kind: 'report'; basis: 'finished' | 'submitted'; reply: string }
@@ -229,6 +230,8 @@ export async function interpret(
     await ask(
       [
         instruction(canCancel),
+        checkIns.some((q) => q.matterId === focus) &&
+          '已有询问的时间、停止条件都不变，只改问什么，用 {"kind":"retopic","topic":"progress 或 finished 或 submitted","quote":"明确要求改问的逐字原话"}。重申原约定用 none。',
         available &&
           '本人让你查当前事项的公开资料时，follow 用 {"kind":"propose","notify":true} 提出待确认的委托。本人只要留存或没要求主动告知时 notify 为 false。本人只是考虑、自查、转述他人交代时用 none。',
         preparation?.paused &&
@@ -263,6 +266,8 @@ export async function interpret(
           .filter((q) => q.matterId === focus)
           .map((q) => ({
             交代: q.original,
+            现在问: q.topic,
+            停止条件: q.stop,
             时段: q.needsTime ? '等待重新约时间' : local(q.start) + ' 至 ' + local(q.end),
           })),
         本人这次说: turn.text,
@@ -396,7 +401,7 @@ export async function interpret(
 function resolveChange(
   d: Extract<
     z.infer<typeof follow>,
-    { kind: 'ask' | 'time' | 'report' | 'cancel' | 'unsupported' }
+    { kind: 'ask' | 'time' | 'report' | 'cancel' | 'retopic' | 'unsupported' }
   >,
   matter: Snapshot['matters'][number],
   facts: Snapshot,
@@ -410,6 +415,12 @@ function resolveChange(
   const prior = facts.checkIns?.find((q) => q.matterId === matter.id)
   if (d.kind === 'cancel') return prior ? { kind: 'stop', id: prior.id, basis: 'cancel' } : none
   if (d.kind === 'report') {
+    // 否定或正反问句不能当作完成依据。做完与交付分别看，“写完了还没交”仍可记做完。
+    const contradicted =
+      d.status === 'finished'
+        ? /(?:没(?:有)?|未)(?:写完|做完|完成|搞定)|(?:写完|做完|完成|搞定)(?:了)?没/.test(turn.text)
+        : /(?:没(?:有)?|未)(?:提|上)?交|交(?:了)?没/.test(turn.text)
+    if (contradicted) return { kind: 'none', reply: '没有记为已完成或已提交，原约定不变。' }
     if (prior?.stop === d.status) return { kind: 'stop', id: prior.id, basis: d.status }
     // 结束一次已经得到回答的提问，不推断另一种进度，更不能据此改来源记录。
     if (prior?.topic === d.status) return { kind: 'answered', id: prior.id, basis: d.status }
@@ -431,6 +442,19 @@ function resolveChange(
   }
   if (!prefs.allowed) return { kind: 'denied', reply: '没有开启主动联系，这次没有安排询问。' }
   if (matter.done) return { kind: 'clarify', reply: '这件事已记为完成，还需要我再问吗？' }
+  if (d.kind === 'retopic') {
+    // 不能从转述或被否定的片段提取改问要求，也不接受模型只引一个“改”字。
+    if (
+      !prior ||
+      prior.needsTime ||
+      !turn.text.includes(d.quote) ||
+      !/(?:改|换)(?:成|为)?(?:问|看看|确认)/.test(d.quote) ||
+      /[“”‘’「」"『』]|(?:不|别|没)(?:要|用|想)?(?:改|换)/.test(turn.text)
+    )
+      return { kind: 'clarify', reply: '还没更改。你希望什么时候问什么？' }
+    if (prior.topic === d.topic) return none
+    return { kind: 'retopic', question: { ...prior, topic: d.topic } }
+  }
   const terms =
     prior ??
     draft ??
@@ -440,7 +464,10 @@ function resolveChange(
     prior && d.kind === 'ask'
       ? ({
           kind: 'clarify',
-          reply: '之前已经约好问一次了。你想改时间吗？原约定暂时保留。',
+          reply:
+            prior.topic !== d.topic || prior.stop !== d.stop
+              ? '这次问的内容或停止条件有变化，要替换原约定吗？暂时保留原约定。'
+              : '之前已经约好问一次了。你想改时间吗？原约定暂时保留。',
         } as const)
       : undefined
   function needTime(reason: string): Outcome {
