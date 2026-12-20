@@ -18,7 +18,7 @@ import {
   type ContactReview,
   type Target,
 } from './submissionContact'
-import { currentReading, skipMandates, isChat, type Reading } from './turnReading'
+import { currentReading, skipMandates, isChat, pendingScope, type Reading } from './turnReading'
 import { conditions, restrict, suspendForRevision } from './mandate'
 import {
   readyShares,
@@ -874,7 +874,7 @@ function waitingFor(book: Book) {
   return book.inbox.map((entry) => ({
     ids: entry.signal
       ? new Set(book.facts.signals?.find((s) => s.key === entry.signal)?.options.map((o) => o.id))
-      : references(book.facts, statement(entry)).ids,
+      : pendingScope(book, entry.turn.text, statement(entry).focus),
     at: entry.at,
     entry,
   }))

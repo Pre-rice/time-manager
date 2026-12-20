@@ -26,7 +26,7 @@ export type Control = {
   quote: string
 }
 
-const boundary = /[，,。！？!?；;\n]/
+export const boundary = /[，,。！？!?；;\n]/
 
 // 只核实是否独立成句。中间的分句也可以作证，但不能直接扣去它拼接首尾。
 export function clauseAt(text: string, quote: string) {

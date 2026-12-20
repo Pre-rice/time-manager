@@ -4,6 +4,40 @@ import { recoveryPlan, work, workAt } from '../../src/agent-core/worker'
 import { accept, evening, memory, message, monday } from './direct'
 import { owner } from './mixedWeek'
 import { saved } from './recovery'
+import { guide, project, readGuide, release } from './preparation'
+
+it.each([
+  ['冬令营不用再查了。', true],
+  ['冬令营不用再查了，明晚那个也别问了。', false],
+  ['冬令营不用再查了，明晚也别问我海报了。', false],
+  ['冬令营不用查了海报也不用问了。', false],
+  ['冬令营不用查了明晚那个也别问了', false],
+] as const)('判断中断时逐项保护未处理的改口 %s', async (text, shouldAsk) => {
+  const b = project()
+  const job = b.preparations![0]!
+  job.scope = b.facts.grants[0]!
+  job.confirmation = 'confirmed'
+  job.next = release
+  job.step = { kind: 'read', source: guide }
+  b.facts.matters.push({ id: 'art', title: '社团海报', due: null, done: false, remaining: null })
+  const store = memory(b)
+  const plan = { owner, id: 'art', focus: 'art', text: '明晚问我一次海报做完了吗。' }
+  const r = await receive(store, plan, monday, async () => ({
+    ...accept,
+    follow: { ...accept.follow, stop: 'none' },
+  }))
+  expect(r.outcome.kind).toBe('add')
+  const fail = vi.fn(async () => null)
+  const read = vi.fn(readGuide)
+  const turn = { owner, id: 'stop', conversation: 'main', text }
+  await receive(store, turn, monday + 1, fail)
+  for (const at of [monday + 2, monday + 6, release, evening])
+    await work(store, owner, at, fail, () => at, undefined, read)
+  const book = await saved(store)
+  expect(recoveryPlan(book)?.kind).toBe('blocked')
+  expect(read).not.toHaveBeenCalled()
+  expect(book.state.contacts.map((c) => c.checkIn)).toEqual(shouldAsk ? ['art'] : [])
+})
 
 it('写下恢复次数后退出，重启不复用同一次机会，也不按扫描次数扣费', async () => {
   const store = memory()
