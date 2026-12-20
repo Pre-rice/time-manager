@@ -38,11 +38,13 @@ import { interruptedContact, simultaneous } from './interruption'
 
 import { recovery } from './recovery'
 import { campus } from './campus'
+import { acceptance } from './acceptance'
 
 const openGroup =
   (group: number) => (ask: Parameters<typeof openConversation>[0], record: (row: object) => void) =>
     openConversation(ask, record, group)
 const scenarios = {
+  ...acceptance,
   recoveryCorrection: recovery('更正'),
   thinkingRecoveryCorrection: recovery('更正'),
   recoveryEmpty: recovery('无结果'),
@@ -245,6 +247,7 @@ export async function compare(
   const thinking = experiment.startsWith('thinking')
   const paired =
     thinking ||
+    Object.hasOwn(acceptance, experiment) ||
     experiment.startsWith('recovery') ||
     experiment.startsWith('campus') ||
     experiment === 'openConversation' ||
