@@ -1,0 +1,36 @@
+import type { experiments } from './comparison'
+
+// 组内固定分母。实验单位有整段经历、独立条件和连续对话中的一句，不把不同单位相加。
+const panel = new Map<(typeof experiments)[number], number>([
+  ['daysNormal', 1],
+  ['daysSpare', 1],
+  ['daysOnce', 1],
+  ['daysDown', 1],
+  ['daysVague', 1],
+  ['recheck', 6],
+  ['opportunities', 4],
+  ['requirements', 12],
+  ['readingWithdraw', 2],
+  ['mixedControl', 2],
+  ['campusChat', 4],
+  ['campusFollow', 4],
+  ['campusHold', 2],
+])
+
+export function score(group: (typeof experiments)[number], rows: object[]) {
+  const expected = panel.get(group)
+  if (!expected) return
+  const results = rows.filter((r) => 'match' in r)
+  if (results.length > expected) throw Error('评测规模变化，请核对版本')
+  const passed = results.filter((row) =>
+    group.startsWith('days') ? 'complete' in row && row.complete === true : row.match === true,
+  ).length
+  return {
+    panel: 1,
+    group,
+    expected,
+    passed,
+    failed: results.length - passed,
+    unreached: expected - results.length,
+  }
+}

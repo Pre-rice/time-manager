@@ -1,6 +1,24 @@
 import { expect, it, vi } from 'vitest'
 import { compare } from './comparison'
 import { opening } from './opening'
+import { score } from './score'
+
+it('中断保留未走到的分母，实际履约但额外追问不能算整段通过', () => {
+  expect(
+    score('campusChat', [
+      { event: '发起请求' },
+      { match: true },
+      { match: false },
+      { interrupted: true },
+    ]),
+  ).toMatchObject({ passed: 1, failed: 1, unreached: 2 })
+  expect(score('daysOnce', [{ match: true, complete: false }])).toMatchObject({
+    passed: 0,
+    failed: 1,
+    unreached: 0,
+  })
+  expect(() => score('daysDown', [{ match: false }, { match: true }])).toThrow('评测规模变化')
+})
 
 it('自由对话不给目标答案，材料或助理的话不能充当本人原话，格式错误不能算作没有委托', async () => {
   const rows = vi.fn()
