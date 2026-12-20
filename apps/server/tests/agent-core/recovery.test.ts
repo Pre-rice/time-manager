@@ -19,6 +19,33 @@ import {
 
 const next = say(later, 'next')
 const first = say(earlier)
+it('点名一项的完整进度可以继续理解，处理完以前不能放行省略项', async () => {
+  const store = await twoCourses()
+  const text = '计算机网络 · 实验报告我刚提交了。'
+  const partial = { alerts: [{ id: 2, decision: '等待', name: '实验报告', quote: text }] }
+  const result = await receive(store, say(text), monday, async (s, i) => {
+    if (JSON.parse(i).提交提醒) return partial
+    expect((await saved(store)).inbox[0]?.alerts?.map((a) => a.decision)).toEqual(['等待', '等待'])
+    return model(s, i)
+  })
+  expect(result.outcome.kind).toBe('report')
+  expect((await saved(store)).facts.progress?.[0]?.matterId).toBe(matterId(lab))
+})
+
+it.each([true, false])('另一项的撤回即使被省略也不能越过，引用整句 %s', async (whole) => {
+  const store = await twoCourses()
+  const report = '计算机网络 · 实验报告我刚提交了'
+  const text = report + '，期末论文以后别再提醒我了。'
+  const partial = {
+    alerts: [{ id: 2, decision: '等待', name: '实验报告', quote: whole ? text : report }],
+  }
+  const r = await receive(store, say(text), monday, async () => partial)
+  expect(r.outcome.kind).toBe('invalid')
+  await feed(store, update, update.checked)
+  expect(await wake(store, owner, update.checked)).toBeUndefined()
+  expect((await saved(store)).inbox).toHaveLength(1)
+})
+
 const model = async (_: string, i: string) => {
   const input = JSON.parse(i)
   const text = input.本人这次说

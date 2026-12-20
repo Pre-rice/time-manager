@@ -110,10 +110,26 @@ export async function reviewContacts(
   )
     return
   const checks: ContactReview[] = []
+  // 模型可能只返回本句谈到的那一项。只有引文覆盖整句、对象明确时，
+  // 其余未提到的提醒才可暂记等待。遗漏另一项改口时不能靠这份判断放行。
+  const covered = result.alerts.some(
+    (a) =>
+      a.decision === '等待' &&
+      a.name &&
+      a.name.length >= 2 &&
+      a.quote.includes(a.name) &&
+      targets[a.id - 1]!.title.includes(a.name) &&
+      remainingStatement(turn.text, [a]) === '',
+  )
   for (const [i, target] of targets.entries()) {
+    const mentionedInText = reading.context.terms.some((term) => target.title.includes(term))
     const entry =
       result.alerts.find((r) => r.id === i + 1) ??
-      (reading.sparse && { decision: '等待' as const, quote: turn.text, name: null })
+      ((reading.sparse || (covered && !mentionedInText)) && {
+        decision: '等待' as const,
+        quote: turn.text,
+        name: null,
+      })
     // 单项维持错引不能放行该项。撤回证据或编号出错时，不能排除撤回指向其他项。
     if (!entry) return
     if (!turn.text.includes(entry.quote)) {
