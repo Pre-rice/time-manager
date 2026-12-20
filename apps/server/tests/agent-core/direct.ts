@@ -1,5 +1,6 @@
 import type { Ask } from '../../src/agent-core/agreements'
 import { type Book, type Store, receive, wake, wakeAt } from '../../src/agent-core/durable'
+import { workAt } from '../../src/agent-core/worker'
 import { initial } from '../../src/agent-core/review'
 import { at, week } from './week'
 import { paper } from './priorities'
@@ -52,8 +53,9 @@ export function memory(data = fresh()): Store {
       revision++
       return true
     },
-    async due(now) {
-      return (wakeAt(data) ?? Infinity) <= now ? [data.facts.owner] : []
+    async due(now, scope) {
+      const next = scope === 'work' ? workAt(data) : wakeAt(data)
+      return (next ?? Infinity) <= now ? [data.facts.owner] : []
     },
     async pending() {
       return data.inbox.length ? [data.facts.owner] : []

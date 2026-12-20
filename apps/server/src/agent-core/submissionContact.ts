@@ -112,15 +112,15 @@ export async function reviewContacts(
   const checks: ContactReview[] = []
   // 模型可能只返回本句谈到的那一项。只有引文覆盖整句、对象明确时，
   // 其余未提到的提醒才可暂记等待。遗漏另一项改口时不能靠这份判断放行。
-  const covered = result.alerts.some(
-    (a) =>
-      a.decision === '等待' &&
-      a.name &&
-      a.name.length >= 2 &&
-      a.quote.includes(a.name) &&
-      targets[a.id - 1]!.title.includes(a.name) &&
-      remainingStatement(turn.text, [a]) === '',
-  )
+  const single = result.alerts.length === 1 ? result.alerts[0] : undefined
+  const identified =
+    single?.decision === '等待' &&
+    single.name &&
+    single.name.length >= 2 &&
+    single.quote.includes(single.name) &&
+    targets[single.id - 1]!.title.includes(single.name) &&
+    clauseAt(turn.text, single.quote)
+  const covered = identified && remainingStatement(turn.text, [single]) === ''
   for (const [i, target] of targets.entries()) {
     const mentionedInText = reading.context.terms.some((term) => target.title.includes(term))
     const entry =
@@ -131,7 +131,11 @@ export async function reviewContacts(
         name: null,
       })
     // 单项维持错引不能放行该项。撤回证据或编号出错时，不能排除撤回指向其他项。
-    if (!entry) return
+    if (!entry) {
+      // 部分引文只能证明一项需要等待。其余未点名的项另行核对，不反复询问同一组。
+      if (identified && !mentionedInText) continue
+      return
+    }
     if (!turn.text.includes(entry.quote)) {
       if (entry.decision === '照旧' || entry.decision === '无关') continue
       return

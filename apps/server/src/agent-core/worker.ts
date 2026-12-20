@@ -1,0 +1,46 @@
+import type { Ask } from './agreements'
+import type { Lookup } from './inquiry'
+import type { ReadPublic } from './preparation'
+import { receive, wake, wakeAt, type Store, type Book } from './durable'
+
+// 单位为分钟。首轮留给收件进程，之后在两个不同时间点各补一次。
+// 只处理队首，已经给出澄清问题的回执不在收件箱里。
+export function recoveryPlan(book: Book) {
+  const first = book.inbox[0]
+  if (!first) return
+  const { attempts, at } = first.recovery ?? { attempts: 0, at: first.at }
+  const id = first.turn.id
+  if (attempts >= 2) return { kind: 'blocked', id, attempts } as const
+  return { kind: 'scheduled', id, attempts, at: at + (attempts ? 4 : 1) } as const
+}
+
+export function workAt(book: Book) {
+  const next = wakeAt(book)
+  const plan = recoveryPlan(book)
+  return plan?.kind === 'scheduled' ? Math.min(next ?? Infinity, plan.at) : next
+}
+
+// 每次扫描只做一件事。已到点的约定优先，恢复不能占用其执行窗口。
+// 在模型请求前以版本条件登记尝试，竞争失败的进程和崩溃后重启的进程不会再用同一次额度。
+export async function work(
+  store: Store,
+  owner: string,
+  now: number,
+  ask: Ask,
+  clock?: () => number,
+  lookup?: Lookup,
+  readPublic?: ReadPublic,
+) {
+  const { revision, book } = await store.load(owner)
+  if (book.facts.owner !== owner || book.state.owner !== owner || !Number.isSafeInteger(now))
+    throw Error('后台账号或时钟无效')
+  if ((wakeAt(book) ?? Infinity) <= now)
+    return wake(store, owner, now, ask, clock, lookup, readPublic)
+  const plan = recoveryPlan(book)
+  if (plan?.kind !== 'scheduled' || plan.at > now) return
+  const entry = book.inbox[0]!
+  entry.recovery = { at: now, attempts: plan.attempts + 1 }
+  if (!(await store.save(owner, revision, book))) return
+  await receive(store, entry.turn, now, ask)
+  return undefined
+}

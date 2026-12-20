@@ -1,5 +1,7 @@
 import { checkpoint } from './checkpoint'
 import { resumeContacts, resume, wake } from '../../src/agent-core/durable'
+import { work } from '../../src/agent-core/worker'
+import { accept } from './direct'
 import { correction as contactChange, later } from './recovery'
 import { response } from './evidence'
 import { risk, judgment, correction } from './attribution'
@@ -29,7 +31,7 @@ try {
       })
     }
   }
-  const owners = await store.due(now)
+  const owners = await store.due(now, process.argv[4] === 'work' ? 'work' : 'wake')
   const reads: string[] = []
   const lookup = async (q: Query) => {
     reads.push('模拟读取 ' + q.owner)
@@ -55,22 +57,27 @@ try {
   }
   const messages = await Promise.all(
     owners.map((owner) =>
-      wake(
-        store,
-        owner,
-        now,
-        model(owner),
-        () => now,
-        lookup,
-        process.argv[4] === 'prepare'
-          ? async (q) => {
-              reads.push('模拟查阅 ' + q.owner)
-              return now < release
-                ? { ...q, kind: 'pending', availableAt: release }
-                : releaseInfo(q)
-            }
-          : undefined,
-      ),
+      process.argv[4] === 'work'
+        ? work(store, owner, now, async () => {
+            reads.push('恢复询问 ' + owner)
+            return accept
+          })
+        : wake(
+            store,
+            owner,
+            now,
+            model(owner),
+            () => now,
+            lookup,
+            process.argv[4] === 'prepare'
+              ? async (q) => {
+                  reads.push('模拟查阅 ' + q.owner)
+                  return now < release
+                    ? { ...q, kind: 'pending', availableAt: release }
+                    : releaseInfo(q)
+                }
+              : undefined,
+          ),
     ),
   )
   console.log(JSON.stringify([...reads, ...messages.filter(Boolean)]))

@@ -55,6 +55,25 @@ describe.skipIf(!local)('隔离库的约定、唤醒与回执', () => {
     )
     return JSON.parse(stdout) as string[]
   }
+  it('没有人重发消息，两个新进程仅凭到期索引恢复一次并按时询问', async () => {
+    const owner = 'worker'
+    const { store } = db
+    await db.seed(fresh(owner))
+    const turn = { ...message, owner }
+    const r = await receive(store, turn, monday, async () => null)
+    expect(r.outcome.kind).toBe('invalid')
+    expect(await restart(monday, 'work')).toEqual([])
+    const race = async (at: number) =>
+      (await Promise.all([restart(at, 'work'), restart(at, 'work')])).flat()
+    expect(await race(monday + 1)).toEqual(['恢复询问 ' + owner])
+    expect(await store.due(evening - 1)).toEqual([])
+    expect(await race(evening)).toEqual(['「期末论文」做完了吗？'])
+    const { book } = await store.load(owner)
+    expect(book.inbox).toEqual([])
+    expect(book.receipts).toHaveLength(1)
+    expect(book.receipts[0]?.recovery?.attempts).toBe(1)
+    expect(book.state.contacts).toHaveLength(1)
+  }, 20000)
   it('写入后回复前中断，同一请求回读原回执。两个新进程只写一条模拟站内消息', async () => {
     const { store } = db
     await db.seed(fresh())

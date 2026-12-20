@@ -1,5 +1,6 @@
 import type { Ask } from '../../src/agent-core/agreements'
-import { receive, wake, wakeAt, type Turn } from '../../src/agent-core/durable'
+import { receive, type Turn } from '../../src/agent-core/durable'
+import { workAt, work, recoveryPlan } from '../../src/agent-core/worker'
 import { matterId } from '../../src/agent-core/evidence'
 import { initial } from '../../src/agent-core/review'
 import { lab } from './campus'
@@ -59,14 +60,14 @@ export async function runDays(variant: Variant, ask: Ask) {
   // 只跑核心自己登记的唤醒。不为中断安排特殊恢复，也不在漏掉下一次唤醒时补调。
   async function advance(to: number) {
     for (let n = 0; n < 64; n++) {
-      const next = wakeAt(await load())
+      const next = workAt(await load())
       if (next === null || next > to) {
         now = to
         return
       }
       now = Math.max(now, next)
       times.push(now - start)
-      const sent = await wake(store, owner, now, model)
+      const sent = await work(store, owner, now, model)
       if (sent) returned.push(sent)
     }
     throw Error('三天内后台唤醒超过上限')
@@ -166,10 +167,17 @@ export async function runDays(variant: Variant, ask: Ask) {
       JSON.stringify(book.facts.windows) === JSON.stringify(b.facts.windows),
     故障注入: outage ? faults >= 1 && faults <= 3 : faults === Number(variant === '中断'),
   }
+  // 单列体验指标，避免修改已经记录过的第一版履约分数。
+  const extraQuestions = book.receipts
+    .filter((r) => r.outcome.kind === 'clarify' && !(unclear && r.turn.id === 'form'))
+    .map((r) => r.turn.id)
+  const match = Object.values(checks).every(Boolean)
   return {
     name: variant,
     version: 1,
-    match: Object.values(checks).every(Boolean),
+    match,
+    extraQuestions,
+    complete: match && !extraQuestions.length,
     checks,
     decisions,
     turns,
@@ -178,6 +186,7 @@ export async function runDays(variant: Variant, ask: Ask) {
     times,
     returned,
     pending: book.inbox.length,
+    recovery: recoveryPlan(book),
     outcomes: book.receipts.map((r) => r.outcome.kind),
   }
 }

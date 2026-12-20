@@ -49,6 +49,7 @@ export type Turn = Exchange & {
   replyToSignal?: string
 }
 type Incoming = {
+  recovery?: { at: number; attempts: number }
   progressAtArrival?: ReturnType<typeof namedSubmission>
   targets?: Target[]
   alerts?: ContactReview[]
@@ -85,7 +86,7 @@ export type Edition = { revision: number; book: Book }
 export type Store = {
   load(owner: string): Promise<Edition>
   save(owner: string, revision: number, book: Book): Promise<boolean>
-  due(now: number): Promise<string[]>
+  due(now: number, scope?: 'wake' | 'work'): Promise<string[]>
   pending(): Promise<string[]>
 }
 
@@ -517,7 +518,8 @@ async function understandTurn(
     !before.facts.grants.some((g) => g.preparationOnly && g.matterId === named.id)
   )
     request.text = rest
-  if (!previous && !possible.length && (isChat(draft) || rest === '')) {
+  // 本句已逐项说清、没有剩余交代时，上一轮的进度话题不能再产生一次新询问。
+  if (!possible.length && (rest === '' || (!previous && isChat(draft)))) {
     return {
       answer: '',
       ...(controls?.length && { controls }),
@@ -594,7 +596,18 @@ export async function receive(store: Store, input: Turn, now: number, ask: Ask) 
   const prior = existing(queued, turn)
   if (prior) return prior
   const entry = queued.inbox.find((r) => r.turn.id === id)!
-  const { book: before, draft } = await reviewIncoming(store, queued, entry, now, ask)
+  let { book: before, draft } = await reviewIncoming(store, queued, entry, now, ask)
+  const head = before.inbox[0]
+  if (
+    draft &&
+    head?.turn.id === id &&
+    missingContacts(head)?.length &&
+    head.alerts?.every((c) => c.decision === '等待')
+  ) {
+    // 仅补问未列出的对象。补问的分类不代表整份判断，不能据此跳过处理。
+    before = (await reviewIncoming(store, before, head, now, ask)).book
+    draft = undefined
+  }
   const completed = existing(before, turn)
   if (completed) return completed
   const first = before.inbox.find((r) => r.turn.id === id)!

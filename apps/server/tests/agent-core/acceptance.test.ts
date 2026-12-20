@@ -16,6 +16,7 @@ const fixed: Ask = async (_system, input) => {
     return { alerts: [1, 2].map((id) => ({ id, decision: '等待', quote: text })) }
   }
   if (!text) return { picks: [1], reason: '提示时间冲突' }
+  if (text?.includes('实验报告照常提醒')) throw Error('已核实的照常提醒不能再问一次')
   const follow =
     text === dayInputs.report
       ? { kind: 'report', status: 'submitted' }
@@ -33,12 +34,39 @@ const fixed: Ask = async (_system, input) => {
 }
 it.each(['正常', '有空', '待澄清', '中断', '持续失败'] as const)('连续三天 %s', async (name) => {
   const result = await runDays(name, fixed)
-  const interrupted = name === '中断' || name === '持续失败'
+  const interrupted = name === '持续失败'
   expect(
     Object.entries(result.checks)
       .filter(([, ok]) => !ok)
       .map(([key]) => key),
   ).toEqual(interrupted ? ['按时改期', '收件'] : [])
   expect(result.pending).toBe(Number(interrupted))
+  expect(result.complete).toBe(!interrupted)
+  expect(result.extraQuestions).toEqual([])
+  expect(result.recovery?.kind).toBe(interrupted ? 'blocked' : undefined)
+  expect(result.faults).toBe(interrupted ? 3 : Number(name === '中断'))
   expect(result.calls + result.faults).toBeLessThanOrEqual(14)
+})
+
+it('更正只引用了后半句时，只补核未列出的另一项，再用完整原话判断进度', async () => {
+  const groups: string[][] = []
+  const result = await runDays('正常', async (s, i) => {
+    const input = JSON.parse(i)
+    if (input.本人这次说 === dayInputs.correction && input.提交提醒) {
+      groups.push(input.提交提醒.map((t: { 事项: string }) => t.事项))
+      if (groups.length === 1)
+        return {
+          alerts: [
+            { id: 2, decision: '等待', quote: '计算机网络 · 实验报告我还没提交', name: '实验报告' },
+          ],
+        }
+      return { alerts: [{ id: 1, decision: '等待', quote: dayInputs.correction }] }
+    }
+    return fixed(s, i)
+  })
+  expect(groups).toEqual([
+    ['学术写作 · 期末论文', '计算机网络 · 实验报告'],
+    ['学术写作 · 期末论文'],
+  ])
+  expect(result.complete).toBe(true)
 })
