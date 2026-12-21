@@ -7,7 +7,7 @@ import { generateDrizzleJson, generateMigration } from 'drizzle-kit/api'
 import { confirmPreparation } from '../../src/agent-core/preparation'
 import { receive, wake } from '../../src/agent-core/durable'
 import { serviceReady, work } from '../../src/agent-core/worker'
-import { ModelUnavailable } from '../../src/agent-core/responsibilities'
+import { ModelUnavailable, recoveriesPerMinute } from '../../src/agent-core/responsibilities'
 import { accept, message, fresh, monday, evening } from './direct'
 import { courses, morning } from './dialogue'
 import { advance, late, project } from './conditions'
@@ -102,6 +102,22 @@ describe.skipIf(!local)('隔离库的约定、唤醒与回执', () => {
     expect((await store.load('offline')).book.inbox[0]?.requests).toBe(3)
     // 本组共用隔离表，收尾后不让另一个账号进入后面的手动恢复实验。
     await receive(store, { ...message, owner: 'offline' }, evening + 100, async () => accept)
+  }, 20000)
+  it('额度用尽时数据库索引只在下一分钟开放恢复，重启的两个进程不能重复消费', async () => {
+    const owner = 'limited'
+    const { store } = db
+    const at = monday + 1
+    await db.seed(fresh(owner))
+    await receive(store, { ...message, owner }, monday, async () => null)
+    const { book: b, revision } = await store.load(owner)
+    b.retryMinutes = Array(recoveriesPerMinute).fill(at)
+    expect(await store.save(owner, revision, b)).toBe(true)
+    expect(await store.due(at, 'work')).not.toContain(owner)
+    expect(await store.due(at + 1, 'work')).toContain(owner)
+    const race = await Promise.all([restart(at + 1, 'work'), restart(at + 1, 'work')])
+    expect(race.flat()).toEqual(['恢复询问 ' + owner])
+    expect((await store.load(owner)).book.retryMinutes).toEqual([...b.retryMinutes, at + 1])
+    expect(await restart(evening, 'work')).toEqual(['「期末论文」做完了吗？'])
   }, 20000)
   it('队首受阻，不同进程竞争恢复另一项交代。前文补齐后回执顺序不变', async () => {
     const owner = 'separate'

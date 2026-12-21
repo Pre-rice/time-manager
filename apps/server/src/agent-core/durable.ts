@@ -5,7 +5,9 @@ import {
   independentTitle,
   ModelUnavailable,
   receiptFor,
+  recoveriesPerDay,
   requestLimit,
+  retryAt,
 } from './responsibilities'
 import { createBusinessTimeZone } from '@tm/shared'
 import type { Ask } from './agreements'
@@ -61,7 +63,7 @@ export type Turn = Exchange & {
 type Incoming = {
   requests?: number
   independent?: { position: number; title: string; deferred?: boolean }
-  recovery?: { at: number; attempts: number }
+  recovery?: { at: number; attempts: number; limitedUntil?: number }
   outage?: { service: string; epoch: number; at: number }
   progressAtArrival?: ReturnType<typeof namedSubmission>
   targets?: Target[]
@@ -86,6 +88,7 @@ export type Receipt = Incoming & {
   contactCount: number
 }
 export type Book = {
+  retryMinutes?: number[]
   modelReady?: { service: string; epoch: number; at: number }[]
   preparations?: Preparation[]
   overview?: Overview
@@ -590,15 +593,41 @@ function missingContacts(entry: Incoming) {
 }
 
 // 每次调用前先占额度。崩溃可能多占一次，但重发、后台与单独补核不能重复使用最后一次。
-function metered(store: Store, turn: Turn, now: number, ask: Ask): Ask {
+type Attempt = 'new' | 'retry' | 'worker'
+function metered(
+  store: Store,
+  turn: Turn,
+  now: number,
+  ask: Ask,
+  mode: Attempt,
+  claim?: Incoming['recovery'],
+  clock?: () => number,
+): Ask {
   let disconnected = false
   return async (system, input) => {
     if (disconnected) return null
     for (let n = 0; n < 3; n++) {
-      const { revision, book } = await read(store, turn.owner, now)
+      const minute = clock?.() ?? now
+      const { revision, book } = await read(store, turn.owner, minute)
       if (existing(book, turn)) return null
       const entry = book.inbox.find((e) => e.turn.id === turn.id)
       if (!entry || (entry.requests ?? 0) >= requestLimit) return null
+      if (mode !== 'new') {
+        if (mode === 'worker' && !isDeepStrictEqual(entry.recovery, claim)) return null
+        const next = retryAt(book)
+        if (next > minute) {
+          // 另一进程抢到最后一份额度，或同一句补核时刚好用尽。保留已领取的恢复机会。
+          if (mode === 'worker' && entry.recovery && !entry.outage) {
+            entry.recovery.limitedUntil = next
+            if (!(await store.save(turn.owner, revision, book))) continue
+          }
+          return null
+        }
+        book.retryMinutes = [...(book.retryMinutes ?? []), minute]
+          .sort((a, b) => a - b)
+          .slice(-recoveriesPerDay)
+        if (entry.recovery) delete entry.recovery.limitedUntil
+      }
       const request = (entry.requests ?? 0) + 1
       entry.requests = request
       delete entry.outage
@@ -613,10 +642,10 @@ function metered(store: Store, turn: Turn, now: number, ask: Ask): Ask {
           return null
         // 只认服务适配器的故障。迟到的失败不能盖掉后一次请求、本人接手或已完成的回执。
         for (let i = 0; i < 3; i++) {
-          const latest = await read(store, turn.owner, now)
+          const latest = await read(store, turn.owner, minute)
           const current = latest.book.inbox.find((e) => e.turn.id === turn.id)
           if (current?.requests !== request) return null
-          current.outage = { service: error.service, epoch: error.epoch, at: now }
+          current.outage = { service: error.service, epoch: error.epoch, at: minute }
           if (await store.save(turn.owner, latest.revision, latest.book)) return null
         }
         throw Error('记录持续变化，未能登记服务中断')
@@ -665,7 +694,7 @@ export async function resumeContacts(store: Store, owner: string, now: number, a
     book,
     pending,
     now,
-    metered(store, pending.turn, now, ask),
+    metered(store, pending.turn, now, ask, 'retry'),
   )
   const entry = latest.book.inbox.find((e) => e.turn.id === pending.turn.id)
   return { id: pending.turn.id, complete: !entry || !missingContacts(entry)?.length }
@@ -676,7 +705,7 @@ export async function receive(store: Store, input: Turn, now: number, ask: Ask) 
   const { owner, id, text } = turn
   if (!owner.trim() || !id.trim() || !text.trim()) throw new Error('本人消息无效')
   const { book, inserted } = await enqueue(store, turn, now)
-  return handleIncoming(store, book, turn, now, ask, inserted)
+  return handleIncoming(store, book, turn, now, ask, inserted ? 'new' : 'retry')
 }
 
 // 仅由收件和已抢到本次恢复机会的后台调用。重发同一条在办的独立交代不多开一次判断。
@@ -686,13 +715,14 @@ export async function handleIncoming(
   turn: Turn,
   now: number,
   ask: Ask,
-  claimed: boolean,
+  mode: Attempt,
+  clock?: () => number,
 ) {
   const { owner, id } = turn
   const prior = existing(queued, turn)
   if (prior) return prior
   const entry = queued.inbox.find((r) => r.turn.id === id)!
-  ask = metered(store, turn, now, ask)
+  ask = metered(store, turn, now, ask, mode, entry.recovery, clock)
   let { book: before, draft } = await reviewIncoming(store, queued, entry, now, ask)
   const head = before.inbox[0]
   if (
@@ -713,7 +743,8 @@ export async function handleIncoming(
     const reply = '这条消息已收下。前一句还没处理完，可能受影响的提醒先暂停。'
     return { ...first, outcome: { kind: 'queued' as const, reply }, reply, matterId: undefined }
   }
-  if (early && (!claimed || !independent(before, before.inbox.indexOf(first)))) return waiting()
+  if (early && (mode === 'retry' || !independent(before, before.inbox.indexOf(first))))
+    return waiting()
   if (missingContacts(first)?.length) {
     const reply = '还没核对清楚这句话对提交提醒的影响。未核实的提醒暂缓，可能错过原时段。'
     return { ...first, outcome: { kind: 'invalid' as const, reply }, reply, matterId: undefined }

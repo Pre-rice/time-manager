@@ -37,7 +37,7 @@ export function recoveryPlan(book: Book) {
   let next: ReturnType<typeof recoveryFor> | undefined
   for (const [i, entry] of book.inbox.entries()) {
     if (i && !independent(book, i)) continue
-    const plan = recoveryFor(entry, book.modelReady)
+    const plan = recoveryFor(entry, book)
     if (!next || (plan.kind === 'scheduled' && (next.kind === 'blocked' || plan.at < next.at)))
       next = plan
   }
@@ -74,7 +74,7 @@ export async function work(
   entry.recovery = { at: now, attempts: plan.attempts + 1 }
   delete entry.outage
   if (!(await store.save(owner, revision, book))) return
-  const receipt = await handleIncoming(store, book, entry.turn, now, ask, true)
+  const receipt = await handleIncoming(store, book, entry.turn, now, ask, 'worker', clock)
   // 只更新原消息。即使工作进程没有返回结果，重连仍可从收件状态和已保存的回执重建。
   const id = entry.turn.id
   if (receipt.outcome.kind !== 'invalid' && receipt.outcome.kind !== 'queued')

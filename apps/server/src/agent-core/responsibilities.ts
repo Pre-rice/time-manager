@@ -6,6 +6,21 @@ type Pending = Book['inbox'][number]
 // 首轮与两次恢复共享额度。常见的复合交代需核对提醒、补缺、查阅和剩余对话。
 export const requestLimit = 12
 
+// 独立核心的压力试验值。恢复积压时，限制同一账号在一分钟和滚动一天内的判断数。
+// 只保留最近一天额度所需的登记时间，按分钟升序。跨零点、切换时区都不重置。
+export const recoveriesPerMinute = requestLimit
+export const recoveriesPerDay = 8 * requestLimit
+
+export function retryAt(book: Book) {
+  const times = book.retryMinutes ?? []
+  const minute = times.at(-recoveriesPerMinute)
+  const day = times.at(-recoveriesPerDay)
+  return Math.max(
+    minute === undefined ? -Infinity : minute + 1,
+    day === undefined ? -Infinity : day + 1440,
+  )
+}
+
 // 由服务适配器标记一次中断。序号按账号和服务分别维护，跨重启单调递增。
 export class ModelUnavailable extends Error {
   constructor(
@@ -17,7 +32,7 @@ export class ModelUnavailable extends Error {
   }
 }
 
-export function recoveryFor(entry: Pending, ready?: Book['modelReady']) {
+export function recoveryFor(entry: Pending, book: Book) {
   const { attempts, at } = entry.recovery ?? { attempts: 0, at: entry.at }
   const id = entry.turn.id
   const blocked = { kind: 'blocked', id, attempts } as const
@@ -25,10 +40,20 @@ export function recoveryFor(entry: Pending, ready?: Book['modelReady']) {
   const fault = entry.outage
   const restored =
     fault &&
-    ready?.find((r) => r.service === fault.service && r.epoch >= fault.epoch && r.at >= fault.at)
-  if (restored) return { kind: 'scheduled', id, attempts, at: restored.at } as const
-  if (attempts >= 2) return blocked
-  return { kind: 'scheduled', id, attempts, at: at + (attempts ? 4 : 1) } as const
+    book.modelReady?.find(
+      (r) => r.service === fault.service && r.epoch >= fault.epoch && r.at >= fault.at,
+    )
+  const paused = entry.recovery?.limitedUntil
+  if (!restored && paused === undefined && attempts >= 2) return blocked
+  const planned = restored?.at ?? paused ?? at + (attempts ? 4 : 1)
+  const next = Math.max(planned, retryAt(book))
+  return {
+    kind: 'scheduled',
+    id,
+    attempts,
+    at: next,
+    ...(next > planned || paused !== undefined ? { limited: true as const } : {}),
+  } as const
 }
 
 // 只考虑从事项本身单独发起的交代。主对话、承接答复和在办查阅仍需原来的上下文。

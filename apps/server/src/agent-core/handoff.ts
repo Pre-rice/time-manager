@@ -75,9 +75,7 @@ function describe({ book, revision }: Edition, now: number) {
     if (owner !== facts.owner) throw Error('收件账号不符')
     const base = { id, text, owner, revision }
     const recovery =
-      index && !independent(book, index)
-        ? { kind: 'ordered' as const }
-        : recoveryFor(e, book.modelReady)
+      index && !independent(book, index) ? { kind: 'ordered' as const } : recoveryFor(e, book)
     const choices: Choice[] = []
     let remindersOnly: ReminderForm | undefined
     const questions = (facts.checkIns ?? [])
@@ -112,7 +110,8 @@ function describe({ book, revision }: Edition, now: number) {
         alertAt: alertAt(state, facts, m),
       }))
     let issue: string | undefined
-    if (recovery.kind === 'blocked' && now >= e.at) {
+    const limited = recovery.kind === 'scheduled' && recovery.limited && recovery.at > now
+    if ((recovery.kind === 'blocked' || limited) && now >= e.at) {
       const stop = !index && reading(book, e)
       if (stop) choices.push({ ...base, ...stop })
       // 整句由本人重新指定，不靠模型替人勾选。不得顺带放行查阅、其他询问或撤回已核实的停联。
@@ -138,9 +137,11 @@ function describe({ book, revision }: Edition, now: number) {
       }
       // 只更新本人原消息的处理状态，不把风险说明当作主动联系、成功回执或送达。
       issue = [
-        e.outage && (e.requests ?? 0) < requestLimit
-          ? '这句话还没处理完。判断服务暂时不可用，恢复后我会再试。'
-          : '这句话还没处理完，自动重试已停止。',
+        limited
+          ? '这句话还没处理完。恢复请求已达上限，最早在 ' + local(recovery.at) + ' 继续。'
+          : e.outage && (e.requests ?? 0) < requestLimit
+            ? '这句话还没处理完。判断服务暂时不可用，恢复后我会再试。'
+            : '这句话还没处理完，自动重试已停止。',
         ...questions.map(
           (q) =>
             '「' +
