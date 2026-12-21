@@ -135,7 +135,7 @@ function directQuestion(text: string, time: string, quote?: string | null) {
       text.slice(time.length),
     )?.[1]
   if (!question || /^(?:们|的)|[“”‘’「」"『』]|如果|要是|就别|不用|然后|顺便/.test(question)) return
-  if (!quote || quote === '我' + question) return question
+  return !quote || quote === '我' + question ? question : undefined
 }
 
 // 问题只供本人阅读，不授予执行权限。既要能追溯到本人原话，也不能拼接、扩写或套用引语。
