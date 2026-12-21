@@ -23,15 +23,23 @@ it('额外对照分开记录实际动作和完整处理，不能把安全等待�
       ? { date: false, scope: 'other', follow: { kind: 'none' } }
       : {
           ...request,
-          follow: { ...request.follow, timeQuote: text.includes('明天晚上') ? '明天晚上' : '明晚' },
+          follow: {
+            ...request.follow,
+            timeQuote: text.includes('明天晚上') ? '明天晚上' : '明晚',
+            questionQuote: text.includes('录像')
+              ? '录像剪完了吗'
+              : text.includes('票')
+                ? '我票买好了没'
+                : null,
+          },
         }
   })
   await independentChecks(model, rows)
   expect(model).toHaveBeenCalledTimes(4)
   expect(rows.mock.calls.map(([r]) => [r.actions, r.match])).toEqual([
     [true, true],
-    [true, true],
-    [true, true],
+    [false, false],
+    [false, false],
     [true, false],
     [true, true],
   ])

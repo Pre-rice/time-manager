@@ -17,7 +17,7 @@ import {
 import { assess, remainingWork, type Calendar, type Matter, type Period } from './availability'
 import { assigned, noticeAction, quote, type Watch } from './agreements'
 import { describeSubmission, describeAlert } from './submission'
-import { checkInText, type CheckIn } from './checkIn'
+import { checkInText, verifiedTopic, type CheckIn } from './checkIn'
 import type { PendingTiming } from './references'
 import type { Timing } from './timing'
 import {
@@ -170,6 +170,7 @@ export function check(state: State, facts: Snapshot, now: number) {
     if (
       !q.id.trim() ||
       !q.original.trim() ||
+      !verifiedTopic(q) ||
       !q.matterId.trim() ||
       questions.has(q.id) ||
       targets.has(q.matterId) ||

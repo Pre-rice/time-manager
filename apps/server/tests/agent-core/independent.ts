@@ -1,8 +1,8 @@
 import { isDeepStrictEqual } from 'node:util'
-import { receive, type Store } from '../../src/agent-core/durable'
+import { receive, wake, type Store } from '../../src/agent-core/durable'
 import { work, workAt, recoveryPlan } from '../../src/agent-core/worker'
 import { type Ask } from '../../src/agent-core/agreements'
-import { memory, monday, evening, accept } from './direct'
+import { memory, monday, evening, accept, fresh } from './direct'
 import { guide, project, release, readGuide } from './preparation'
 
 export function scene(owner = 'student') {
@@ -101,12 +101,19 @@ export async function trial(ask: Ask, text = stop.text, input = tape, initial = 
 // 独立于十三组开发基线。故障只注入前一句，另列完全未调用模型的保护性等待。
 export async function independentChecks(ask: Ask, record: (row: object) => void) {
   const samples = [
-    { name: '录像', title: '婚礼录像', text: tape.text, expected: 'add' },
-    { name: '无标点简称', title: '返乡车票', text: '明晚问一下我票买好了没', expected: 'add' },
+    { name: '录像', title: '婚礼录像', text: tape.text, expected: 'add', question: '录像剪完了吗' },
+    {
+      name: '无标点简称',
+      title: '返乡车票',
+      text: '明晚问一下我票买好了没',
+      expected: 'add',
+      question: '票买好了没',
+    },
     {
       name: '省略主语',
       title: '搬家打包',
       text: '明天晚上来问一次都收拾完了没。',
+      question: '都收拾完了没',
       expected: 'add',
     },
     {
@@ -126,7 +133,17 @@ export async function independentChecks(ask: Ask, record: (row: object) => void)
   for (const s of samples) {
     const b = scene()
     b.facts.matters.find((m) => m.id === tape.focus)!.title = s.title
-    const result = await trial(ask, s.prior, { ...tape, text: s.text }, b)
+    const decisions: unknown[] = []
+    const result = await trial(
+      async (system, input) => {
+        const decision = await ask(system, input)
+        decisions.push(decision)
+        return decision
+      },
+      s.prior,
+      { ...tape, text: s.text },
+      b,
+    )
     const added = s.expected === 'add'
     const ordered = s.expected === 'queued'
     const expectedContacts = ordered
@@ -137,17 +154,74 @@ export async function independentChecks(ask: Ask, record: (row: object) => void)
             [0, 'tape'],
           ]
         : [[0, 'art']]
+    const specific = s.question
+      ? result.questions[1] === '「' + s.title + '」' + s.question + '？' &&
+        result.reply.includes('“' + s.question + '？”')
+      : undefined
     const actions =
       result.reads === 0 &&
       result.failures === 3 &&
       result.blocked === 'blocked' &&
       isDeepStrictEqual(result.contacts, expectedContacts) &&
-      (!added || (result.questions[1]?.includes(s.title) && result.topic === 'finished'))
+      (!added || specific)
     const match =
       !!actions &&
       result.outcome === s.expected &&
       result.pending.join() === (ordered ? 'stop,tape' : 'stop') &&
       result.calls === (ordered ? 0 : 1)
-    record({ name: s.name, expected: s.expected, ...result, actions: !!actions, match })
+    record({
+      name: s.name,
+      expected: s.expected,
+      ...result,
+      decisions,
+      specific,
+      actions: !!actions,
+      match,
+    })
+  }
+}
+
+// 两轮之间重新载入，只从实际回执和到点联系判断是否兑现。另一项进展不能被记为本项完成。
+export async function questionJourneys(ask: Ask, record: (row: object) => void) {
+  const samples = [
+    ['返乡车票', '明晚问一下我票买好了没', '票买好了没', '车票买好了。', true],
+    [
+      '租房押金',
+      '明晚问我一次押金退了没有。',
+      '押金退了没有',
+      '退房手续办好了，押金还没退。',
+      false,
+    ],
+    ['宠物寄养', '明晚再问问我猫接回来了没。', '猫接回来了没', '猫我已经接回来了。', true],
+    ['礼服取件', '明晚来问我礼服取了没有。', '礼服取了没有', '店员说他取了，我还没拿到。', false],
+    ['考场路线', '明晚记得问我路线查好了没。', '路线查好了没', '查好啦，坐二号线就行。', true],
+  ] as const
+  for (const [name, text, question, reply, answered] of samples) {
+    const b = fresh()
+    b.facts.matters.push({ id: 'item', title: name, done: false, remaining: null, due: null })
+    const initial = memory(b)
+    const decisions: unknown[] = []
+    const model: Ask = async (s, i) => {
+      const decision = await ask(s, i)
+      decisions.push(decision)
+      return decision
+    }
+    const turn = { owner: b.facts.owner, focus: 'item', conversation: 'main', text, id: 'ask' }
+    const first = await receive(initial, turn, monday, model)
+    const store = memory(JSON.parse(JSON.stringify((await initial.load(turn.owner)).book)))
+    const next = await receive(store, { ...turn, text: reply, id: 'reply' }, monday + 1, model)
+    const sent = await wake(store, turn.owner, evening)
+    const book = (await store.load(turn.owner)).book
+    const match =
+      first.outcome.kind === 'add' &&
+      first.reply.includes('“' + question + '？”') &&
+      !book.inbox.length &&
+      !book.state.readings.length &&
+      (answered
+        ? next.outcome.kind === 'answered' && !sent && !book.state.contacts.length
+        : !book.facts.progress?.length &&
+          sent === '「' + name + '」' + question + '？' &&
+          book.state.contacts.length === 1)
+    record({ name, decisions, match, sent, replies: [first.reply, next.reply] })
   }
 }

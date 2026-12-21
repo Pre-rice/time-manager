@@ -340,8 +340,9 @@ function apply(book: Book, outcome: Outcome, first: Incoming, now: number, matte
   if (outcome.kind === 'stop' || outcome.kind === 'answered') {
     facts.checkIns = facts.checkIns!.filter((q) => q.id !== outcome.id)
     if (outcome.kind === 'answered')
-      return outcome.basis === 'finished'
-        ? '知道了，写完就不再问了。提交状态没改。'
+      return outcome.basis === 'finished' &&
+        facts.matters.some((m) => m.id === matterId && m.submission)
+        ? '知道了，这次就不再问了。提交状态没改。'
         : '知道了，这次就不再问了。'
     return '这次就不再问了。'
   }
@@ -349,15 +350,19 @@ function apply(book: Book, outcome: Outcome, first: Incoming, now: number, matte
   facts.checkIns = [...(facts.checkIns ?? []).filter((old) => old.id !== q.id), q]
   const zone = createBusinessTimeZone(prefs.timeZone)
   const time = (minute: number) => zone.format(new Date(minute * 60000)).slice(0, 16)
-  const title = facts.matters.find((m) => m.id === q.matterId)!.title
+  const { title, submission } = facts.matters.find((m) => m.id === q.matterId)!
   const stop = {
     none: '',
     submitted: '如果之前你说已经交了，我就不问了。',
     finished: '如果之前你说已经做完，我就不问了。',
   }[q.stop]
   const topic = { finished: '是否做完', submitted: '是否提交', progress: '的进展' }[q.topic]
-  if (outcome.kind === 'retopic') return `时间不变，改问「${title}」${topic}。${stop}`
-  return `${outcome.kind === 'move' ? '已改到' : '已安排在'} ${time(Math.max(q.start, facts.quietUntil ?? q.start))} 至 ${time(q.end).slice(-5)} 间问一次「${title}」${topic}。${stop}这次不查平台。`
+  const question = q.questionQuote
+    ? '“' + q.questionQuote + '？”'
+    : '「' + title + '」' + topic + '。'
+  const about = q.questionQuote && !q.questionQuote.includes(title) ? '关于「' + title + '」，' : ''
+  if (outcome.kind === 'retopic') return `${about}时间不变，改问${question}${stop}`
+  return `${about}${outcome.kind === 'move' ? '已改到' : '已安排在'} ${time(Math.max(q.start, facts.quietUntil ?? q.start))} 至 ${time(q.end).slice(-5)} 间问一次${question}${stop}${submission ? '这次不查平台。' : ''}`
 }
 
 // 本人直接点名一份作业时，保留进度所依赖的事实。依赖上下文或已有询问时仍按整版核对。
