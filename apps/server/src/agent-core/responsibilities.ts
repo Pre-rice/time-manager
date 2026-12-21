@@ -6,11 +6,28 @@ type Pending = Book['inbox'][number]
 // 首轮与两次恢复共享额度。常见的复合交代需核对提醒、补缺、查阅和剩余对话。
 export const requestLimit = 12
 
-export function recoveryFor(entry: Pending) {
+// 由服务适配器标记一次中断。序号按账号和服务分别维护，跨重启单调递增。
+export class ModelUnavailable extends Error {
+  constructor(
+    readonly service: string,
+    readonly epoch: number,
+  ) {
+    super('判断服务暂不可用')
+    if (!service.trim() || !Number.isSafeInteger(epoch) || epoch < 1) throw Error('故障标识无效')
+  }
+}
+
+export function recoveryFor(entry: Pending, ready?: Book['modelReady']) {
   const { attempts, at } = entry.recovery ?? { attempts: 0, at: entry.at }
   const id = entry.turn.id
-  if (attempts >= 2 || (entry.requests ?? 0) >= requestLimit)
-    return { kind: 'blocked', id, attempts } as const
+  const blocked = { kind: 'blocked', id, attempts } as const
+  if ((entry.requests ?? 0) >= requestLimit) return blocked
+  const fault = entry.outage
+  const restored =
+    fault &&
+    ready?.find((r) => r.service === fault.service && r.epoch >= fault.epoch && r.at >= fault.at)
+  if (restored) return { kind: 'scheduled', id, attempts, at: restored.at } as const
+  if (attempts >= 2) return blocked
   return { kind: 'scheduled', id, attempts, at: at + (attempts ? 4 : 1) } as const
 }
 
@@ -70,6 +87,7 @@ export function completeTurn(book: Book, index: number, receipt: Receipt) {
   const pending = book.inbox[index]!
   book.inbox.splice(index, 1)
   delete receipt.independent
+  delete receipt.outage
   if (index > 0) {
     const position = pending.independent!.position
     book.ahead ??= []

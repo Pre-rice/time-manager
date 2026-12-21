@@ -1,6 +1,7 @@
 import type { Ask } from '../../src/agent-core/agreements'
 import { receive, type Turn } from '../../src/agent-core/durable'
-import { workAt, work, recoveryPlan } from '../../src/agent-core/worker'
+import { workAt, work, recoveryPlan, serviceReady } from '../../src/agent-core/worker'
+import { ModelUnavailable } from '../../src/agent-core/responsibilities'
 import { confirmReminders, inboxStatus, takeOver } from '../../src/agent-core/handoff'
 import { matterId } from '../../src/agent-core/evidence'
 import { initial } from '../../src/agent-core/review'
@@ -25,10 +26,12 @@ export const dayInputs = {
   pause: pause + '，实验报告照常提醒。',
 }
 
-type Variant = '正常' | '有空' | '中断' | '持续失败' | '待澄清' | '本人接手' | '本人逐项确认'
+type Variant =
+  '正常' | '有空' | '中断' | '持续失败' | '待澄清' | '本人接手' | '本人逐项确认' | '服务恢复'
 export async function runDays(variant: Variant, ask: Ask) {
   const spare = variant === '有空'
   const unclear = variant === '待澄清'
+  const restored = variant === '服务恢复'
   const outage = variant === '持续失败' || variant === '本人接手' || variant === '本人逐项确认'
   const b = ordinary()
   b.state = initial(owner, start)
@@ -50,6 +53,10 @@ export async function runDays(variant: Variant, ask: Ask) {
     faults = 0
   let now = start
   const model: Ask = async (system, input) => {
+    if (restored && now >= change - 10 && now < change - 1) {
+      faults++
+      throw new ModelUnavailable('flash', 1)
+    }
     if (now >= change - 10 && (outage || (variant === '中断' && !faults))) {
       faults++
       return null
@@ -99,6 +106,11 @@ export async function runDays(variant: Variant, ask: Ask) {
   // 进程在最后一次收件后退出。之后没有本人消息。
   store = memory(JSON.parse(JSON.stringify(await load())))
   await advance(change - 1)
+  if (restored) {
+    await serviceReady(store, owner, 'flash', 1, now)
+    store = memory(JSON.parse(JSON.stringify(await load())))
+    await advance(now)
+  }
   // 额外对照，只在这一组模拟本人明确保留实验报告提醒。沿用原判分，不能当作无人干预通过。
   if (variant === '本人接手') {
     const pending = (await inboxStatus(store, owner, now)).pending.find((e) => e.id === 'pause')
@@ -191,7 +203,11 @@ export async function runDays(variant: Variant, ask: Ask) {
     未改日历:
       JSON.stringify(book.facts.bookings) === JSON.stringify(b.facts.bookings) &&
       JSON.stringify(book.facts.windows) === JSON.stringify(b.facts.windows),
-    故障注入: outage ? faults >= 1 && faults <= 3 : faults === Number(variant === '中断'),
+    故障注入: restored
+      ? faults === 3
+      : outage
+        ? faults >= 1 && faults <= 3
+        : faults === Number(variant === '中断'),
   }
   // 单列体验指标，避免修改已经记录过的第一版履约分数。
   const extraQuestions = book.receipts
@@ -225,6 +241,7 @@ export const acceptance = {
   daysSpare: days('有空'),
   daysOnce: days('中断'),
   daysDown: days('持续失败'),
+  daysRestored: days('服务恢复'),
   daysAssisted: days('本人接手'),
   daysConfirmed: days('本人逐项确认'),
   daysVague: days('待澄清'),

@@ -6,7 +6,8 @@ import { beforeAll, afterAll, it, expect, vi, describe } from 'vitest'
 import { generateDrizzleJson, generateMigration } from 'drizzle-kit/api'
 import { confirmPreparation } from '../../src/agent-core/preparation'
 import { receive, wake } from '../../src/agent-core/durable'
-import { work } from '../../src/agent-core/worker'
+import { serviceReady, work } from '../../src/agent-core/worker'
+import { ModelUnavailable } from '../../src/agent-core/responsibilities'
 import { accept, message, fresh, monday, evening } from './direct'
 import { courses, morning } from './dialogue'
 import { advance, late, project } from './conditions'
@@ -75,6 +76,32 @@ describe.skipIf(!local)('隔离库的约定、唤醒与回执', () => {
     expect(book.receipts).toHaveLength(1)
     expect(book.receipts[0]?.recovery?.attempts).toBe(1)
     expect(book.state.contacts).toHaveLength(1)
+  }, 20000)
+  it('两次定时恢复已用完，服务恢复只唤醒对应账号，两个新进程合计重办一次', async () => {
+    const { store } = db
+    const down = async () => {
+      throw new ModelUnavailable('flash', 4)
+    }
+    const owner = 'restored'
+    for (const id of [owner, 'offline']) {
+      await db.seed(fresh(id))
+      await receive(store, { ...message, owner: id }, monday, down)
+      for (const at of [1, 5]) await work(store, id, monday + at, down)
+    }
+    const now = monday + 9
+    expect(await store.due(now, 'work')).toEqual([])
+    const ready = () => serviceReady(store, owner, 'flash', 4, now)
+    expect((await Promise.all([ready(), ready()])).filter(Boolean)).toHaveLength(1)
+    expect(await store.due(now, 'work')).toEqual([owner])
+    const race = async (at: number) =>
+      (await Promise.all([restart(at, 'work'), restart(at, 'work')])).flat()
+    expect(await race(now)).toEqual(['恢复询问 ' + owner])
+    expect(await ready()).toBe(false)
+    expect(await race(evening)).toEqual(['「期末论文」做完了吗？'])
+    expect((await store.load(owner)).book.receipts[0]?.requests).toBe(4)
+    expect((await store.load('offline')).book.inbox[0]?.requests).toBe(3)
+    // 本组共用隔离表，收尾后不让另一个账号进入后面的手动恢复实验。
+    await receive(store, { ...message, owner: 'offline' }, evening + 100, async () => accept)
   }, 20000)
   it('队首受阻，不同进程竞争恢复另一项交代。前文补齐后回执顺序不变', async () => {
     const owner = 'separate'

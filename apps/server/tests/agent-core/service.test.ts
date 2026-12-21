@@ -1,0 +1,143 @@
+import { expect, it, vi } from 'vitest'
+import type { Ask } from '../../src/agent-core/agreements'
+import { receive, resume, type Store } from '../../src/agent-core/durable'
+import { confirmReminders, inboxStatus } from '../../src/agent-core/handoff'
+import { ModelUnavailable, requestLimit } from '../../src/agent-core/responsibilities'
+import { serviceReady, work, workAt } from '../../src/agent-core/worker'
+import { accept, memory, message, monday, evening } from './direct'
+import { owner } from './mixedWeek'
+import { saved } from './recovery'
+import { say } from './openConversation'
+import { blank, coverage, feed, sample, task } from './evidence'
+
+const now = monday + 5
+const ready = (store: Store, epoch = 2, at = now) => serviceReady(store, owner, 'flash', epoch, at)
+const down = async () => {
+  throw new ModelUnavailable('flash', 2)
+}
+async function blocked(ask: Ask = down) {
+  const store = memory()
+  await receive(store, message, monday, ask)
+  for (const at of [monday + 1, now]) await work(store, owner, at, ask)
+  expect(workAt(await saved(store))).toBeNull()
+  return store
+}
+
+it('恢复信号不重试损坏的回答、仿造服务状态或需要本人澄清的回执', async () => {
+  for (const answer of [
+    null,
+    { service: 'flash', epoch: 2 },
+    { ...accept, follow: { kind: 'ask', timeQuote: null, topic: 'finished', stop: 'none' } },
+  ]) {
+    const s = await blocked(async () => answer)
+    await ready(s)
+    expect(await s.due(now, 'work')).toEqual([])
+    expect((await saved(s)).receipts.length).toBe(Number(!!answer && 'follow' in answer))
+  }
+})
+
+it('账号、服务、故障序号必须相符。同分钟先断后恢复，重启和重复信号只消耗一次', async () => {
+  const s = await blocked()
+  await expect(serviceReady(s, 'other', 'flash', 2, now)).rejects.toThrow('账号')
+  await serviceReady(s, owner, 'another', 10, now)
+  await ready(s, 1)
+  expect(await s.due(now, 'work')).toEqual([])
+  expect((await inboxStatus(s, owner, now)).pending[0]?.issue).toContain('恢复后')
+  await ready(s)
+  const store = memory(JSON.parse(JSON.stringify(await saved(s))))
+  expect(await ready(store)).toBe(false)
+  const ask = vi.fn(down)
+  await Promise.all([work(store, owner, now, ask), work(store, owner, now, ask)])
+  expect(ask).toHaveBeenCalledTimes(1)
+  await ready(store, 3)
+  expect(await store.due(evening, 'work')).toEqual([])
+  expect((await saved(store)).inbox[0]?.requests).toBe(4)
+})
+
+it('核验比断线回执先写入时仍可接续，之后迟到的失败不能覆盖新判断', async () => {
+  const s = memory()
+  await receive(s, message, monday, async () => {
+    await ready(s, 2, monday)
+    return down()
+  })
+  expect(await s.due(monday, 'work')).toEqual([owner])
+  await work(s, owner, monday, async () => {
+    await resume(s, owner, monday, async () => accept)
+    throw new ModelUnavailable('flash', 3)
+  })
+  await ready(s, 3)
+  expect((await saved(s)).inbox).toEqual([])
+  expect(await s.due(monday, 'work')).toEqual([])
+  expect(await work(s, owner, evening, down)).toMatchObject({ kind: 'contact' })
+})
+
+it('反复断线、跨日恢复仍共用上限，新故障不能用旧信号恢复', async () => {
+  const s = await blocked()
+  const ask = vi.fn(async () => {
+    throw new ModelUnavailable('flash', 3 + ask.mock.calls.length - 1)
+  })
+  for (let i = 0; i < requestLimit; i++) {
+    const at = now + i * 1440
+    await ready(s, 2 + i, at)
+    await work(s, owner, at, ask)
+    expect(await s.due(at, 'work')).toEqual([])
+  }
+  expect(ask).toHaveBeenCalledTimes(requestLimit - 3)
+  const pending = (await inboxStatus(s, owner, now + requestLimit * 1440)).pending[0]!
+  expect(pending.requestsLeft).toBe(0)
+  expect(pending.issue).toContain('自动重试已停止')
+})
+
+it('恢复后仍处理后到的撤回，不复活已经错过的询问', async () => {
+  for (const late of [false, true]) {
+    const s = await blocked()
+    const at = late ? evening + 100 : now
+    if (!late) await receive(s, { ...message, id: 'next', text: '明晚不用再问了。' }, at, down)
+    await ready(s, 2, at)
+    await work(s, owner, at, async () => accept)
+    if (!late)
+      await work(s, owner, at + 1, async () => ({
+        scope: 'current',
+        date: false,
+        follow: { kind: 'cancel' },
+      }))
+    const book = await saved(s)
+    expect(book.inbox).toEqual([])
+    expect(book.receipts.at(-1)?.outcome.kind).toBe(late ? 'clarify' : 'stop')
+    expect(book.facts.checkIns).toEqual([])
+    expect(await work(s, owner, evening + 101, down)).toBeUndefined()
+  }
+})
+
+it.each(['先确认', '先恢复', '换授权'])('服务恢复和本人接手不能相互覆盖 %s', async (mode) => {
+  const s = memory(blank())
+  for (const e of [task, sample, { ...coverage, read: null }]) await feed(s, e)
+  const turn = say('期末论文别提醒我了。')
+  await receive(s, turn, monday, down)
+  for (const at of [monday + 1, now])
+    for (let i = 0; i < 3 && (workAt(await saved(s)) ?? Infinity) <= at; i++)
+      await work(s, owner, at, down)
+  const form = (await inboxStatus(s, owner, now)).pending[0]!.remindersOnly!
+  const confirm = () =>
+    confirmReminders(
+      s,
+      owner,
+      form,
+      [{ matterId: form.targets[0]!.matterId, decision: '照旧' }],
+      now,
+    )
+  if (mode === '先确认') expect(await confirm()).toBe(true)
+  if (mode === '换授权') await feed(s, { ...coverage, revision: 2, read: null }, now)
+  await ready(s)
+  expect(await confirm()).toBe(false)
+  const ask = vi.fn(async () => ({
+    alerts: [{ id: 1, name: '期末论文', decision: '停止', quote: turn.text }],
+  }))
+  for (let i = 0; i < 3 && (workAt(await saved(s)) ?? Infinity) <= now; i++)
+    await work(s, owner, now, ask)
+  const b = await saved(s)
+  expect(b.receipts).toHaveLength(1)
+  expect(b.facts.stoppedSubmissions ?? []).toHaveLength(Number(mode === '先恢复'))
+  expect(ask).toHaveBeenCalledTimes(Number(mode !== '先确认'))
+  expect(b.state.readings).toEqual([])
+})

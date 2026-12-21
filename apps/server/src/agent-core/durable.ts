@@ -3,6 +3,7 @@ import {
   completeTurn,
   independent,
   independentTitle,
+  ModelUnavailable,
   receiptFor,
   requestLimit,
 } from './responsibilities'
@@ -60,6 +61,7 @@ type Incoming = {
   requests?: number
   independent?: { position: number; title: string; deferred?: boolean }
   recovery?: { at: number; attempts: number }
+  outage?: { service: string; epoch: number; at: number }
   progressAtArrival?: ReturnType<typeof namedSubmission>
   targets?: Target[]
   unchanged?: (Target & { quote: string })[]
@@ -83,6 +85,7 @@ export type Receipt = Incoming & {
   contactCount: number
 }
 export type Book = {
+  modelReady?: { service: string; epoch: number; at: number }[]
   preparations?: Preparation[]
   overview?: Overview
   school?: School
@@ -581,14 +584,36 @@ function missingContacts(entry: Incoming) {
 
 // 每次调用前先占额度。崩溃可能多占一次，但重发、后台与单独补核不能重复使用最后一次。
 function metered(store: Store, turn: Turn, now: number, ask: Ask): Ask {
+  let disconnected = false
   return async (system, input) => {
+    if (disconnected) return null
     for (let n = 0; n < 3; n++) {
       const { revision, book } = await read(store, turn.owner, now)
       if (existing(book, turn)) return null
       const entry = book.inbox.find((e) => e.turn.id === turn.id)
       if (!entry || (entry.requests ?? 0) >= requestLimit) return null
-      entry.requests = (entry.requests ?? 0) + 1
-      if (await store.save(turn.owner, revision, book)) return ask(system, input)
+      const request = (entry.requests ?? 0) + 1
+      entry.requests = request
+      delete entry.outage
+      if (!(await store.save(turn.owner, revision, book))) continue
+      try {
+        return await ask(system, input)
+      } catch (error) {
+        if (!(error instanceof ModelUnavailable)) throw error
+        disconnected = true
+        // 发起请求时已经恢复过的故障不能再次唤醒。同一分钟以内也按登记顺序判断。
+        if (book.modelReady?.some((r) => r.service === error.service && r.epoch >= error.epoch))
+          return null
+        // 只认服务适配器的故障。迟到的失败不能盖掉后一次请求、本人接手或已完成的回执。
+        for (let i = 0; i < 3; i++) {
+          const latest = await read(store, turn.owner, now)
+          const current = latest.book.inbox.find((e) => e.turn.id === turn.id)
+          if (current?.requests !== request) return null
+          current.outage = { service: error.service, epoch: error.epoch, at: now }
+          if (await store.save(turn.owner, latest.revision, latest.book)) return null
+        }
+        throw Error('记录持续变化，未能登记服务中断')
+      }
     }
     throw Error('记录持续变化，未能登记判断次数')
   }

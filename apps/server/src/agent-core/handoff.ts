@@ -75,7 +75,9 @@ function describe({ book, revision }: Edition, now: number) {
     if (owner !== facts.owner) throw Error('收件账号不符')
     const base = { id, text, owner, revision }
     const recovery =
-      index && !independent(book, index) ? { kind: 'ordered' as const } : recoveryFor(e)
+      index && !independent(book, index)
+        ? { kind: 'ordered' as const }
+        : recoveryFor(e, book.modelReady)
     const choices: Choice[] = []
     let remindersOnly: ReminderForm | undefined
     const questions = (facts.checkIns ?? [])
@@ -136,7 +138,9 @@ function describe({ book, revision }: Edition, now: number) {
       }
       // 只更新本人原消息的处理状态，不把风险说明当作主动联系、成功回执或送达。
       issue = [
-        '这句话还没处理完，自动重试已停止。',
+        e.outage && (e.requests ?? 0) < requestLimit
+          ? '这句话还没处理完。判断服务暂时不可用，恢复后我会再试。'
+          : '这句话还没处理完，自动重试已停止。',
         ...questions.map(
           (q) =>
             '「' +

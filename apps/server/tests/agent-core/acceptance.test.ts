@@ -32,34 +32,37 @@ const fixed: Ask = async (_system, input) => {
           : { kind: 'none' }
   return { scope: 'current', date: false, follow }
 }
-it.each(['正常', '有空', '待澄清', '中断', '持续失败'] as const)('连续三天 %s', async (name) => {
-  const result = await runDays(name, fixed)
-  const interrupted = name === '持续失败'
-  expect(
-    Object.entries(result.checks)
-      .filter(([, ok]) => !ok)
-      .map(([key]) => key),
-  ).toEqual(interrupted ? ['收件'] : [])
-  expect(result.pending).toBe(Number(interrupted))
-  expect(result.blocked).toEqual(
-    interrupted
-      ? [
-          {
-            id: 'pause',
-            at: -5,
-            text: expect.stringMatching(
-              /期末论文.*应交时间.*\n.*实验报告.*照常提醒[\s\S]*逐项确认/,
-            ),
-          },
-        ]
-      : [],
-  )
-  expect(result.complete).toBe(!interrupted)
-  expect(result.extraQuestions).toEqual([])
-  expect(result.recovery?.kind).toBe(interrupted ? 'blocked' : undefined)
-  expect(result.faults).toBe(interrupted ? 3 : Number(name === '中断'))
-  expect(result.calls + result.faults).toBeLessThanOrEqual(14)
-})
+it.each(['正常', '有空', '待澄清', '中断', '持续失败', '服务恢复'] as const)(
+  '连续三天 %s',
+  async (name) => {
+    const result = await runDays(name, fixed)
+    const interrupted = name === '持续失败'
+    expect(
+      Object.entries(result.checks)
+        .filter(([, ok]) => !ok)
+        .map(([key]) => key),
+    ).toEqual(interrupted ? ['收件'] : [])
+    expect(result.pending).toBe(Number(interrupted))
+    expect(result.blocked).toEqual(
+      interrupted || name === '服务恢复'
+        ? [
+            {
+              id: 'pause',
+              at: -5,
+              text: expect.stringMatching(
+                /期末论文.*应交时间.*\n.*实验报告.*照常提醒[\s\S]*逐项确认/,
+              ),
+            },
+          ]
+        : [],
+    )
+    expect(result.complete).toBe(!interrupted)
+    expect(result.extraQuestions).toEqual([])
+    expect(result.recovery?.kind).toBe(interrupted ? 'blocked' : undefined)
+    expect(result.faults).toBe(interrupted || name === '服务恢复' ? 3 : Number(name === '中断'))
+    expect(result.calls + result.faults).toBeLessThanOrEqual(14)
+  },
+)
 
 it('同一段持续故障，08:59 本人只保留实验报告提醒，09:00 按时联系，论文未办妥仍判失败', async () => {
   const result = await runDays('本人接手', fixed)
