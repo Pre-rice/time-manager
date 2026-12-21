@@ -6,6 +6,7 @@ import { beforeAll, afterAll, it, expect, vi, describe } from 'vitest'
 import { generateDrizzleJson, generateMigration } from 'drizzle-kit/api'
 import { confirmPreparation } from '../../src/agent-core/preparation'
 import { receive, wake } from '../../src/agent-core/durable'
+import { work } from '../../src/agent-core/worker'
 import { accept, message, fresh, monday, evening } from './direct'
 import { courses, morning } from './dialogue'
 import { advance, late, project } from './conditions'
@@ -23,6 +24,7 @@ import { at, period } from './week'
 import { blank, assessment, task, coverage, feed, sample } from './evidence'
 import { first as bulletin, updated, listening, prepare, literature } from './attribution'
 import { matterId } from '../../src/agent-core/evidence'
+import { scene, stalled, tape, stopped, stop } from './independent'
 
 const local =
   process.env.TEST_DATABASE_DRIVER === 'postgres' &&
@@ -73,6 +75,29 @@ describe.skipIf(!local)('隔离库的约定、唤醒与回执', () => {
     expect(book.receipts).toHaveLength(1)
     expect(book.receipts[0]?.recovery?.attempts).toBe(1)
     expect(book.state.contacts).toHaveLength(1)
+  }, 20000)
+  it('队首受阻，不同进程竞争恢复另一项交代。前文补齐后回执顺序不变', async () => {
+    const owner = 'separate'
+    const { store } = db
+    await db.seed(scene(owner))
+    await stalled(store, stop.text, owner)
+    for (const at of [monday + 2, monday + 6]) await work(store, owner, at, async () => null)
+    const turn = { ...tape, owner, text: '明晚问我一次录像剪完没，我说交了就别问。' }
+    await receive(store, turn, monday + 8, async () => null)
+    const race = async (at: number) =>
+      (await Promise.all([restart(at, 'work'), restart(at, 'work')])).flat()
+    expect(await race(monday + 9)).toEqual(['恢复询问 ' + owner])
+    expect((await store.load(owner)).book.ahead?.[0]?.receipt.turn).toEqual(turn)
+    const replay = await receive(store, turn, monday + 10, async () => {
+      throw Error('不应重问')
+    })
+    expect(replay.outcome.kind).toBe('add')
+    await receive(store, { ...stop, owner }, monday + 11, async () => stopped)
+    const { book } = await store.load(owner)
+    expect(book.inbox).toEqual([])
+    expect(book.ahead).toBeUndefined()
+    expect(book.receipts.map((r) => r.turn.id)).toEqual(['art', 'stop', 'tape'])
+    expect(book.preparations?.[0]?.step.kind).toBe('end')
   }, 20000)
   it('写入后回复前中断，同一请求回读原回执。两个新进程只写一条模拟站内消息', async () => {
     const { store } = db

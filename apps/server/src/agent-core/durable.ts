@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from 'node:util'
+import { completeTurn, independent, independentTitle, receiptFor } from './responsibilities'
 import { createBusinessTimeZone } from '@tm/shared'
 import type { Ask } from './agreements'
 import { outstanding, type Exchange } from './commitments'
@@ -49,6 +50,7 @@ export type Turn = Exchange & {
   replyToSignal?: string
 }
 type Incoming = {
+  independent?: { position: number; title: string; deferred?: boolean }
   recovery?: { at: number; attempts: number }
   progressAtArrival?: ReturnType<typeof namedSubmission>
   targets?: Target[]
@@ -61,7 +63,7 @@ type Incoming = {
   version: number
   quoted?: { matterId: string; text: string }
 }
-type Receipt = Incoming & {
+export type Receipt = Incoming & {
   controls?: Control[]
   proposalVersion?: number
   outcome: Outcome
@@ -79,6 +81,7 @@ export type Book = {
   prefs: Preferences
   inbox: Incoming[]
   receipts: Receipt[]
+  ahead?: { position: number; receipt: Receipt }[]
 }
 export type Edition = { revision: number; book: Book }
 
@@ -98,7 +101,7 @@ async function read(store: Store, owner: string, now: number) {
 }
 
 function existing(book: Book, turn: Turn) {
-  const receipt = book.receipts.find((r) => r.turn.id === turn.id)
+  const receipt = receiptFor(book, turn.id)
   const entry = receipt ?? book.inbox.find((r) => r.turn.id === turn.id)
   if (
     entry &&
@@ -118,7 +121,7 @@ function existing(book: Book, turn: Turn) {
 function quotedQuestion(book: Book, turn: Turn, now: number) {
   const id = turn.replyToCheckIn
   if (id === undefined) return
-  const origin = book.receipts.find((r) => r.turn.id === id)
+  const origin = receiptFor(book, id)
   const sent = book.state.contacts.find((c) => c.checkIn === id && c.at <= now)
   if (
     !turn.conversation?.trim() ||
@@ -368,7 +371,7 @@ async function enqueue(store: Store, turn: Turn, now: number) {
   for (let i = 0; i < 3; i++) {
     const { book, revision } = await read(store, turn.owner, now)
     const receipt = existing(book, turn)
-    if (receipt || book.inbox.some((r) => r.turn.id === turn.id)) return book
+    if (receipt || book.inbox.some((r) => r.turn.id === turn.id)) return { book, inserted: false }
     if (turn.replyToSignal !== undefined && !related(book, turn, now))
       throw new Error('无法核对所回复的来源消息')
     if (
@@ -397,7 +400,14 @@ async function enqueue(store: Store, turn: Turn, now: number) {
     )
     const targets = !signal && !titleAnswer && contactTargets(book, turn, now)
     const progress = namedSubmission(book.facts, turn)
+    const title = !signal && independentTitle(book, turn, book.inbox)
     book.inbox.push({
+      ...(title && {
+        independent: {
+          title,
+          position: book.receipts.length + (book.ahead?.length ?? 0) + book.inbox.length,
+        },
+      }),
       ...(progress && { progressAtArrival: structuredClone(progress) }),
       ...(targets && { targets }),
       ...(preparations?.length && { preparations }),
@@ -409,7 +419,7 @@ async function enqueue(store: Store, turn: Turn, now: number) {
       ...(signal && { signal }),
     })
     schedule(book, now)
-    if (await store.save(turn.owner, revision, book)) return book
+    if (await store.save(turn.owner, revision, book)) return { book, inserted: true }
   }
   throw new Error('记录持续变化，本次消息尚未收下')
 }
@@ -592,7 +602,20 @@ export async function receive(store: Store, input: Turn, now: number, ask: Ask) 
   const turn = structuredClone(input)
   const { owner, id, text } = turn
   if (!owner.trim() || !id.trim() || !text.trim()) throw new Error('本人消息无效')
-  const queued = await enqueue(store, turn, now)
+  const { book, inserted } = await enqueue(store, turn, now)
+  return handleIncoming(store, book, turn, now, ask, inserted)
+}
+
+// 仅由收件和已抢到本次恢复机会的后台调用。重发同一条在办的独立交代不多开一次判断。
+export async function handleIncoming(
+  store: Store,
+  queued: Book,
+  turn: Turn,
+  now: number,
+  ask: Ask,
+  claimed: boolean,
+) {
+  const { owner, id } = turn
   const prior = existing(queued, turn)
   if (prior) return prior
   const entry = queued.inbox.find((r) => r.turn.id === id)!
@@ -611,34 +634,60 @@ export async function receive(store: Store, input: Turn, now: number, ask: Ask) 
   const completed = existing(before, turn)
   if (completed) return completed
   const first = before.inbox.find((r) => r.turn.id === id)!
-  if (first !== before.inbox[0]) {
+  const early = first !== before.inbox[0]
+  const waiting = () => {
     const reply = '这条消息已收下。前一句还没处理完，可能受影响的提醒先暂停。'
     return { ...first, outcome: { kind: 'queued' as const, reply }, reply, matterId: undefined }
   }
+  if (early && (!claimed || !independent(before, before.inbox.indexOf(first)))) return waiting()
   if (missingContacts(first)?.length) {
     const reply = '还没核对清楚这句话对提交提醒的影响。未核实的提醒暂缓，可能错过原时段。'
     return { ...first, outcome: { kind: 'invalid' as const, reply }, reply, matterId: undefined }
   }
   // 资料更新期间只复用完全相同的模型输入，指向、权限和最终动作仍从最新记录重新计算。
   const answers = new Map<string, unknown>()
-  const decision = await understandTurn(
-    before,
-    first,
-    now,
-    async (s, i) => {
-      const answer = await ask(s, i)
-      answers.set(JSON.stringify([s, i]), answer)
-      return answer
-    },
-    draft,
-  )
+  const decision: Awaited<ReturnType<typeof understandTurn>> = early
+    ? await interpret(before.facts, before.prefs, first.at, statement(first), ask, [])
+    : await understandTurn(
+        before,
+        first,
+        now,
+        async (s, i) => {
+          const answer = await ask(s, i)
+          answers.set(JSON.stringify([s, i]), answer)
+          return answer
+        },
+        draft,
+      )
   const stale = () => new Error('期间记录已变化，消息仍待判断')
   for (let i = 0; i < 3; i++) {
     const { book, revision } = await read(store, owner, now)
     const saved = existing(book, turn)
     if (saved) return saved
-    if (book.inbox[0]?.turn.id !== id) throw stale()
-    if (book.facts.version !== before.facts.version) {
+    const index = book.inbox.findIndex((e) => e.turn.id === id)
+    if (index < 0 || (!early && index !== 0)) throw stale()
+    if (early) {
+      const pending = book.inbox[index]!
+      if (
+        !independent(book, index) ||
+        !isDeepStrictEqual(first.recovery, pending.recovery) ||
+        book.facts.version !== before.facts.version ||
+        !isDeepStrictEqual(book.prefs, before.prefs)
+      )
+        return waiting()
+      // 新增与取消询问均只影响指定事项。改期、补充上文、查阅等交回有序对话处理。
+      const o = decision.outcome
+      if (
+        o.kind !== 'invalid' &&
+        (decision.matterId !== turn.focus ||
+          decision.answer ||
+          !(o.kind === 'add' || (o.kind === 'stop' && o.basis === 'cancel')))
+      ) {
+        pending.independent!.deferred = true
+        if (await store.save(owner, revision, book)) return waiting()
+        continue
+      }
+    } else if (book.facts.version !== before.facts.version) {
       const outcome = decision.outcome
       // 普通对话若仅需澄清，且不改变约定，不让无关的更新阻断已核对的撤回。
       const asking =
@@ -681,7 +730,6 @@ export async function receive(store: Store, input: Turn, now: number, ask: Ask) 
       throw new Error('原询问已经失效，消息仍待判断')
     const controls = decision.controls
 
-    book.inbox.shift()
     const version = book.facts.version
     const answer = apply(book, outcome, first, now, decision.matterId)
     const changed = controls?.length ? applyControls(book, first, controls) : ''
@@ -714,7 +762,7 @@ export async function receive(store: Store, input: Turn, now: number, ask: Ask) 
     delete receipt.progressAtArrival
     delete receipt.targets
     delete receipt.contactsAtArrival
-    book.receipts.push(receipt)
+    completeTurn(book, index, receipt)
     schedule(book, now, true)
     if (await store.save(owner, revision, book)) return receipt
   }

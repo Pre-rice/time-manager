@@ -12,7 +12,7 @@ const possibleChange = /不|别|没|算了|取消|停|改|换|推迟|提前|问|
 const simpleControl =
   /^(?:(?:不用|不要|别)(?:再)?(?:查阅?|问|提醒|通知)(?:我)?(?:提交)?了?|(?:照常|照旧|继续)(?:查阅?|提醒|询问)?)$/
 
-export function pendingScope(book: Book, text: string, focus?: string) {
+export function pendingScope(book: Book, text: string, focus?: string, requireComplete = false) {
   const ids = new Set<string>()
   for (const m of book.facts.matters) if (m.title.trim() && text.includes(m.title)) ids.add(m.id)
   if (focus) ids.add(focus)
@@ -36,6 +36,8 @@ export function pendingScope(book: Book, text: string, focus?: string) {
     const complete = named.some(
       ({ title }) => clause.startsWith(title) && simpleControl.test(clause.slice(title.length)),
     )
+    // 提前办理一份新交代比暂时维持旧询问要求更高。前句还有未解释的内容时保持顺序。
+    if (!complete && requireComplete) return new Set<string>()
     if (!complete && possibleChange.test(clause))
       for (const q of book.facts.checkIns ?? []) ids.add(q.matterId)
   }
