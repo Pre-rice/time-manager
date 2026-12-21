@@ -29,7 +29,7 @@ it('额外对照分开记录实际动作和完整处理，不能把安全等待�
             questionQuote: text.includes('录像')
               ? '录像剪完了吗'
               : text.includes('票')
-                ? '我票买好了没'
+                ? '好了没'
                 : null,
           },
         }

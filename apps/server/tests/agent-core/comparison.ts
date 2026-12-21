@@ -39,7 +39,7 @@ import { interruptedContact, simultaneous } from './interruption'
 import { recovery } from './recovery'
 import { campus } from './campus'
 import { acceptance } from './acceptance'
-import { independentChecks, questionJourneys } from './independent'
+import { independentChecks, questionJourneys, questionTransfer } from './independent'
 
 const openGroup =
   (group: number) => (ask: Parameters<typeof openConversation>[0], record: (row: object) => void) =>
@@ -47,6 +47,7 @@ const openGroup =
 const scenarios = {
   independentChecks,
   questionJourneys,
+  questionTransfer,
   ...acceptance,
   recoveryCorrection: recovery('更正'),
   thinkingRecoveryCorrection: recovery('更正'),

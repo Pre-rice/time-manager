@@ -302,6 +302,7 @@ function apply(book: Book, outcome: Outcome, first: Incoming, now: number, matte
   if (
     matterId &&
     'basis' in outcome &&
+    outcome.basis !== null &&
     outcome.basis !== 'cancel' &&
     (outcome.kind === 'report' || first.version === facts.version)
   ) {
@@ -778,8 +779,9 @@ export async function handleIncoming(
       ...book.inbox[index]!,
       ...(controls?.length && { controls }),
       ...(original &&
-        (outcome.kind === 'answered' ||
-          (outcome.kind === 'stop' && outcome.basis !== 'cancel')) && {
+        (outcome.kind === 'answered' || outcome.kind === 'stop') &&
+        outcome.basis !== null &&
+        outcome.basis !== 'cancel' && {
           stopped: { ...original, awaiting: false },
         }),
       contactCount: book.state.contacts.length,
@@ -828,7 +830,10 @@ function applicable(
     }
   if (
     (outcome.kind === 'report' ||
-      (first.progressAtArrival && 'basis' in outcome && outcome.basis !== 'cancel')) &&
+      (first.progressAtArrival &&
+        'basis' in outcome &&
+        outcome.basis !== null &&
+        outcome.basis !== 'cancel')) &&
     first.version !== book.facts.version &&
     (!first.progressAtArrival ||
       first.progressAtArrival.item.id !== matterId ||
