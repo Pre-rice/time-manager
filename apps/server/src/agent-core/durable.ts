@@ -1,5 +1,11 @@
 import { isDeepStrictEqual } from 'node:util'
-import { completeTurn, independent, independentTitle, receiptFor } from './responsibilities'
+import {
+  completeTurn,
+  independent,
+  independentTitle,
+  receiptFor,
+  requestLimit,
+} from './responsibilities'
 import { createBusinessTimeZone } from '@tm/shared'
 import type { Ask } from './agreements'
 import { outstanding, type Exchange } from './commitments'
@@ -50,6 +56,7 @@ export type Turn = Exchange & {
   replyToSignal?: string
 }
 type Incoming = {
+  requests?: number
   independent?: { position: number; title: string; deferred?: boolean }
   recovery?: { at: number; attempts: number }
   progressAtArrival?: ReturnType<typeof namedSubmission>
@@ -561,6 +568,21 @@ function missingContacts(entry: Incoming) {
   return entry.targets?.filter((t) => !entry.alerts?.some((c) => sameContact(c, t)))
 }
 
+// 每次调用前先占额度。崩溃可能多占一次，但重发、后台与单独补核不能重复使用最后一次。
+function metered(store: Store, turn: Turn, now: number, ask: Ask): Ask {
+  return async (system, input) => {
+    for (let n = 0; n < 3; n++) {
+      const { revision, book } = await read(store, turn.owner, now)
+      if (existing(book, turn)) return null
+      const entry = book.inbox.find((e) => e.turn.id === turn.id)
+      if (!entry || (entry.requests ?? 0) >= requestLimit) return null
+      entry.requests = (entry.requests ?? 0) + 1
+      if (await store.save(turn.owner, revision, book)) return ask(system, input)
+    }
+    throw Error('记录持续变化，未能登记判断次数')
+  }
+}
+
 // 每条收件独立核对提醒。只补缺项，落后的并发判断不能改写先保存的证据。
 async function reviewIncoming(
   store: Store,
@@ -591,9 +613,17 @@ async function reviewIncoming(
 // 原话落库后进程可能退出。恢复进程可以只核对一条缺失的提醒，不用等队首的普通对话。
 export async function resumeContacts(store: Store, owner: string, now: number, ask: Ask) {
   const { book } = await read(store, owner, now)
-  const pending = book.inbox.find((e) => missingContacts(e)?.length)
+  const pending = book.inbox.find(
+    (e) => (e.requests ?? 0) < requestLimit && missingContacts(e)?.length,
+  )
   if (!pending) return
-  const latest = await reviewIncoming(store, book, pending, now, ask)
+  const latest = await reviewIncoming(
+    store,
+    book,
+    pending,
+    now,
+    metered(store, pending.turn, now, ask),
+  )
   const entry = latest.book.inbox.find((e) => e.turn.id === pending.turn.id)
   return { id: pending.turn.id, complete: !entry || !missingContacts(entry)?.length }
 }
@@ -619,6 +649,7 @@ export async function handleIncoming(
   const prior = existing(queued, turn)
   if (prior) return prior
   const entry = queued.inbox.find((r) => r.turn.id === id)!
+  ask = metered(store, turn, now, ask)
   let { book: before, draft } = await reviewIncoming(store, queued, entry, now, ask)
   const head = before.inbox[0]
   if (
@@ -737,7 +768,7 @@ export async function handleIncoming(
     const withdrawals = stopped(first.alerts)
     const notices = stopContacts(book, turn, now, withdrawals)
     const receipt: Receipt = {
-      ...first,
+      ...book.inbox[index]!,
       ...(controls?.length && { controls }),
       ...(original &&
         (outcome.kind === 'answered' ||

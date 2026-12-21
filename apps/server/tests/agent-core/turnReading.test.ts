@@ -50,7 +50,8 @@ it('分别核实提醒和查阅，维持原话不再交给普通对话。重放�
   const observed: Store = {
     ...store,
     async save(id, version, b) {
-      writes.push(b.inbox.length ? (b.inbox[0]?.alerts ? '提醒' : '原话') : '回执')
+      const first = b.inbox[0]
+      writes.push(first ? (first.alerts ? '提醒' : '原话') + (first.requests ?? 0) : '回执')
       return store.save(id, version, b)
     },
   }
@@ -61,7 +62,7 @@ it('分别核实提醒和查阅，维持原话不再交给普通对话。重放�
   )
   const first = await receive(observed, say(keep), monday, model)
   expect(await receive(observed, say(keep), monday + 1, model)).toEqual(first)
-  expect(writes).toEqual(['原话', '提醒', '回执'])
+  expect(writes).toEqual(['原话0', '原话1', '提醒1', '提醒2', '回执'])
   expect(model).toHaveBeenCalledTimes(2)
   expect(first.alerts?.map((a) => a.decision)).toEqual(['照旧', '等待', '等待'])
   expect((await saved(store)).preparations?.map((j) => j.step.kind)).toEqual(['end', 'read'])

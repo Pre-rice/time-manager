@@ -2,22 +2,15 @@ import type { Ask } from './agreements'
 import type { Lookup } from './inquiry'
 import type { ReadPublic } from './preparation'
 import { handleIncoming, wake, wakeAt, type Store, type Book } from './durable'
-import { independent } from './responsibilities'
+import { independent, recoveryFor } from './responsibilities'
 
 // 单位为分钟。首轮留给收件进程，之后在两个不同时间点各补一次。
 // 每份可单独处理的收件各自记账。已经给出澄清问题的回执不在收件箱里。
-function planFor(first: Book['inbox'][number]) {
-  const { attempts, at } = first.recovery ?? { attempts: 0, at: first.at }
-  const id = first.turn.id
-  if (attempts >= 2) return { kind: 'blocked', id, attempts } as const
-  return { kind: 'scheduled', id, attempts, at: at + (attempts ? 4 : 1) } as const
-}
-
 export function recoveryPlan(book: Book) {
-  let next: ReturnType<typeof planFor> | undefined
+  let next: ReturnType<typeof recoveryFor> | undefined
   for (const [i, entry] of book.inbox.entries()) {
     if (i && !independent(book, i)) continue
-    const plan = planFor(entry)
+    const plan = recoveryFor(entry)
     if (!next || (plan.kind === 'scheduled' && (next.kind === 'blocked' || plan.at < next.at)))
       next = plan
   }

@@ -1,10 +1,57 @@
 import { expect, it, vi } from 'vitest'
-import { receive } from '../../src/agent-core/durable'
+import { receive, resume, resumeContacts } from '../../src/agent-core/durable'
+import { requestLimit } from '../../src/agent-core/responsibilities'
 import { recoveryPlan, work, workAt } from '../../src/agent-core/worker'
 import { accept, evening, memory, message, monday } from './direct'
 import { owner } from './mixedWeek'
-import { saved } from './recovery'
+import { saved, twoCourses, earlier } from './recovery'
+import { say } from './openConversation'
 import { guide, project, readGuide, release } from './preparation'
+
+it('同一份原话经收件、后台、单独补核、重启和竞争共享请求上限', async () => {
+  let store = await twoCourses()
+  const turn = say(earlier)
+  const fail = vi.fn(async () => null)
+  await receive(store, turn, monday, fail)
+  for (let i = 0; i < 3 && (workAt(await saved(store)) ?? Infinity) <= monday + 1; i++)
+    await work(store, owner, monday + 1, fail)
+  await expect(
+    resumeContacts(store, owner, monday + 2, async () => {
+      throw Error('模拟断线')
+    }),
+  ).rejects.toThrow('断线')
+  expect((await saved(store)).inbox[0]?.requests).toBe(3)
+  store = memory(JSON.parse(JSON.stringify(await saved(store))))
+  for (let i = 3; i < requestLimit - 1; i++) await resume(store, owner, monday + 3, fail)
+  await Promise.all([
+    resumeContacts(store, owner, monday + 4, fail),
+    receive(store, turn, monday + 4, fail),
+  ])
+  const book = await saved(store)
+  expect(recoveryPlan(book)?.kind).toBe('blocked')
+  expect(book.inbox[0]?.requests).toBe(requestLimit)
+  expect(book.inbox[0]?.alerts).toBeUndefined()
+  expect(book.receipts).toHaveLength(0)
+  await work(store, owner, monday + 6, fail)
+  await resume(store, owner, monday + 7, fail)
+  await resumeContacts(store, owner, monday + 8, fail)
+  expect(fail).toHaveBeenCalledTimes(requestLimit - 1)
+})
+
+it('额度登记失败不能先发请求', async () => {
+  const store = memory()
+  const blocked = {
+    ...store,
+    save: async (...args: Parameters<typeof store.save>) => {
+      if (args[2].inbox[0]?.requests) return false
+      return store.save(...args)
+    },
+  }
+  const ask = vi.fn(async () => accept)
+  await expect(receive(blocked, message, monday, ask)).rejects.toThrow('登记判断次数')
+  expect(ask).not.toHaveBeenCalled()
+  expect((await resume(store, owner, monday + 1, ask))?.requests).toBe(1)
+})
 
 it.each([
   ['冬令营不用再查了。', true],

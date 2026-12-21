@@ -4,6 +4,17 @@ import { pendingScope } from './turnReading'
 
 type Pending = Book['inbox'][number]
 
+// 首轮与两次恢复共享额度。常见的复合交代需核对提醒、补缺、查阅和剩余对话。
+export const requestLimit = 12
+
+export function recoveryFor(entry: Pending) {
+  const { attempts, at } = entry.recovery ?? { attempts: 0, at: entry.at }
+  const id = entry.turn.id
+  if (attempts >= 2 || (entry.requests ?? 0) >= requestLimit)
+    return { kind: 'blocked', id, attempts } as const
+  return { kind: 'scheduled', id, attempts, at: at + (attempts ? 4 : 1) } as const
+}
+
 // 指定事项只限定能操作谁。另一句是否提到了别的事，不能只看它是从哪个页面发来的。
 function isolatedFocus(book: Book, turn: Turn) {
   if (!turn.focus || turn.conversation || pendingScope(book, turn.text, turn.focus).size !== 1)
