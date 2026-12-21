@@ -44,14 +44,16 @@ export function recoveryFor(entry: Pending, book: Book) {
       (r) => r.service === fault.service && r.epoch >= fault.epoch && r.at >= fault.at,
     )
   const paused = entry.recovery?.limitedUntil
-  if (!restored && paused === undefined && attempts >= 2) return blocked
-  const planned = restored?.at ?? paused ?? at + (attempts ? 4 : 1)
+  const reclaim = entry.recovery?.reclaimAt
+  if (!restored && paused === undefined && reclaim === undefined && attempts >= 2) return blocked
+  const planned = restored?.at ?? paused ?? reclaim ?? at + (attempts ? 4 : 1)
   const next = Math.max(planned, retryAt(book))
   return {
     kind: 'scheduled',
     id,
     attempts,
     at: next,
+    ...(restored && { restored: true as const }),
     ...(next > planned || paused !== undefined ? { limited: true as const } : {}),
   } as const
 }
@@ -113,6 +115,7 @@ export function completeTurn(book: Book, index: number, receipt: Receipt) {
   book.inbox.splice(index, 1)
   delete receipt.independent
   delete receipt.outage
+  if (receipt.recovery) delete receipt.recovery.reclaimAt
   if (index > 0) {
     const position = pending.independent!.position
     book.ahead ??= []

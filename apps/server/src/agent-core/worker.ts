@@ -71,7 +71,13 @@ export async function work(
   const plan = recoveryPlan(book)
   if (plan?.kind !== 'scheduled' || plan.at > now) return
   const entry = book.inbox.find((e) => e.turn.id === plan.id)!
-  entry.recovery = { at: now, attempts: plan.attempts + 1 }
+  // 恢复信号只有一次。领取后若进程消失，五分钟后还能从存档接续一次。
+  // 接续本身不再设置期限，重做判断仍逐次扣费，不能借故障循环重试。
+  entry.recovery = {
+    at: now,
+    attempts: plan.attempts + 1,
+    ...(plan.restored && { reclaimAt: now + 5 }),
+  }
   delete entry.outage
   if (!(await store.save(owner, revision, book))) return
   const receipt = await handleIncoming(store, book, entry.turn, now, ask, 'worker', clock)
@@ -79,6 +85,17 @@ export async function work(
   const id = entry.turn.id
   if (receipt.outcome.kind !== 'invalid' && receipt.outcome.kind !== 'queued')
     return { kind: 'receipt' as const, owner, id, text: receipt.reply }
+  // 已返回无效判断或仍等前文，都不是进程消失。只结束自己这一轮的接续机会。
+  if (plan.restored) {
+    for (let i = 0; i < 3; i++) {
+      const latest = await store.load(owner)
+      const current = latest.book.inbox.find((e) => e.turn.id === id)?.recovery
+      if (current?.attempts !== entry.recovery.attempts || current.reclaimAt === undefined) break
+      delete current.reclaimAt
+      if (await store.save(owner, latest.revision, latest.book)) break
+      if (i === 2) throw Error('记录持续变化，未能结束本次恢复')
+    }
+  }
   const status = await inboxStatus(store, owner, clock?.() ?? now)
   const issue = status.pending.find((p) => p.id === id)?.issue
   return issue ? { kind: 'blocked' as const, owner, id, text: issue } : undefined

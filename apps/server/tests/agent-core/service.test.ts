@@ -88,6 +88,74 @@ it('反复断线、跨日恢复仍共用上限，新故障不能用旧信号恢�
   expect(pending.issue).toContain('自动重试已停止')
 })
 
+it.each([
+  ['领取前', 1, 4],
+  ['领取后', 1, 4],
+  ['登记额度后', 1, 5],
+  ['写回前', 2, 5],
+  ['写回后', 1, 4],
+] as const)(
+  '服务恢复后在%s退出，重启只按已存事实接续，不退还已登记的判断',
+  async (stage, calls, requests) => {
+    const s = await blocked()
+    await ready(s)
+    const fault: Store = {
+      ...s,
+      save: async (account, version, book) => {
+        const entry = book.inbox[0]
+        const step = !entry ? '写回' : entry.requests === 4 ? '登记额度' : '领取'
+        if (stage === step + '前') throw Error('退出')
+        const saved = await s.save(account, version, book)
+        if (stage === step + '后') throw Error('退出')
+        return saved
+      },
+    }
+    const ask = vi.fn(async () => accept)
+    await expect(work(fault, owner, now, ask)).rejects.toThrow('退出')
+    const restarted = memory(JSON.parse(JSON.stringify(await saved(s))))
+    expect(await ready(restarted)).toBe(false)
+    const next = workAt(await saved(restarted))
+    expect(next).toBe(stage === '领取前' ? now : stage === '写回后' ? evening : now + 5)
+    if (next !== evening)
+      await Promise.all([work(restarted, owner, next!, ask), work(restarted, owner, next!, ask)])
+    expect(ask).toHaveBeenCalledTimes(calls)
+    expect((await saved(restarted)).receipts[0]?.requests).toBe(requests)
+    expect(await work(restarted, owner, evening, ask)).toMatchObject({ kind: 'contact' })
+    expect(await work(restarted, owner, evening, ask)).toBeUndefined()
+    expect((await saved(restarted)).state.contacts).toHaveLength(1)
+  },
+)
+
+it('能正常返回的损坏判断没有接续机会，接续进程也退出时不会无限唤醒', async () => {
+  for (const crash of [false, true]) {
+    const s = await blocked()
+    await ready(s)
+    const invalid = vi.fn(async () => {
+      if (crash) throw Error('退出')
+      return null
+    })
+    if (crash) {
+      await expect(work(s, owner, now, invalid)).rejects.toThrow('退出')
+      await expect(work(s, owner, now + 5, invalid)).rejects.toThrow('退出')
+    } else await work(s, owner, now, invalid)
+    expect(workAt(await saved(s))).toBeNull()
+    expect(invalid).toHaveBeenCalledTimes(crash ? 2 : 1)
+  }
+})
+
+it('接续已开始，旧进程迟到的成功不能覆盖新一轮尚未办妥的结果', async () => {
+  const s = await blocked()
+  await ready(s)
+  await expect(
+    work(s, owner, now, async () => {
+      await work(s, owner, now + 5, async () => null)
+      return accept
+    }),
+  ).rejects.toThrow('期间记录已变化')
+  expect((await saved(s)).receipts).toEqual([])
+  expect(workAt(await saved(s))).toBeNull()
+})
+
 it('恢复后仍处理后到的撤回，不复活已经错过的询问', async () => {
   for (const late of [false, true]) {
     const s = await blocked()

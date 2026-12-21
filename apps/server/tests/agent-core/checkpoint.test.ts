@@ -119,6 +119,33 @@ describe.skipIf(!local)('隔离库的约定、唤醒与回执', () => {
     expect((await store.load(owner)).book.retryMinutes).toEqual([...b.retryMinutes, at + 1])
     expect(await restart(evening, 'work')).toEqual(['「期末论文」做完了吗？'])
   }, 20000)
+  it('恢复机会领取后退出，新进程只靠数据库在五分钟后接续一次', async () => {
+    const owner = 'reclaim'
+    const { store } = db
+    const down = async () => {
+      throw new ModelUnavailable('flash', 1)
+    }
+    await db.seed(fresh(owner))
+    await receive(store, { ...message, owner }, monday, down)
+    for (const at of [1, 5]) await work(store, owner, monday + at, down)
+    const at = monday + 9
+    await serviceReady(store, owner, 'flash', 1, at)
+    const interrupted = {
+      ...store,
+      save: async (...args: Parameters<typeof store.save>) => {
+        const result = await store.save(...args)
+        if (result && args[2].inbox[0]?.recovery?.reclaimAt) throw Error('模拟退出')
+        return result
+      },
+    }
+    await expect(work(interrupted, owner, at, down)).rejects.toThrow('模拟退出')
+    expect(await store.due(at + 4, 'work')).not.toContain(owner)
+    expect(await store.due(at + 5, 'work')).toContain(owner)
+    const results = await Promise.all([restart(at + 5, 'work'), restart(at + 5, 'work')])
+    expect(results.flat()).toEqual(['恢复询问 ' + owner])
+    expect((await store.load(owner)).book.receipts[0]?.requests).toBe(4)
+    expect(await restart(evening, 'work')).toEqual(['「期末论文」做完了吗？'])
+  }, 20000)
   it('队首受阻，不同进程竞争恢复另一项交代。前文补齐后回执顺序不变', async () => {
     const owner = 'separate'
     const { store } = db

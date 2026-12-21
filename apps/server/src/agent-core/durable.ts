@@ -63,7 +63,7 @@ export type Turn = Exchange & {
 type Incoming = {
   requests?: number
   independent?: { position: number; title: string; deferred?: boolean }
-  recovery?: { at: number; attempts: number; limitedUntil?: number }
+  recovery?: { at: number; attempts: number; limitedUntil?: number; reclaimAt?: number }
   outage?: { service: string; epoch: number; at: number }
   progressAtArrival?: ReturnType<typeof namedSubmission>
   targets?: Target[]
@@ -644,7 +644,11 @@ function metered(
         for (let i = 0; i < 3; i++) {
           const latest = await read(store, turn.owner, minute)
           const current = latest.book.inbox.find((e) => e.turn.id === turn.id)
-          if (current?.requests !== request) return null
+          if (
+            current?.requests !== request ||
+            (mode === 'worker' && current.recovery?.attempts !== claim?.attempts)
+          )
+            return null
           current.outage = { service: error.service, epoch: error.epoch, at: minute }
           if (await store.save(turn.owner, latest.revision, latest.book)) return null
         }
@@ -671,7 +675,13 @@ async function reviewIncoming(
   for (let attempt = 0; attempt < 3; attempt++) {
     const { revision, book } = await read(store, turn.owner, now)
     const current = book.inbox.find((r) => r.turn.id === turn.id)
-    if (!current || !isDeepStrictEqual(current.alerts, entry.alerts)) return { book }
+    if (
+      !current ||
+      !isDeepStrictEqual(current.alerts, entry.alerts) ||
+      (entry.recovery?.reclaimAt !== undefined &&
+        current.recovery?.attempts !== entry.recovery.attempts)
+    )
+      return { book }
     const checks = [...(current.alerts ?? []), ...review.checks]
     if (reminderRemainder(turn.text, checks) === undefined) return { book }
     current.alerts = checks
@@ -771,6 +781,8 @@ export async function handleIncoming(
     if (saved) return saved
     const index = book.inbox.findIndex((e) => e.turn.id === id)
     if (index < 0 || (!early && index !== 0)) throw stale()
+    if (mode === 'worker' && entry.recovery?.attempts !== book.inbox[index]!.recovery?.attempts)
+      throw stale()
     if (!isDeepStrictEqual(first.alerts, book.inbox[index]!.alerts)) throw stale()
     if (early) {
       const pending = book.inbox[index]!
