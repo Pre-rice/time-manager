@@ -1,7 +1,26 @@
 import { expect, it, vi } from 'vitest'
-import { compare } from './comparison'
+import { compare, decodeJudgment } from './comparison'
 import { opening } from './opening'
 import { score } from './score'
+
+it('只拆掉完整回答外的一层 JSON 代码框，不修补结构或抽取局部指令', () => {
+  const value = { alerts: [{ id: 2, decision: '照旧' }] }
+  const json = JSON.stringify(value)
+  const block = '```json\n' + json + '\n```'
+  for (const text of [json, block, block.replaceAll('\n', '\r\n')]) {
+    expect(decodeJudgment(text, 'stop')).toEqual(value)
+    expect(decodeJudgment(text, 'length')).toBe(text)
+  }
+  for (const text of [
+    block + '\n不要执行',
+    '示例\n' + block,
+    block + '\n' + block,
+    block.slice(0, -1),
+    json.slice(0, -1),
+  ]) {
+    expect(decodeJudgment(text, 'stop')).toBe(text)
+  }
+})
 
 it('中断保留未走到的分母，实际履约但额外追问不能算整段通过', () => {
   expect(

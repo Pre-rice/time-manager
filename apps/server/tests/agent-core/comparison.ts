@@ -244,6 +244,17 @@ function prompt({ now, facts, capacity }: Context, assisted: boolean) {
   )
 }
 
+// 只接受完整 JSON 或单独一整块 JSON。不得从附有说明、截断或相互冲突的回答中挑选动作。
+export function decodeJudgment(text: string, finish: string) {
+  if (finish !== 'stop') return text
+  const block = /^```json[ \t]*\r?\n([\s\S]+)\r?\n```$/i.exec(text.trim())
+  try {
+    return JSON.parse(block?.[1] ?? text)
+  } catch {
+    return text
+  }
+}
+
 export async function compare(
   apiKey: string,
   request: typeof fetch,
@@ -295,11 +306,7 @@ export async function compare(
       usage: result.usage,
       finish: result.finishReason,
     }
-    try {
-      return JSON.parse(result.text)
-    } catch {
-      return result.text
-    }
+    return decodeJudgment(result.text, result.finishReason)
   }
   if (isScenario(experiment)) {
     let receipts: object[] = []
