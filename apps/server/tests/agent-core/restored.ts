@@ -44,8 +44,12 @@ const change = monday + 10
 const recovery = { before: change - 1, after: change + 3, expired: update.due + 1, down: Infinity }
 type Timing = keyof typeof recovery
 
-export async function replayOutage(index: number, timing: Timing, ask: Ask) {
-  const text = statements[index]!
+export async function replayOutage(
+  index: number,
+  timing: Timing,
+  ask: Ask,
+  text = statements[index]!,
+) {
   const courses = index < 12 ? original : transfer
   const b = blank(owner)
   if (index === 11) b.facts.quietUntil = monday + 70

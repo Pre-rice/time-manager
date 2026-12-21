@@ -99,6 +99,26 @@ it.each([
   expect(r).toMatchObject({ contact: [], pending: 1, stopped: [], questions: [] })
 })
 
+it.each([
+  ['明早提醒我带伞。', true],
+  ['室友说“古建调研不用提醒了”，我只是在转述。', true],
+  ['室友说「别再催了」。', true],
+  ['两个都不要再提醒了。', false],
+  ['这两份先别催了。', false],
+  ['室友说“照旧”，我这两项先别提醒了。', false],
+] as const)('整句处理后只保留本人的停联风险 %s', async (text, shouldSend) => {
+  const alerts = [1, 2].map((id) => ({ id, decision: '等待', quote: text, name: null }))
+  const r = await replayOutage(
+    0,
+    'before',
+    async (_, input) => (JSON.parse(input).提交提醒 ? { alerts } : none),
+    text,
+  )
+  expect(r).toMatchObject({ pending: 0, stopped: [], consistent: true, reads: 0 })
+  expect(r.questions).toHaveLength(shouldSend ? 0 : 2)
+  expect(r.contact.map((c) => c[0])).toEqual(shouldSend ? [0, 0] : [])
+})
+
 const title = task.title
 const pause = say(title + '暂停提醒。', 'pause')
 const answer = async (_: string, i: string) =>

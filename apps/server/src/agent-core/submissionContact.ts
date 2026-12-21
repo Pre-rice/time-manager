@@ -228,6 +228,16 @@ const assessment = z.object({
 type Alerts = z.infer<typeof assessment>['alerts']
 const contact = /提醒|通知|警示|提示|联系|打扰|催|找我|叫我|告诉我|发消息/
 
+// 等待只是当前不能放行。判断是否需要继续暂停时，不能把引语算作本人要求，
+// 也不能仅因出现「提醒」二字就暂停所有未点名的作业。原话仍完整交给对话判断。
+function withdrawalEvidence(text: string) {
+  const outside = text.replace(/“[^”]*”|‘[^’]*’|「[^」]*」|『[^』]*』|"[^"]*"/gu, ' ')
+  return {
+    contact: contact.test(outside),
+    change: outside.split(contact).some((part) => possibleChange.test(part)),
+  }
+}
+
 // 模型有时按分句重复列出同一项。只有原话本身证明先重申、又改口时才转交澄清。
 // 即使其他编号看起来正确，也不执行这批判断里的任何一项。
 function repeatedChange(book: Book, text: string, targets: Target[], alerts: Alerts) {
@@ -352,6 +362,7 @@ export async function reviewContacts(
   if (repeated) return
   const checks: ContactReview[] = []
   const joined = joinedControls(book, turn.text, targets, result.alerts)
+  const evidence = withdrawalEvidence(turn.text)
   // 模型可能只返回本句谈到的那一项。只有引文覆盖整句、对象明确时，
   // 其余未提到的提醒才可暂记等待。遗漏另一项改口时不能靠这份判断放行。
   const single = result.alerts.length === 1 ? result.alerts[0] : undefined
@@ -446,10 +457,10 @@ export async function reviewContacts(
     const clarify =
       !today &&
       !stop &&
-      ((retract && (withdrawal || contact.test(turn.text))) ||
+      ((retract && (withdrawal || evidence.contact)) ||
         (decision === '等待' &&
-          contact.test(turn.text) &&
-          (unique || mentionedInText || !reading.context.terms.length)))
+          evidence.contact &&
+          (unique || mentionedInText || (!reading.context.terms.length && evidence.change))))
     const zone = today && createBusinessTimeZone(book.prefs.timeZone)
     const until = zone
       ? zone.businessDayRange(zone.businessDate(new Date(at * 60000))).end.getTime() / 60000
