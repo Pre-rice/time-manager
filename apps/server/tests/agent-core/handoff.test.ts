@@ -10,8 +10,60 @@ import { owner, update } from './mixedWeek'
 import { matterId } from '../../src/agent-core/evidence'
 import { lab } from './campus'
 import { feed, task, coverage } from './evidence'
+import { dayInputs } from './acceptance'
 
 const at = monday + 7
+it.each([
+  [dayInputs.pause, true],
+  ['计算机网络 · 实验报告照旧，期末论文不用再提醒我提交了。', true],
+  ['实验报告照常提醒，期末论文不用提醒，实验报告也别提醒。', false],
+  ['实验报告照常提醒，计算机网络 · 实验报告不用提醒。', false],
+  ['期末论文不用提醒，实验报告照常提醒？', false],
+  ['期末论文不用提醒实验报告照常提醒。', false],
+  ['“实验报告照常提醒”，期末论文不用提醒。', false],
+  ['期末论文不用提醒，实验报告照常提醒，那个也算了。', false],
+  ['期末论文不用提醒，报告照常提醒。', false],
+] as const)('无人接手时，只有整句可核对且明确维持的旧约定才继续 %s', async (text, keep) => {
+  const store = await twoCourses()
+  await receive(store, say(text), monday, async () => null)
+  await exhaust(store)
+  const restarted = memory(JSON.parse(JSON.stringify(await saved(store))))
+  for (const { courseId, assignmentId } of [task, lab])
+    await feed(restarted, { ...update, courseId, assignmentId, checked: at + 1 }, at + 1)
+  const result = await wake(restarted, owner, at + 1)
+  expect(result).toEqual(keep ? expect.stringContaining('实验报告') : undefined)
+  expect(result ?? '').not.toContain('期末论文')
+  expect(await wake(restarted, owner, at + 2)).toBeUndefined()
+  const b = await saved(restarted)
+  expect(b.inbox).toHaveLength(1)
+  expect(b.facts.stoppedSubmissions ?? []).toEqual([])
+  expect(b.state.readings).toEqual([])
+  expect(b.receipts).toEqual([])
+})
+
+it.each(['同名', '换版', '新撤回', '前文未明', '旧存档'] as const)(
+  '原话里的维持不能绕过%s',
+  async (change) => {
+    const store = await twoCourses()
+    const fail = async () => null
+    if (change === '前文未明') await receive(store, say('这个也别再发了。', 'old'), monday, fail)
+    await receive(store, say(dayInputs.pause), monday, fail)
+    await exhaust(store)
+    if (change === '同名') await feed(store, { ...lab, assignmentId: 'other' }, at)
+    if (change === '换版')
+      await feed(store, { ...coverage, courseId: lab.courseId, revision: 2, read: null }, at)
+    if (change === '新撤回') await receive(store, say('第二个也取消吧。', 'new'), at, fail)
+    const b = await saved(store)
+    if (change === '旧存档') delete b.inbox[0]!.unchanged
+    const restarted = memory(JSON.parse(JSON.stringify(b)))
+    await feed(
+      restarted,
+      { ...update, courseId: lab.courseId, assignmentId: lab.assignmentId, checked: at + 1 },
+      at + 1,
+    )
+    expect(await wake(restarted, owner, at + 1)).toBeUndefined()
+  },
+)
 async function exhaust(store: Store) {
   let now = monday + 2
   for (let i = 0; i < 10; i++) {
@@ -143,6 +195,24 @@ async function outage() {
 const stopPaper = { matterId: matterId(task), decision: '停止' } as const
 const keepLab = { matterId: matterId(lab), decision: '照旧' } as const
 const both = [stopPaper, keepLab]
+it('本人先确认论文，另一项已重申的约定仍可按时履行', async () => {
+  const store = await twoCourses()
+  await receive(store, say('期末论文照旧，实验报告照常提醒。'), monday, async () => null)
+  await exhaust(store)
+  const before = (await inboxStatus(store, owner, at)).pending[0]!
+  const paper = before.choices.find(
+    (c) => c.kind === 'keepReminder' && c.target.matterId === stopPaper.matterId,
+  )!
+  expect(await takeOver(store, owner, paper, at)).toBe(true)
+  const after = (await inboxStatus(store, owner, at)).pending[0]!
+  expect(after.unchanged).toMatchObject([{ matterId: keepLab.matterId, quote: '实验报告照常提醒' }])
+  await feed(
+    store,
+    { ...update, courseId: lab.courseId, assignmentId: lab.assignmentId, checked: at + 1 },
+    at + 1,
+  )
+  expect(await wake(store, owner, at + 1)).toContain('实验报告')
+})
 async function blockedReminders() {
   const b = await saved(await twoCourses())
   b.preparations = []
@@ -153,6 +223,44 @@ async function blockedReminders() {
   expect(p.remindersOnly?.targets).toHaveLength(2)
   return { store, form: p.remindersOnly!, choices: p.choices }
 }
+it.each(['应交', '入口关闭'])(
+  '跨天受阻后仍能看到已过的%s时间，不补发、不复用旧操作',
+  async (kind) => {
+    const { store } = await blockedReminders()
+    const limit = update.due
+    const event = kind === '应交' ? update : { ...update, due: limit + 120, lock: limit }
+    await feed(store, event, event.checked)
+    const status = async (s: Store, now: number) => (await inboxStatus(s, owner, now)).pending[0]!
+    const before = await status(store, limit - 1)
+    expect(before.issue).toContain('当前' + kind + '时间为')
+    const keep = before.choices.find(
+      (c) => c.kind === 'keepReminder' && c.target.matterId === stopPaper.matterId,
+    )!
+    expect(keep).toBeDefined()
+    const restarted = memory(JSON.parse(JSON.stringify(await saved(store))))
+    const after = await status(restarted, limit)
+    expect(after.issue).toContain('期末论文」已过记录中的' + kind + '时间')
+    expect(after.submissions).toMatchObject([{ expired: true, due: limit }, { expired: false }])
+    expect(after.requestsLeft).toBe(before.requestsLeft)
+    expect(after.choices).toMatchObject([
+      { kind: 'keepReminder', target: { matterId: keepLab.matterId } },
+    ])
+    expect(await takeOver(restarted, owner, keep, limit)).toBe(false)
+    expect(await confirmReminders(restarted, owner, before.remindersOnly!, both, limit)).toBe(false)
+    expect(await wake(restarted, owner, limit)).toBeUndefined()
+    expect((await saved(restarted)).state.contacts).toEqual([])
+    await feed(
+      restarted,
+      { ...event, revision: 3, checked: limit + 1, due: limit + 240, lock: limit + 360 },
+      limit + 1,
+    )
+    const reopened = await status(restarted, limit + 1)
+    expect(reopened.submissions[0]).toMatchObject({ expired: false, due: limit + 240 })
+    expect(reopened.issue).not.toContain('已过')
+    expect(await takeOver(restarted, owner, keep, limit + 1)).toBe(false)
+    expect(await wake(restarted, owner, limit + 1)).toBeUndefined()
+  },
+)
 it('逐项确认必须与本账号整份原话和当前约定一致。竞争、重启和重发只生效一次', async () => {
   const { store, form } = await blockedReminders()
   for (const invalid of [[], [stopPaper], [stopPaper, stopPaper], [...both, keepLab]]) {

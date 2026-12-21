@@ -17,6 +17,7 @@ import { enabled, overviewTurn, type Overview } from './overview'
 import { openMandates, remainingStatement, type Control } from './openMandates'
 import {
   contactTargets,
+  unchangedReminders,
   sameContact,
   reviewContacts,
   pendingSubmissions,
@@ -61,6 +62,7 @@ type Incoming = {
   recovery?: { at: number; attempts: number }
   progressAtArrival?: ReturnType<typeof namedSubmission>
   targets?: Target[]
+  unchanged?: (Target & { quote: string })[]
   alerts?: ContactReview[]
   contactsAtArrival?: number
   preparations?: { grant: string; matterId: string; confirmation?: string }[]
@@ -413,6 +415,7 @@ async function enqueue(store: Store, turn: Turn, now: number) {
         book.facts.matters.some((m) => m.id === j.matterId && m.title === turn.text.trim()),
     )
     const targets = !signal && !titleAnswer && contactTargets(book, turn, now)
+    const unchanged = targets && unchangedReminders(book, turn.text, targets)
     const progress = namedSubmission(book.facts, turn)
     const title = !signal && independentTitle(book, turn)
     book.inbox.push({
@@ -424,6 +427,7 @@ async function enqueue(store: Store, turn: Turn, now: number) {
       }),
       ...(progress && { progressAtArrival: structuredClone(progress) }),
       ...(targets && { targets }),
+      ...(unchanged && { unchanged }),
       ...(preparations?.length && { preparations }),
       ...(turn.conversation && { contactsAtArrival: book.state.contacts.length }),
       turn,
@@ -801,6 +805,7 @@ export async function handleIncoming(
     delete receipt.preparations
     delete receipt.progressAtArrival
     delete receipt.targets
+    delete receipt.unchanged
     delete receipt.contactsAtArrival
     completeTurn(book, index, receipt)
     schedule(book, now, true)

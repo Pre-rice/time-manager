@@ -16,7 +16,7 @@ import { pendingScope, offersStopReading } from './turnReading'
 import {
   contactTargets,
   activeReminders,
-  pendingSubmissions,
+  submissionHolds,
   sameContact,
   stopContacts,
   stopped,
@@ -87,14 +87,26 @@ function describe({ book, revision }: Edition, now: number) {
         end,
         expired: end <= now,
       }))
-    const held = pendingSubmissions(book, [{ ids, entry: e }])
+    const holds = submissionHolds(book, { ids, entry: e })
+    const { held } = holds
     const current = contactTargets(book, e.turn, now)
+    const unchanged = holds.unchanged.filter((t) => active.has(t.matterId))
     const submissions = facts.matters
-      .filter((m) => held.includes(m.id) && active.has(m.id))
+      .filter(
+        (m) =>
+          held.has(m.id) &&
+          (active.has(m.id) ||
+            (!m.done &&
+              m.due !== null &&
+              m.due <= now &&
+              e.targets?.some((t) => t.matterId === m.id))),
+      )
       .map((m) => ({
         matterId: m.id,
         title: m.title,
         due: m.due,
+        deadline: m.submission!.lock === m.due && m.due !== m.submission!.due ? '入口关闭' : '应交',
+        expired: m.due !== null && m.due <= now,
         alertAt: alertAt(state, facts, m),
       }))
     let issue: string | undefined
@@ -113,7 +125,10 @@ function describe({ book, revision }: Edition, now: number) {
       )
         remindersOnly = { ...base, targets: current }
       for (const target of current ?? []) {
-        if (!e.targets?.some((t) => sameContact(t, target)) || !held.includes(target.matterId))
+        if (
+          !e.targets?.some((t) => sameContact(t, target)) ||
+          (!held.has(target.matterId) && !unchanged.some((t) => sameContact(t, target)))
+        )
           continue
         const prior = e.alerts?.find((t) => sameContact(t, target))
         if (!prior || prior.decision === '等待')
@@ -129,14 +144,24 @@ function describe({ book, revision }: Edition, now: number) {
             '」' +
             (q.expired ? '已错过询问时段。' : '的询问暂停，原时段到 ' + local(q.end) + '。'),
         ),
-        ...submissions.map(
-          (s) =>
-            '「' +
-            s.title +
-            '」的提交提醒和改期警示暂缓' +
-            (s.alertAt !== undefined && s.alertAt <= now ? '，已有提醒到点' : '') +
-            (s.due !== null ? '，当前应交时间为 ' + local(s.due) : '') +
-            '。',
+        ...submissions.map((s) =>
+          s.expired && s.due !== null
+            ? '「' +
+              s.title +
+              '」已过记录中的' +
+              s.deadline +
+              '时间 ' +
+              local(s.due) +
+              '，不会补发过期提醒。'
+            : '「' +
+              s.title +
+              '」的提交提醒和改期警示暂缓' +
+              (s.alertAt !== undefined && s.alertAt <= now ? '，已有提醒到点' : '') +
+              (s.due !== null ? '，当前' + s.deadline + '时间为 ' + local(s.due) : '') +
+              '。',
+        ),
+        ...unchanged.map(
+          (t) => '「' + t.title + '」按原话“' + t.quote + '”保留原提醒，仍须核对其他约定。',
         ),
         pausedReadings.length && '相关资料查阅已暂停。',
         stop && '可以直接确认停止查阅「' + stop.title + '」。',
@@ -155,6 +180,7 @@ function describe({ book, revision }: Edition, now: number) {
       requestsLeft: requestLimit - (e.requests ?? 0),
       questions,
       submissions,
+      unchanged,
       remindersOnly,
       choices,
     }

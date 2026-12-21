@@ -39,7 +39,7 @@ it.each(['正常', '有空', '待澄清', '中断', '持续失败'] as const)('�
     Object.entries(result.checks)
       .filter(([, ok]) => !ok)
       .map(([key]) => key),
-  ).toEqual(interrupted ? ['按时改期', '收件'] : [])
+  ).toEqual(interrupted ? ['收件'] : [])
   expect(result.pending).toBe(Number(interrupted))
   expect(result.blocked).toEqual(
     interrupted
@@ -48,7 +48,7 @@ it.each(['正常', '有空', '待澄清', '中断', '持续失败'] as const)('�
             id: 'pause',
             at: -5,
             text: expect.stringMatching(
-              /期末论文.*应交时间.*\n.*实验报告.*应交时间[\s\S]*逐项确认/,
+              /期末论文.*应交时间.*\n.*实验报告.*照常提醒[\s\S]*逐项确认/,
             ),
           },
         ]

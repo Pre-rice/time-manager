@@ -2,8 +2,9 @@ import { z } from 'zod'
 import type { Ask } from './agreements'
 import type { Book, Turn } from './durable'
 import { active } from './actions'
-import { clauseAt, remainingStatement } from './openMandates'
-import { namesIn, readMessage } from './turnReading'
+import { boundary, clauseAt, remainingStatement } from './openMandates'
+import { namesIn, readMessage, simpleControl } from './turnReading'
+import { matterId } from './submission'
 import { createBusinessTimeZone } from '@tm/shared'
 
 export type Target = { matterId: string; title: string; revision: number }
@@ -42,26 +43,83 @@ export function sameContact(a: Target, b: Target) {
   return a.matterId === b.matterId && a.revision === b.revision && a.title === b.title
 }
 
-export function pendingSubmissions(
-  book: Book,
-  waiting: { entry: Book['inbox'][number]; ids: Set<string> }[],
-) {
-  const pending = new Set<string>()
-  for (const { entry, ids } of waiting) {
-    const scoped = entry.turn.focus || entry.quoted || entry.signal || entry.turn.replyToTiming
-    const current = contactTargets(book, entry.turn, entry.at)
-    for (const m of book.facts.matters) {
-      if (!m.submission) continue
-      const verified = entry.alerts?.find((c) => c.matterId === m.id && c.decision === '照旧')
-      if (
-        scoped
-          ? !ids.size || ids.has(m.id)
-          : !verified || !current?.some((t) => sameContact(t, verified))
-      )
-        pending.add(m.id)
-    }
+const restates = /^(照旧|照常(?:提醒)?|不变)$/
+
+// 与整句办理分开。所有分句都须完整对应不同的已有约定，仅保留明确重申的那一项。
+// 不用模型猜简称，不从只字未提推断无关，不能凭此设置停联、结清收件或产生新的主动联系许可。
+export function unchangedReminders(book: Book, text: string, targets: Target[]) {
+  if (/[?？“”‘’「」"『』]/.test(text)) return
+  const names = namesIn(book)
+  const clauses = text
+    .split(boundary)
+    .map((s) => s.trim())
+    .filter(Boolean)
+  const seen = new Set<string>()
+  const kept = []
+  for (const quote of clauses) {
+    const candidates = (book.school?.tasks ?? []).flatMap((task) => {
+      const id = matterId(task)
+      const title = task.course + ' · ' + task.title
+      const name = [title, task.title].find((n) => n.length >= 2 && quote.startsWith(n))
+      if (!name || !simpleControl.test(quote.slice(name.length))) return []
+      return [{ id, name, title }]
+    })
+    if (candidates.length !== 1) return
+    const { id, name, title } = candidates[0]!
+    const target = targets.find((t) => t.matterId === id && t.title === title)
+    if (
+      !target ||
+      seen.has(id) ||
+      names.some((n) => n.id !== id && n.lines.some((line) => line.includes(name)))
+    )
+      return
+    seen.add(id)
+    if (restates.test(quote.slice(name.length))) kept.push({ ...target, quote })
   }
-  return [...pending]
+  return kept.length ? kept : undefined
+}
+
+// 新增同名对象、换约定、出现了另外的判断都要重新等待。旧存档没有收件时的依据。
+function stillUnchanged(book: Book, entry: Book['inbox'][number], current?: Target[]) {
+  if (
+    !entry.unchanged?.length ||
+    !entry.targets ||
+    !current ||
+    entry.alerts?.some((a) => a.confirmedAt === undefined)
+  )
+    return []
+  const kept = unchangedReminders(book, entry.turn.text, entry.targets)
+  return entry.unchanged.filter(
+    (t) =>
+      !entry.alerts?.some((a) => a.matterId === t.matterId) &&
+      current.some((c) => sameContact(c, t)) &&
+      kept?.some((k) => sameContact(t, k) && t.quote === k.quote),
+  )
+}
+
+type Waiting = { entry: Book['inbox'][number]; ids: Set<string> }
+
+// 说明给本人的范围与执行时的范围共用一次核对。多条在途消息中只要有一条暂缓就不能联系。
+export function submissionHolds(book: Book, { entry, ids }: Waiting) {
+  const scoped = entry.turn.focus || entry.quoted || entry.signal || entry.turn.replyToTiming
+  const current = contactTargets(book, entry.turn, entry.at)
+  const unchanged = stillUnchanged(book, entry, current)
+  const held = new Set<string>()
+  for (const m of book.facts.matters) {
+    if (!m.submission) continue
+    if (scoped) {
+      if (!ids.size || ids.has(m.id)) held.add(m.id)
+      continue
+    }
+    if (unchanged.some((c) => c.matterId === m.id)) continue
+    const verified = entry.alerts?.find((c) => c.matterId === m.id && c.decision === '照旧')
+    if (!verified || !current?.some((t) => sameContact(t, verified))) held.add(m.id)
+  }
+  return { held, unchanged }
+}
+
+export function pendingSubmissions(book: Book, waiting: Waiting[]) {
+  return [...new Set(waiting.flatMap((w) => [...submissionHolds(book, w).held]))]
 }
 
 export function stopContacts(book: Book, turn: Turn, now: number, withdrawals: ContactReview[]) {
@@ -165,7 +223,7 @@ export async function reviewContacts(
       target.title.includes(name) &&
       !other
     const keep = decision === '照旧' && unique
-    const restatement = keep && /^(照旧|照常(?:提醒)?|不变)$/.test(clauseText.replace(name, ''))
+    const restatement = keep && restates.test(clauseText.replace(name, ''))
     // 明确点名的是另一项已约询问，且没有提醒动作，不能让错配的作业编号吞掉这句改口。
     const retract = decision === '停止' || decision === '今天暂停'
     const withdrawal =
