@@ -1,8 +1,8 @@
 import { expect, it, vi } from 'vitest'
-import { inboxStatus, takeOver } from '../../src/agent-core/handoff'
+import { confirmReminders, inboxStatus, takeOver } from '../../src/agent-core/handoff'
 import { receive, wake, type Store } from '../../src/agent-core/durable'
 import { work, workAt } from '../../src/agent-core/worker'
-import { memory, monday, evening } from './direct'
+import { memory, monday, evening, message, accept } from './direct'
 import { scene, stalled, stop, tape, request } from './independent'
 import { twoCourses, saved, later } from './recovery'
 import { say } from './openConversation'
@@ -136,6 +136,88 @@ async function outage() {
   expect(choice).toBeDefined()
   return { store, choice }
 }
+const stopPaper = { matterId: matterId(task), decision: '停止' } as const
+const keepLab = { matterId: matterId(lab), decision: '照旧' } as const
+const both = [stopPaper, keepLab]
+async function blockedReminders() {
+  const b = await saved(await twoCourses())
+  b.preparations = []
+  const store = memory(b)
+  await receive(store, say(later), monday, async () => null)
+  await exhaust(store)
+  const p = (await inboxStatus(store, owner, at)).pending[0]!
+  expect(p.remindersOnly?.targets).toHaveLength(2)
+  return { store, form: p.remindersOnly!, choices: p.choices }
+}
+it('逐项确认必须与本账号整份原话和当前约定一致。竞争、重启和重发只生效一次', async () => {
+  const { store, form } = await blockedReminders()
+  for (const invalid of [[], [stopPaper], [stopPaper, stopPaper], [...both, keepLab]]) {
+    expect(await confirmReminders(store, owner, form, invalid, at)).toBe(false)
+  }
+  for (const forged of [
+    { owner: 'someone' },
+    { text: '另一句' },
+    { targets: form.targets.slice(1) },
+  ]) {
+    expect(await confirmReminders(store, owner, { ...form, ...forged }, both, at)).toBe(false)
+  }
+  expect((await saved(store)).facts.stoppedSubmissions ?? []).toEqual([])
+  const race = () => confirmReminders(store, owner, form, both, at)
+  expect((await Promise.all([race(), race()])).filter(Boolean)).toHaveLength(1)
+  const next = await saved(store)
+  expect(next.inbox).toEqual([])
+  expect(next.facts.stoppedSubmissions).toEqual([{ matterId: matterId(task), turn: form.id }])
+  const restarted = memory(JSON.parse(JSON.stringify(next)))
+  expect(await confirmReminders(restarted, owner, form, both, at + 1)).toBe(false)
+  const model = vi.fn(async () => null)
+  const r = await receive(restarted, say(later), at + 1, model)
+  expect(model).not.toHaveBeenCalled()
+  expect(r.reply).toMatch(/期末论文.*已停止。\n.*实验报告.*不变/)
+  expect(r).toMatchObject({ confirmedAt: at, alerts: both })
+})
+it('逐项确认不能冲掉单项接手或用旧选择越过后来收到的撤回', async () => {
+  const { store, choices, form } = await blockedReminders()
+  const keep = choices.find(
+    (c) => c.kind === 'keepReminder' && c.target.matterId === keepLab.matterId,
+  )!
+  await takeOver(store, owner, keep, at)
+  expect(await confirmReminders(store, owner, form, both, at)).toBe(false)
+  const current = async () => (await inboxStatus(store, owner, at + 1)).pending[0]!.remindersOnly!
+  const conflict = [stopPaper, { ...keepLab, decision: '停止' as const }]
+  expect(await confirmReminders(store, owner, await current(), conflict, at + 1)).toBe(false)
+  await receive(store, say('实验报告也不用提醒了。', 'second'), at + 1, async () => null)
+  expect(await confirmReminders(store, owner, await current(), both, at + 1)).toBe(true)
+  await feed(
+    store,
+    { ...update, courseId: lab.courseId, assignmentId: lab.assignmentId, checked: at + 2 },
+    at + 2,
+  )
+  expect(await wake(store, owner, at + 2)).toBeUndefined()
+  expect((await saved(store)).inbox.map((e) => e.turn.id)).toEqual(['second'])
+})
+it('另有查阅、询问一起受阻，或课程约定换版，不能把整句结清为提醒操作', async () => {
+  const { store: reading } = await outage()
+  expect((await inboxStatus(reading, owner, at)).pending[0]?.remindersOnly).toBeUndefined()
+  const { store, form } = await blockedReminders()
+  await feed(store, { ...coverage, courseId: lab.courseId, revision: 2, read: null }, at + 1)
+  expect(await confirmReminders(store, owner, form, both, at + 1)).toBe(false)
+  expect((await inboxStatus(store, owner, at + 1)).pending[0]?.remindersOnly).toBeUndefined()
+  const b = await saved(await twoCourses())
+  b.preparations = []
+  b.facts.matters.push({ id: 'art', title: '社团海报', done: false, due: null, remaining: null })
+  const withQuestion = memory(b)
+  await receive(
+    withQuestion,
+    { ...message, focus: 'art', text: '明晚问我海报做好了吗。' },
+    monday,
+    async () => accept,
+  )
+  await receive(withQuestion, say('那个也别问了。'), monday + 1, async () => null)
+  await exhaust(withQuestion)
+  const p = (await inboxStatus(withQuestion, owner, at)).pending[0]!
+  expect(p.questions).toHaveLength(1)
+  expect(p.remindersOnly).toBeUndefined()
+})
 it('整句持续失败，本人只确认实验报告照常提醒。两门课同时改期，只提醒一次实验报告，论文仍待处理', async () => {
   const { store, choice } = await outage()
   expect(await takeOver(store, owner, choice, at)).toBe(true)

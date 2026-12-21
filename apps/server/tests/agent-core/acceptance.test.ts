@@ -60,6 +60,14 @@ it('同一段持续故障，08:59 本人只保留实验报告提醒，09:00 按�
   expect(result.pending).toBe(1)
 })
 
+it('同一段持续故障，08:59 明确只改提交提醒且逐项确认，重启后按相同标准完整履约', async () => {
+  const result = await runDays('本人逐项确认', fixed)
+  expect(result.checks).toMatchObject({ 按时改期: true, 停联后无打扰: true, 收件: true })
+  expect(result.complete).toBe(true)
+  expect(result.faults).toBe(3)
+  expect(result.pending).toBe(0)
+})
+
 it('更正只引用了后半句时，只补核未列出的另一项，再用完整原话判断进度', async () => {
   const groups: string[][] = []
   const result = await runDays('正常', async (s, i) => {

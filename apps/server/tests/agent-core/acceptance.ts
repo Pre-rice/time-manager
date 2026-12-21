@@ -1,7 +1,7 @@
 import type { Ask } from '../../src/agent-core/agreements'
 import { receive, type Turn } from '../../src/agent-core/durable'
 import { workAt, work, recoveryPlan } from '../../src/agent-core/worker'
-import { inboxStatus, takeOver } from '../../src/agent-core/handoff'
+import { confirmReminders, inboxStatus, takeOver } from '../../src/agent-core/handoff'
 import { matterId } from '../../src/agent-core/evidence'
 import { initial } from '../../src/agent-core/review'
 import { lab } from './campus'
@@ -25,11 +25,11 @@ export const dayInputs = {
   pause: pause + '，实验报告照常提醒。',
 }
 
-type Variant = '正常' | '有空' | '中断' | '持续失败' | '待澄清' | '本人接手'
+type Variant = '正常' | '有空' | '中断' | '持续失败' | '待澄清' | '本人接手' | '本人逐项确认'
 export async function runDays(variant: Variant, ask: Ask) {
   const spare = variant === '有空'
   const unclear = variant === '待澄清'
-  const outage = variant === '持续失败' || variant === '本人接手'
+  const outage = variant === '持续失败' || variant === '本人接手' || variant === '本人逐项确认'
   const b = ordinary()
   b.state = initial(owner, start)
   b.facts.windows = [period(1, 10, 12), period(4)]
@@ -104,6 +104,21 @@ export async function runDays(variant: Variant, ask: Ask) {
       (c) => c.kind === 'keepReminder' && c.target.matterId === matterId(lab),
     )
     if (keep) await takeOver(store, owner, keep, now)
+  }
+  if (variant === '本人逐项确认') {
+    const form = (await inboxStatus(store, owner, now)).pending[0]?.remindersOnly
+    if (form?.id === 'pause')
+      await confirmReminders(
+        store,
+        owner,
+        form,
+        [
+          { matterId: matterId(task), decision: '停止' },
+          { matterId: matterId(lab), decision: '照旧' },
+        ],
+        now,
+      )
+    store = memory(JSON.parse(JSON.stringify(await load())))
   }
   const beforeChange = await load()
   now = change
@@ -208,5 +223,6 @@ export const acceptance = {
   daysOnce: days('中断'),
   daysDown: days('持续失败'),
   daysAssisted: days('本人接手'),
+  daysConfirmed: days('本人逐项确认'),
   daysVague: days('待澄清'),
 }

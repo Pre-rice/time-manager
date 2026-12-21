@@ -7,6 +7,7 @@ import {
   schedule,
   type Book,
   type Edition,
+  type Receipt,
   type Store,
 } from './durable'
 import { independent, recoveryFor, completeTurn, requestLimit } from './responsibilities'
@@ -15,11 +16,20 @@ import {
   contactTargets,
   pendingSubmissions,
   sameContact,
+  stopContacts,
   stopped,
+  type ContactReview,
   type Target,
 } from './submissionContact'
 
 type Pending = Book['inbox'][number]
+type ReminderForm = {
+  owner: string
+  revision: number
+  id: string
+  text: string
+  targets: Target[]
+}
 type Choice = { owner: string; revision: number; id: string; text: string } & (
   | { kind: 'stopReading'; title: string; matterId: string; grant: string; confirmation: string }
   | { kind: 'keepReminder'; target: Target }
@@ -59,6 +69,7 @@ function describe({ book, revision }: Edition, now: number) {
     const recovery =
       index && !independent(book, index) ? { kind: 'ordered' as const } : recoveryFor(e)
     const choices: Choice[] = []
+    let remindersOnly: ReminderForm | undefined
     const questions = (facts.checkIns ?? [])
       .filter((q) => q.awaiting && !q.needsTime && (!ids.size || ids.has(q.matterId)))
       .map(({ matterId, start, end }) => ({
@@ -80,7 +91,19 @@ function describe({ book, revision }: Edition, now: number) {
     if (recovery.kind === 'blocked' && now >= e.at) {
       const stop = !index && reading(book, e)
       if (stop) choices.push({ ...base, ...stop })
-      for (const target of contactTargets(book, e.turn, now) ?? []) {
+      const current = contactTargets(book, e.turn, now)
+      // 整句由本人重新指定，不靠模型替人勾选。不得顺带放行查阅、其他询问或撤回已核实的停联。
+      if (
+        !index &&
+        current?.length &&
+        isDeepStrictEqual(e.targets, current) &&
+        !questions.length &&
+        !e.preparations?.length &&
+        !book.preparations?.some((j) => j.step.kind !== 'end') &&
+        !stopped(e.alerts).length
+      )
+        remindersOnly = { ...base, targets: current }
+      for (const target of current ?? []) {
         if (!e.targets?.some((t) => sameContact(t, target)) || !held.includes(target.matterId))
           continue
         const prior = e.alerts?.find((t) => sameContact(t, target))
@@ -96,6 +119,7 @@ function describe({ book, revision }: Edition, now: number) {
       requestsLeft: requestLimit - (e.requests ?? 0),
       questions,
       submissions,
+      remindersOnly,
       choices,
     }
   })
@@ -113,6 +137,60 @@ function describe({ book, revision }: Edition, now: number) {
 
 export async function inboxStatus(store: Store, owner: string, now: number) {
   return describe(await read(store, owner, now), now)
+}
+
+function finish(
+  book: Book,
+  entry: Pending,
+  now: number,
+  reply: string,
+  extra: Pick<Receipt, 'matterId' | 'alerts' | 'controls'>,
+) {
+  completeTurn(book, 0, {
+    turn: entry.turn,
+    at: entry.at,
+    version: entry.version,
+    ...(entry.requests !== undefined && { requests: entry.requests }),
+    ...(entry.recovery && { recovery: entry.recovery }),
+    ...extra,
+    reply,
+    outcome: { kind: 'none', reply: '' },
+    contactCount: book.state.contacts.length,
+    confirmedAt: now,
+  })
+}
+
+// 本人明确确认原话只处理所列提交提醒。逐项给出决定，遗漏、重复、换版一律不生效。
+export async function confirmReminders(
+  store: Store,
+  owner: string,
+  form: ReminderForm,
+  decisions: { matterId: string; decision: '照旧' | '停止' }[],
+  now: number,
+) {
+  const edition = await read(store, owner, now)
+  const current = describe(edition, now).pending[0]?.remindersOnly
+  if (!current || !isDeepStrictEqual(current, form) || decisions.length !== current.targets.length)
+    return false
+  const { book, revision } = edition
+  const entry = book.inbox[0]!
+  const alerts: ContactReview[] = []
+  for (const target of current.targets) {
+    const decision = decisions.find((d) => d.matterId === target.matterId)?.decision
+    if (decision !== '照旧' && decision !== '停止') return false
+    const prior = entry.alerts?.find((a) => sameContact(a, target))
+    if (prior?.confirmedAt !== undefined && prior.decision !== decision) return false
+    alerts.push({ ...target, decision, quote: current.text, confirmedAt: now })
+  }
+  const reply = [
+    ...stopContacts(book, entry.turn, now, stopped(alerts)),
+    ...alerts
+      .filter((a) => a.decision === '照旧')
+      .map((a) => '「' + a.title + '」的提醒约定不变。'),
+  ].join('\n')
+  finish(book, entry, now, reply, { alerts })
+  schedule(book, now, true)
+  return store.save(owner, revision, book)
 }
 
 // 只接受可信的本人操作。重新生成选项并整份核对，旧页面和另一个账号不能复用。
@@ -142,19 +220,7 @@ export async function takeOver(store: Store, owner: string, choice: Choice, now:
       { matterId, grant, confirmation, title, action: '停止准备' as const, quote: entry.turn.text },
     ]
     const reply = applyControls(book, entry, controls)
-    completeTurn(book, 0, {
-      turn: entry.turn,
-      at: entry.at,
-      version: entry.version,
-      ...(entry.requests !== undefined && { requests: entry.requests }),
-      ...(entry.recovery && { recovery: entry.recovery }),
-      matterId,
-      controls,
-      reply,
-      outcome: { kind: 'none', reply: '' },
-      contactCount: book.state.contacts.length,
-      confirmedAt: now,
-    })
+    finish(book, entry, now, reply, { matterId, controls })
   }
   schedule(book, now, true)
   return store.save(owner, revision, book)
