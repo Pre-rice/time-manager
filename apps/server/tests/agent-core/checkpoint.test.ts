@@ -98,6 +98,11 @@ describe.skipIf(!local)('隔离库的约定、唤醒与回执', () => {
     expect(book.ahead).toBeUndefined()
     expect(book.receipts.map((r) => r.turn.id)).toEqual(['art', 'stop', 'tape'])
     expect(book.preparations?.[0]?.step.kind).toBe('end')
+    await wake(store, owner, evening)
+    expect((await store.load(owner)).book.state.contacts.map((c) => c.checkIn)).toEqual([
+      'art',
+      'tape',
+    ])
   }, 20000)
   it('写入后回复前中断，同一请求回读原回执。两个新进程只写一条模拟站内消息', async () => {
     const { store } = db

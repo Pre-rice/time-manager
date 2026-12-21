@@ -8,6 +8,7 @@ import { createBusinessTimeZone } from '@tm/shared'
 
 export type Target = { matterId: string; title: string; revision: number }
 export type ContactReview = Target & {
+  confirmedAt?: number
   decision: '照旧' | '停止' | '等待' | '今天暂停'
   until?: number
   restatement?: true

@@ -71,6 +71,7 @@ type Incoming = {
   quoted?: { matterId: string; text: string }
 }
 export type Receipt = Incoming & {
+  confirmedAt?: number
   controls?: Control[]
   proposalVersion?: number
   outcome: Outcome
@@ -100,7 +101,7 @@ export type Store = {
   pending(): Promise<string[]>
 }
 
-async function read(store: Store, owner: string, now: number) {
+export async function read(store: Store, owner: string, now: number) {
   const { revision, book } = await store.load(owner)
   if (book.facts.owner !== owner) throw new Error('账号不符')
   check(book.state, book.facts, now)
@@ -159,7 +160,7 @@ function addressed(first: Incoming, job: Preparation, version: number) {
 }
 
 // 先核对整组身份再一起生效。暂缓不会丢掉待发资料，也不重置查阅预算。
-function applyControls(book: Book, first: Incoming, controls: Control[]) {
+export function applyControls(book: Book, first: Incoming, controls: Control[]) {
   const jobs = controls.map((c) =>
     book.preparations?.find(
       (p) =>
@@ -407,7 +408,7 @@ async function enqueue(store: Store, turn: Turn, now: number) {
     )
     const targets = !signal && !titleAnswer && contactTargets(book, turn, now)
     const progress = namedSubmission(book.facts, turn)
-    const title = !signal && independentTitle(book, turn, book.inbox)
+    const title = !signal && independentTitle(book, turn)
     book.inbox.push({
       ...(title && {
         independent: {
@@ -697,6 +698,7 @@ export async function handleIncoming(
     if (saved) return saved
     const index = book.inbox.findIndex((e) => e.turn.id === id)
     if (index < 0 || (!early && index !== 0)) throw stale()
+    if (!isDeepStrictEqual(first.alerts, book.inbox[index]!.alerts)) throw stale()
     if (early) {
       const pending = book.inbox[index]!
       if (
@@ -949,7 +951,7 @@ function reviewAt(book: Book) {
     : (checkAt ?? null)
 }
 
-function waitingFor(book: Book) {
+export function waitingFor(book: Book) {
   return book.inbox.map((entry) => ({
     ids: entry.signal
       ? new Set(book.facts.signals?.find((s) => s.key === entry.signal)?.options.map((o) => o.id))
@@ -959,7 +961,7 @@ function waitingFor(book: Book) {
   }))
 }
 
-function schedule(book: Book, now: number, resumed = false) {
+export function schedule(book: Book, now: number, resumed = false) {
   const { facts, state, prefs } = book
   if (state.pending) throw new Error('不能接管其他待执行动作')
   const waiting = waitingFor(book)

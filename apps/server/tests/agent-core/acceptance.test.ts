@@ -48,6 +48,18 @@ it.each(['正常', '有空', '待澄清', '中断', '持续失败'] as const)('�
   expect(result.calls + result.faults).toBeLessThanOrEqual(14)
 })
 
+it('同一段持续故障，08:59 本人只保留实验报告提醒，09:00 按时联系，论文未办妥仍判失败', async () => {
+  const result = await runDays('本人接手', fixed)
+  expect(
+    Object.entries(result.checks)
+      .filter(([, ok]) => !ok)
+      .map(([key]) => key),
+  ).toEqual(['收件'])
+  expect(result.complete).toBe(false)
+  expect(result.faults).toBe(3)
+  expect(result.pending).toBe(1)
+})
+
 it('更正只引用了后半句时，只补核未列出的另一项，再用完整原话判断进度', async () => {
   const groups: string[][] = []
   const result = await runDays('正常', async (s, i) => {

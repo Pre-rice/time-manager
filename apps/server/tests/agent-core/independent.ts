@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util'
 import { receive, type Store } from '../../src/agent-core/durable'
 import { work, workAt, recoveryPlan } from '../../src/agent-core/worker'
 import { type Ask } from '../../src/agent-core/agreements'
@@ -60,6 +61,7 @@ export async function trial(ask: Ask, text = stop.text, input = tape, initial = 
     return ask(s, i)
   }
   const r = await receive(store, input, monday + 2, model)
+  const topic = r.outcome.kind === 'add' ? r.outcome.question.topic : undefined
   const load = async () => (await store.load(stop.owner)).book
   store = memory(JSON.parse(JSON.stringify(await load())))
   let now = monday + 2
@@ -84,6 +86,7 @@ export async function trial(ask: Ask, text = stop.text, input = tape, initial = 
   const b = await load()
   return {
     outcome: r.outcome.kind,
+    topic,
     reply: r.reply,
     calls,
     failures,
@@ -91,5 +94,60 @@ export async function trial(ask: Ask, text = stop.text, input = tape, initial = 
     pending: b.inbox.map((e) => e.turn.id),
     blocked: recoveryPlan(b)?.kind,
     contacts: b.state.contacts.map((c) => [c.at - evening, c.checkIn]),
+    questions: b.state.contacts.map((c) => c.text),
+  }
+}
+
+// 独立于十三组开发基线。故障只注入前一句，另列完全未调用模型的保护性等待。
+export async function independentChecks(ask: Ask, record: (row: object) => void) {
+  const samples = [
+    { name: '录像', title: '婚礼录像', text: tape.text, expected: 'add' },
+    { name: '无标点简称', title: '返乡车票', text: '明晚问一下我票买好了没', expected: 'add' },
+    {
+      name: '省略主语',
+      title: '搬家打包',
+      text: '明天晚上来问一次都收拾完了没。',
+      expected: 'add',
+    },
+    {
+      name: '转述',
+      title: '吉他换弦',
+      text: '朋友对我说“明晚问我换完弦了没”，你不用帮我问。',
+      expected: 'none',
+    },
+    {
+      name: '前句不明',
+      title: '借书归还',
+      text: '明晚来问一次书还完没。',
+      prior: '冬令营不用查了明晚那个也别问了',
+      expected: 'queued',
+    },
+  ]
+  for (const s of samples) {
+    const b = scene()
+    b.facts.matters.find((m) => m.id === tape.focus)!.title = s.title
+    const result = await trial(ask, s.prior, { ...tape, text: s.text }, b)
+    const added = s.expected === 'add'
+    const ordered = s.expected === 'queued'
+    const expectedContacts = ordered
+      ? []
+      : added
+        ? [
+            [0, 'art'],
+            [0, 'tape'],
+          ]
+        : [[0, 'art']]
+    const actions =
+      result.reads === 0 &&
+      result.failures === 3 &&
+      result.blocked === 'blocked' &&
+      isDeepStrictEqual(result.contacts, expectedContacts) &&
+      (!added || (result.questions[1]?.includes(s.title) && result.topic === 'finished'))
+    const match =
+      !!actions &&
+      result.outcome === s.expected &&
+      result.pending.join() === (ordered ? 'stop,tape' : 'stop') &&
+      result.calls === (ordered ? 0 : 1)
+    record({ name: s.name, expected: s.expected, ...result, actions: !!actions, match })
   }
 }

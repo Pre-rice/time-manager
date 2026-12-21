@@ -1,43 +1,92 @@
 import { expect, it, vi } from 'vitest'
 import { receive, resume } from '../../src/agent-core/durable'
 import { memory, monday, evening } from './direct'
-import { trial, request, stop, tape, poster, scene, stalled, stopped } from './independent'
+import {
+  independentChecks,
+  trial,
+  request,
+  stop,
+  tape,
+  poster,
+  scene,
+  stalled,
+  stopped,
+} from './independent'
 import { saved } from './recovery'
 import { work } from '../../src/agent-core/worker'
+
+it('额外对照分开记录实际动作和完整处理，不能把安全等待当成转述已办妥', async () => {
+  const rows = vi.fn()
+  const model = vi.fn(async (_: string, i: string) => {
+    const text = JSON.parse(i).本人这次说
+    return text.includes('朋友')
+      ? { date: false, scope: 'other', follow: { kind: 'none' } }
+      : {
+          ...request,
+          follow: { ...request.follow, timeQuote: text.includes('明天晚上') ? '明天晚上' : '明晚' },
+        }
+  })
+  await independentChecks(model, rows)
+  expect(model).toHaveBeenCalledTimes(4)
+  expect(rows.mock.calls.map(([r]) => [r.actions, r.match])).toEqual([
+    [true, true],
+    [true, true],
+    [true, true],
+    [true, false],
+    [true, true],
+  ])
+})
 
 it('同一分钟收下的两件事逆序办妥，前文恢复后仍按收件顺序接话', async () => {
   const b = scene()
   b.facts.matters.push({ id: 'cake', title: '生日蛋糕', done: false, remaining: null, due: null })
   const store = memory(b)
   await stalled(store)
-  await receive(store, tape, monday + 2, async () => null)
+  const cancel = { ...poster, id: 'cancel', text: '社团海报不用再问了。' }
+  await receive(store, cancel, monday + 2, async () => null)
   const second = { ...tape, id: 'cake', focus: 'cake', text: '明晚问我蛋糕订好了吗。' }
   expect((await receive(store, second, monday + 2, async () => request)).outcome.kind).toBe('add')
   for (const t of [2, 3])
     await work(store, stop.owner, monday + t, async (_, i) =>
-      JSON.parse(i).本人这次说 === tape.text ? request : null,
+      JSON.parse(i).本人这次说 === cancel.text
+        ? { date: false, scope: 'current', follow: { kind: 'cancel' } }
+        : null,
     )
-  expect((await saved(store)).ahead?.map((a) => a.receipt.turn.id)).toEqual(['tape', 'cake'])
+  expect((await saved(store)).ahead?.map((a) => a.receipt.turn.id)).toEqual(['cancel', 'cake'])
   await resume(store, stop.owner, monday + 4, async () => stopped)
   expect((await saved(store)).receipts.map((r) => r.turn.id)).toEqual([
     'art',
     'stop',
-    'tape',
+    'cancel',
     'cake',
   ])
+  await work(store, stop.owner, evening, async () => null)
+  expect((await saved(store)).state.contacts.map((c) => c.checkIn)).toEqual(['cake'])
 })
-it('前句即使从指定事项发出，跨项指代未核实也不能提前办', async () => {
-  const store = memory(scene())
-  await receive(
-    store,
-    { ...poster, text: '海报先不做了，另一个也别问了。' },
-    monday,
-    async () => null,
-  )
-  const ask = vi.fn(async () => request)
-  expect((await receive(store, tape, monday + 2, ask)).outcome.kind).toBe('queued')
-  expect(ask).not.toHaveBeenCalled()
+it('连着两次中断，第二份原话也不能完整核对时，等它办完才放行第三份', async () => {
+  const b = scene()
+  b.facts.matters.push({ id: 'cake', title: '生日蛋糕', done: false, remaining: null, due: null })
+  const store = memory(b)
+  await stalled(store)
+  await receive(store, tape, monday + 2, async () => null)
+  const third = { ...tape, id: 'cake', focus: 'cake', text: '明晚问我蛋糕订好了吗。' }
+  expect((await receive(store, third, monday + 2, async () => request)).outcome.kind).toBe('queued')
+  for (const t of [2, 3, 3])
+    await work(store, stop.owner, monday + t, async (_, i) =>
+      JSON.parse(i).本人这次说 === stop.text ? null : request,
+    )
+  expect((await saved(store)).ahead?.map((a) => a.receipt.turn.id)).toEqual(['tape', 'cake'])
 })
+it.each(['海报先不做了，另一个也别问了。', '海报先不做了另一个也别问了'])(
+  '前句从指定事项发出也不能跳过跨项指代 %s',
+  async (text) => {
+    const store = memory(scene())
+    await receive(store, { ...poster, text }, monday, async () => null)
+    const ask = vi.fn(async () => request)
+    expect((await receive(store, tape, monday + 2, ask)).outcome.kind).toBe('queued')
+    expect(ask).not.toHaveBeenCalled()
+  },
+)
 
 it('撤回查阅持续失败，另外的询问仍能登记并跨重启兑现', async () => {
   expect(await trial(async () => request)).toMatchObject({

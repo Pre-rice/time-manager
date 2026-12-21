@@ -1,6 +1,7 @@
 import type { Ask } from '../../src/agent-core/agreements'
 import { receive, type Turn } from '../../src/agent-core/durable'
 import { workAt, work, recoveryPlan } from '../../src/agent-core/worker'
+import { inboxStatus, takeOver } from '../../src/agent-core/handoff'
 import { matterId } from '../../src/agent-core/evidence'
 import { initial } from '../../src/agent-core/review'
 import { lab } from './campus'
@@ -24,11 +25,11 @@ export const dayInputs = {
   pause: pause + '，实验报告照常提醒。',
 }
 
-type Variant = '正常' | '有空' | '中断' | '持续失败' | '待澄清'
+type Variant = '正常' | '有空' | '中断' | '持续失败' | '待澄清' | '本人接手'
 export async function runDays(variant: Variant, ask: Ask) {
   const spare = variant === '有空'
   const unclear = variant === '待澄清'
-  const outage = variant === '持续失败'
+  const outage = variant === '持续失败' || variant === '本人接手'
   const b = ordinary()
   b.state = initial(owner, start)
   b.facts.windows = [period(1, 10, 12), period(4)]
@@ -96,6 +97,14 @@ export async function runDays(variant: Variant, ask: Ask) {
   // 进程在最后一次收件后退出。之后没有本人消息。
   store = memory(JSON.parse(JSON.stringify(await load())))
   await advance(change - 1)
+  // 额外对照，只在这一组模拟本人明确保留实验报告提醒。沿用原判分，不能当作无人干预通过。
+  if (variant === '本人接手') {
+    const pending = (await inboxStatus(store, owner, now)).pending.find((e) => e.id === 'pause')
+    const keep = pending?.choices.find(
+      (c) => c.kind === 'keepReminder' && c.target.matterId === matterId(lab),
+    )
+    if (keep) await takeOver(store, owner, keep, now)
+  }
   const beforeChange = await load()
   now = change
   for (const { courseId, assignmentId } of [task, lab]) {
@@ -198,5 +207,6 @@ export const acceptance = {
   daysSpare: days('有空'),
   daysOnce: days('中断'),
   daysDown: days('持续失败'),
+  daysAssisted: days('本人接手'),
   daysVague: days('待澄清'),
 }

@@ -10,7 +10,18 @@ import { matterId } from './submission'
 // 一句感叹不必挡住无关询问。可能改口却有未解释的文字时，询问要等。
 const possibleChange = /不|别|没|算了|取消|停|改|换|推迟|提前|问|提醒|联系|通知|催|打扰|那个|这个/
 const simpleControl =
-  /^(?:(?:不用|不要|别)(?:再)?(?:查阅?|问|提醒|通知)(?:我)?(?:提交)?了?|(?:照常|照旧|继续)(?:查阅?|提醒|询问)?)$/
+  /^(?:(?:不用|不要|别)(?:再)?(查阅?|问|提醒|通知)(?:我)?(?:提交)?了?|(?:照常|照旧|继续)(?:查阅?|提醒|询问)?)$/
+
+// 只为本人生成可确认的选项，不能用来自动停查。
+export function offersStopReading(text: string, title: string) {
+  const clauses = text
+    .split(boundary)
+    .map((c) => c.trim())
+    .filter(Boolean)
+  const clause = clauses[0]
+  if (clauses.length !== 1 || !clause?.startsWith(title)) return false
+  return simpleControl.exec(clause.slice(title.length))?.[1]?.startsWith('查') === true
+}
 
 export function pendingScope(book: Book, text: string, focus?: string, requireComplete = false) {
   const ids = new Set<string>()
@@ -21,7 +32,7 @@ export function pendingScope(book: Book, text: string, focus?: string, requireCo
 
   const names = book.facts.matters.map(({ id, title }) => ({ id, lines: [title] }))
   for (const hint of matchingTerms(text, names)) if (hint.terms.length) ids.add(hint.id)
-  if (focus) return ids
+  if (focus && !requireComplete) return ids
 
   const titles = book.facts.matters.map(({ id, title }) => ({ id, title }))
   for (const task of book.school?.tasks ?? [])
