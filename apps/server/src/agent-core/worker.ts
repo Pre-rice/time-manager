@@ -3,6 +3,7 @@ import type { Lookup } from './inquiry'
 import type { ReadPublic } from './preparation'
 import { handleIncoming, wake, wakeAt, type Store, type Book } from './durable'
 import { independent, recoveryFor } from './responsibilities'
+import { inboxStatus } from './handoff'
 
 // 单位为分钟。首轮留给收件进程，之后在两个不同时间点各补一次。
 // 每份可单独处理的收件各自记账。已经给出澄清问题的回执不在收件箱里。
@@ -37,13 +38,21 @@ export async function work(
   const { revision, book } = await store.load(owner)
   if (book.facts.owner !== owner || book.state.owner !== owner || !Number.isSafeInteger(now))
     throw Error('后台账号或时钟无效')
-  if ((wakeAt(book) ?? Infinity) <= now)
-    return wake(store, owner, now, ask, clock, lookup, readPublic)
+  if ((wakeAt(book) ?? Infinity) <= now) {
+    const text = await wake(store, owner, now, ask, clock, lookup, readPublic)
+    return text ? { kind: 'contact' as const, owner, text } : undefined
+  }
   const plan = recoveryPlan(book)
   if (plan?.kind !== 'scheduled' || plan.at > now) return
   const entry = book.inbox.find((e) => e.turn.id === plan.id)!
   entry.recovery = { at: now, attempts: plan.attempts + 1 }
   if (!(await store.save(owner, revision, book))) return
-  await handleIncoming(store, book, entry.turn, now, ask, true)
-  return undefined
+  const receipt = await handleIncoming(store, book, entry.turn, now, ask, true)
+  // 只更新原消息。即使工作进程没有返回结果，重连仍可从收件状态和已保存的回执重建。
+  const id = entry.turn.id
+  if (receipt.outcome.kind !== 'invalid' && receipt.outcome.kind !== 'queued')
+    return { kind: 'receipt' as const, owner, id, text: receipt.reply }
+  const status = await inboxStatus(store, owner, clock?.() ?? now)
+  const issue = status.pending.find((p) => p.id === id)?.issue
+  return issue ? { kind: 'blocked' as const, owner, id, text: issue } : undefined
 }

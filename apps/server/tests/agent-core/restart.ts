@@ -80,7 +80,10 @@ try {
           ),
     ),
   )
-  console.log(JSON.stringify([...reads, ...messages.filter(Boolean)]))
+  const contacts = messages.flatMap((m) =>
+    typeof m === 'string' ? [m] : m?.kind === 'contact' ? [m.text] : [],
+  )
+  console.log(JSON.stringify([...reads, ...contacts]))
 } finally {
   await pool.end()
 }

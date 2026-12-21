@@ -17,8 +17,12 @@ export type ContactReview = Target & {
 
 // 只核对本人已约定的提交提醒。来源换日期不换约定，授权换版则不能再用旧判断。
 export function contactTargets(book: Book, turn: Turn, at: number, includeStopped = false) {
-  if (!book.school || turn.focus || turn.replyToCheckIn || turn.replyToTiming || turn.replyToSignal)
-    return
+  if (turn.focus || turn.replyToCheckIn || turn.replyToTiming || turn.replyToSignal) return
+  return activeReminders(book, at, includeStopped)
+}
+
+export function activeReminders(book: Book, at: number, includeStopped = false) {
+  if (!book.school) return
   const targets = book.facts.matters.flatMap((m) => {
     if (!m.submission || !active(m, at)) return []
     const rule = book.school!.courses.find((c) => c.courseId === m.submission!.courseId)

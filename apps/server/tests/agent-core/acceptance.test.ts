@@ -41,6 +41,19 @@ it.each(['正常', '有空', '待澄清', '中断', '持续失败'] as const)('�
       .map(([key]) => key),
   ).toEqual(interrupted ? ['按时改期', '收件'] : [])
   expect(result.pending).toBe(Number(interrupted))
+  expect(result.blocked).toEqual(
+    interrupted
+      ? [
+          {
+            id: 'pause',
+            at: -5,
+            text: expect.stringMatching(
+              /期末论文.*应交时间.*\n.*实验报告.*应交时间[\s\S]*逐项确认/,
+            ),
+          },
+        ]
+      : [],
+  )
   expect(result.complete).toBe(!interrupted)
   expect(result.extraQuestions).toEqual([])
   expect(result.recovery?.kind).toBe(interrupted ? 'blocked' : undefined)
@@ -66,6 +79,7 @@ it('同一段持续故障，08:59 明确只改提交提醒且逐项确认，重�
   expect(result.complete).toBe(true)
   expect(result.faults).toBe(3)
   expect(result.pending).toBe(0)
+  expect(result.blocked).toMatchObject([{ id: 'pause', at: -5 }])
 })
 
 it('更正只引用了后半句时，只补核未列出的另一项，再用完整原话判断进度', async () => {

@@ -43,6 +43,7 @@ export async function runDays(variant: Variant, ask: Ask) {
   const load = async () => (await store.load(owner)).book
   const times: number[] = []
   const returned: string[] = []
+  const blocked: { id: string; at: number; text: string }[] = []
   const decisions: unknown[] = []
   const turns: { id: string; ms: number; kind: string }[] = []
   let calls = 0,
@@ -69,7 +70,8 @@ export async function runDays(variant: Variant, ask: Ask) {
       now = Math.max(now, next)
       times.push(now - start)
       const sent = await work(store, owner, now, model)
-      if (sent) returned.push(sent)
+      if (sent?.kind === 'contact') returned.push(sent.text)
+      if (sent?.kind === 'blocked') blocked.push({ id: sent.id, at: now - change, text: sent.text })
     }
     throw Error('三天内后台唤醒超过上限')
   }
@@ -209,6 +211,7 @@ export async function runDays(variant: Variant, ask: Ask) {
     faults,
     times,
     returned,
+    blocked,
     pending: book.inbox.length,
     recovery: recoveryPlan(book),
     outcomes: book.receipts.map((r) => r.outcome.kind),

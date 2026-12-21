@@ -45,6 +45,7 @@ it('本人看见待恢复、独立办妥和查阅暂停，受阻后可准确叫�
   const current = await inboxStatus(restarted, owner, at)
   const pending = current.pending[0]!
   expect(pending).toMatchObject({
+    issue: expect.stringContaining('确认停止查阅「冬令营」'),
     recovery: { kind: 'blocked' },
     requestsLeft: 9,
     choices: [{ kind: 'stopReading', title: '冬令营' }],
@@ -120,6 +121,9 @@ it('混合撤回不能只办停查就丢掉后一句。保留询问风险窗口�
   ])
   expect((await inboxStatus(store, owner, evening + 90)).pending[0]?.questions[0]?.expired).toBe(
     true,
+  )
+  expect((await inboxStatus(store, owner, evening + 90)).pending[0]?.issue).toContain(
+    '社团海报」已错过询问时段',
   )
   expect(await wake(store, owner, evening + 90)).toBeUndefined()
 })
@@ -227,6 +231,8 @@ it('整句持续失败，本人只确认实验报告照常提醒。两门课同�
     await feed(restarted, { ...update, courseId, assignmentId, checked: now }, now)
   const pending = (await inboxStatus(restarted, owner, now)).pending[0]!
   expect(pending.submissions).toMatchObject([{ matterId: matterId(task), due: update.due }])
+  expect(pending.issue).toContain('期末论文')
+  expect(pending.issue).not.toContain('实验报告')
   expect(pending.choices).toHaveLength(1)
   const sent = await wake(restarted, owner, now)
   expect(sent).toContain('实验报告')

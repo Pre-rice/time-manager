@@ -1,12 +1,34 @@
 import { expect, it, vi } from 'vitest'
 import { receive, resume, resumeContacts } from '../../src/agent-core/durable'
 import { requestLimit } from '../../src/agent-core/responsibilities'
+import { inboxStatus } from '../../src/agent-core/handoff'
 import { recoveryPlan, work, workAt } from '../../src/agent-core/worker'
 import { accept, evening, memory, message, monday } from './direct'
 import { owner } from './mixedWeek'
 import { saved, twoCourses, earlier } from './recovery'
 import { say } from './openConversation'
 import { guide, project, readGuide, release } from './preparation'
+
+it('后台重试耗尽时只更新本人原消息。并发不双发，重连可重建，恢复后清除', async () => {
+  const store = memory()
+  const failed = async () => null
+  await receive(store, message, monday, failed)
+  expect(await work(store, owner, monday + 1, failed)).toBeUndefined()
+  const last = () => work(store, owner, monday + 5, failed)
+  const results = (await Promise.all([last(), last()])).filter(Boolean)
+  expect(results).toEqual([
+    { kind: 'blocked', owner, id: message.id, text: expect.stringContaining('自动重试已停止') },
+  ])
+  expect(await last()).toBeUndefined()
+  const b = await saved(store)
+  expect(b.state.contacts).toEqual([])
+  expect(b.receipts).toEqual([])
+  const restarted = memory(JSON.parse(JSON.stringify(b)))
+  expect((await inboxStatus(restarted, owner, monday + 6)).pending[0]?.issue).toBe(results[0]?.text)
+  await resume(restarted, owner, monday + 7, async () => accept)
+  expect((await inboxStatus(restarted, owner, monday + 7)).pending).toEqual([])
+  expect(await work(restarted, owner, evening, failed)).toMatchObject({ kind: 'contact', owner })
+})
 
 it('同一份原话经收件、后台、单独补核、重启和竞争共享请求上限', async () => {
   let store = await twoCourses()

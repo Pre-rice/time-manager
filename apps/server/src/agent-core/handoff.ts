@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from 'node:util'
-import { active, alertAt } from './actions'
+import { createBusinessTimeZone } from '@tm/shared'
+import { alertAt } from './actions'
 import {
   read,
   applyControls,
@@ -14,6 +15,7 @@ import { independent, recoveryFor, completeTurn, requestLimit } from './responsi
 import { pendingScope, offersStopReading } from './turnReading'
 import {
   contactTargets,
+  activeReminders,
   pendingSubmissions,
   sameContact,
   stopContacts,
@@ -62,6 +64,12 @@ function reading(book: Book, e: Pending) {
 function describe({ book, revision }: Edition, now: number) {
   const { facts, state } = book
   const title = (id: string) => facts.matters.find((m) => m.id === id)?.title
+  const zone = createBusinessTimeZone(book.prefs.timeZone)
+  const local = (minute: number) => zone.format(new Date(minute * 60000)).slice(0, 16)
+  const active = new Set(activeReminders(book, now)?.map((t) => t.matterId))
+  const pausedReadings = book.inbox.length
+    ? (book.preparations ?? []).filter((j) => j.step.kind !== 'end').map((j) => title(j.matterId))
+    : []
   const pending = waitingFor(book).map(({ ids, entry: e }, index) => {
     const { id, text, owner } = e.turn
     if (owner !== facts.owner) throw Error('收件账号不符')
@@ -80,18 +88,19 @@ function describe({ book, revision }: Edition, now: number) {
         expired: end <= now,
       }))
     const held = pendingSubmissions(book, [{ ids, entry: e }])
+    const current = contactTargets(book, e.turn, now)
     const submissions = facts.matters
-      .filter((m) => held.includes(m.id) && active(m, now))
+      .filter((m) => held.includes(m.id) && active.has(m.id))
       .map((m) => ({
         matterId: m.id,
         title: m.title,
         due: m.due,
         alertAt: alertAt(state, facts, m),
       }))
+    let issue: string | undefined
     if (recovery.kind === 'blocked' && now >= e.at) {
       const stop = !index && reading(book, e)
       if (stop) choices.push({ ...base, ...stop })
-      const current = contactTargets(book, e.turn, now)
       // 整句由本人重新指定，不靠模型替人勾选。不得顺带放行查阅、其他询问或撤回已核实的停联。
       if (
         !index &&
@@ -110,12 +119,39 @@ function describe({ book, revision }: Edition, now: number) {
         if (!prior || prior.decision === '等待')
           choices.push({ ...base, kind: 'keepReminder', target })
       }
+      // 只更新本人原消息的处理状态，不把风险说明当作主动联系、成功回执或送达。
+      issue = [
+        '这句话还没处理完，自动重试已停止。',
+        ...questions.map(
+          (q) =>
+            '「' +
+            q.title +
+            '」' +
+            (q.expired ? '已错过询问时段。' : '的询问暂停，原时段到 ' + local(q.end) + '。'),
+        ),
+        ...submissions.map(
+          (s) =>
+            '「' +
+            s.title +
+            '」的提交提醒和改期警示暂缓' +
+            (s.alertAt !== undefined && s.alertAt <= now ? '，已有提醒到点' : '') +
+            (s.due !== null ? '，当前应交时间为 ' + local(s.due) : '') +
+            '。',
+        ),
+        pausedReadings.length && '相关资料查阅已暂停。',
+        stop && '可以直接确认停止查阅「' + stop.title + '」。',
+        choices.some((c) => c.kind === 'keepReminder') && '可以先单独保留一项提醒。',
+        remindersOnly && '如果这句话只涉及提交提醒，可以逐项确认保留或停止。',
+      ]
+        .filter(Boolean)
+        .join('\n')
     }
     return {
       id,
       text,
       at: e.at,
       recovery,
+      issue,
       requestsLeft: requestLimit - (e.requests ?? 0),
       questions,
       submissions,
@@ -128,10 +164,6 @@ function describe({ book, revision }: Edition, now: number) {
     text: r.turn.text,
     reply: r.reply,
   }))
-  // 当前仍有未决消息时，查阅整体暂停。不能把每项都描述成本人要求停止。
-  const pausedReadings = book.inbox.length
-    ? (book.preparations ?? []).filter((j) => j.step.kind !== 'end').map((j) => title(j.matterId))
-    : []
   return { pending, completed, pausedReadings }
 }
 
