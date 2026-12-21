@@ -325,6 +325,16 @@ export function project(book: Book, now: number) {
     if (current) Object.assign(current, item)
     else facts.matters.push(item)
   }
+  if (facts.reminderQuestions?.length)
+    facts.reminderQuestions = facts.reminderQuestions.filter((q) => {
+      const item = facts.matters.find((m) => m.id === q.matterId)
+      return (
+        item?.title === q.title &&
+        school.courses.some(
+          (c) => c.courseId === item.submission?.courseId && c.revision === q.revision,
+        )
+      )
+    })
   refreshSignals(book, now)
   facts.version++
 }

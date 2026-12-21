@@ -107,3 +107,18 @@ it('更正只引用了后半句时，只补核未列出的另一项，再用完�
   ])
   expect(result.complete).toBe(true)
 })
+
+it('整句更正只返回本作业的无关判断，不能直接放行提醒，仍按原话核对进度', async () => {
+  const result = await runDays('服务恢复', async (s, i) => {
+    const input = JSON.parse(i)
+    if (input.本人这次说 === dayInputs.correction && input.提交提醒)
+      return {
+        alerts: [
+          { id: 2, decision: '无关', quote: dayInputs.correction, name: '计算机网络 · 实验报告' },
+        ],
+      }
+    return fixed(s, i)
+  })
+  expect(result.complete).toBe(true)
+  expect(result.checks.进度更正).toBe(true)
+})

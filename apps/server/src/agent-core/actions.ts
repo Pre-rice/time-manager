@@ -41,6 +41,7 @@ export type Snapshot = Calendar & {
   quietUntil?: number
   awaiting?: string[]
   awaitingSubmissions?: string[]
+  reminderQuestions?: { matterId: string; turn: string; title: string; revision: number }[]
   stoppedSubmissions?: { matterId: string; turn: string; until?: number }[]
   wishes: string[]
   invitations?: Invitation[]
@@ -556,6 +557,7 @@ function reminderAt(facts: Snapshot, item: Matter) {
 }
 
 export function alertAt(state: State, facts: Snapshot, item: Matter) {
+  if (facts.reminderQuestions?.some((q) => q.matterId === item.id)) return
   const stop = facts.stoppedSubmissions?.find((s) => s.matterId === item.id)
   if (stop && stop.until === undefined) return
   const alert = item.submission?.alert

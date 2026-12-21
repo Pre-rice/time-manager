@@ -11,7 +11,7 @@ import { createBusinessTimeZone } from '@tm/shared'
 import type { Ask } from './agreements'
 import { outstanding, type Exchange } from './commitments'
 import { active, check, contactLimit, alertAt, type Snapshot, type State } from './actions'
-import { interpret, type CheckIn, type Outcome, type Preferences } from './checkIn'
+import { interpret, unclear, type CheckIn, type Outcome, type Preferences } from './checkIn'
 import { candidates, references, resolveReference } from './references'
 import { review, settle } from './review'
 import { enabled, overviewTurn, type Overview } from './overview'
@@ -22,7 +22,8 @@ import {
   sameContact,
   reviewContacts,
   pendingSubmissions,
-  stopContacts,
+  commitContacts,
+  reminderRemainder,
   stopped,
   type ContactReview,
   type Target,
@@ -452,7 +453,7 @@ async function understandTurn(
   ask: Ask,
   reading?: Reading,
 ): Promise<Awaited<ReturnType<typeof interpret>> & { controls?: Control[] }> {
-  const text = remainingStatement(first.turn.text, stopped(first.alerts))
+  const text = reminderRemainder(first.turn.text, first.alerts)
   if (text === undefined) throw Error('无法核对提交提醒的原话')
   const turn = { ...first.turn, text }
   if (!turn.text) return { answer: '', outcome: { kind: 'none', reply: '' } }
@@ -544,9 +545,15 @@ async function understandTurn(
   const named = first.progressAtArrival?.item
   if (
     rest &&
-    named &&
-    rest.includes(named.title) &&
-    !before.facts.grants.some((g) => g.preparationOnly && g.matterId === named.id)
+    ((named &&
+      rest.includes(named.title) &&
+      !before.facts.grants.some((g) => g.preparationOnly && g.matterId === named.id)) ||
+      (kept?.length &&
+        !previous &&
+        !possible.length &&
+        !first.preparations?.length &&
+        !before.facts.checkIns?.length &&
+        !before.facts.grants.length))
   )
     request.text = rest
   // 本句已逐项说清、没有剩余交代时，上一轮的进度话题不能再产生一次新询问。
@@ -637,7 +644,7 @@ async function reviewIncoming(
     const current = book.inbox.find((r) => r.turn.id === turn.id)
     if (!current || !isDeepStrictEqual(current.alerts, entry.alerts)) return { book }
     const checks = [...(current.alerts ?? []), ...review.checks]
-    if (remainingStatement(turn.text, stopped(checks)) === undefined) return { book }
+    if (reminderRemainder(turn.text, checks) === undefined) return { book }
     current.alerts = checks
     schedule(book, now, true)
     if (await store.save(turn.owner, revision, book))
@@ -803,7 +810,9 @@ export async function handleIncoming(
     const changed = controls?.length ? applyControls(book, first, controls) : ''
     const revised = book.facts.version === version + 1
     const withdrawals = stopped(first.alerts)
-    const notices = stopContacts(book, turn, now, withdrawals)
+    const notices = commitContacts(book, turn, now, first.alerts)
+    const asking = book.facts.reminderQuestions?.some((q) => q.turn === id)
+    const specific = asking && (outcome === unclear || (outcome.kind === 'none' && !answer))
     const receipt: Receipt = {
       ...book.inbox[index]!,
       ...(controls?.length && { controls }),
@@ -815,8 +824,10 @@ export async function handleIncoming(
         }),
       contactCount: book.state.contacts.length,
       ...(decision.matterId && { matterId: decision.matterId }),
-      outcome,
-      reply: [decision.answer, ...notices, changed, answer].filter(Boolean).join('\n'),
+      outcome: specific ? { kind: 'clarify', reply: notices.at(-1)! } : outcome,
+      reply: [decision.answer, ...notices, changed, specific ? '' : answer]
+        .filter(Boolean)
+        .join('\n'),
     }
     // 同一句话撤回旧委托并提出另一项时，确认依据也包含刚刚生效的撤回。
     if (
@@ -912,7 +923,7 @@ function applicable(
   return outcome
 }
 
-// 仅由本人在原停联回执上明确撤销。不能用旧操作重开后来的停联或已更换的课程约定。
+// 仅由本人在原停联或暂缓回执上明确恢复。旧操作不能重开后来的停联或已更换的课程约定。
 export async function restoreSubmission(
   store: Store,
   owner: string,
@@ -922,15 +933,23 @@ export async function restoreSubmission(
 ) {
   const { book, revision } = await read(store, owner, now)
   const muted = book.facts.stoppedSubmissions
+  const questions = book.facts.reminderQuestions
+  const pending = questions?.find((q) => q.turn === turn && q.matterId === matterId)
   if (
     book.inbox.length ||
-    !muted?.some(
-      (s) => s.matterId === matterId && s.turn === turn && (s.until === undefined || s.until > now),
-    )
+    (!pending &&
+      !muted?.some(
+        (s) =>
+          s.matterId === matterId && s.turn === turn && (s.until === undefined || s.until > now),
+      ))
   )
     return false
   const receipt = book.receipts.find((r) => r.turn.id === turn)
-  const original = stopped(receipt?.alerts).find((c) => c.matterId === matterId)
+  const original = receipt?.alerts?.find(
+    (c) =>
+      c.matterId === matterId &&
+      (pending ? c.clarify && sameContact(c, pending) : stopped([c]).length),
+  )
   if (
     !receipt ||
     now < receipt.at ||
@@ -938,7 +957,8 @@ export async function restoreSubmission(
     !contactTargets(book, receipt.turn, now, true)?.some((c) => sameContact(c, original))
   )
     return false
-  book.facts.stoppedSubmissions = muted.filter((s) => s.matterId !== matterId)
+  if (pending) book.facts.reminderQuestions = questions!.filter((q) => q !== pending)
+  else book.facts.stoppedSubmissions = muted!.filter((s) => s.matterId !== matterId)
   book.facts.version++
   schedule(book, now, true)
   return store.save(owner, revision, book)

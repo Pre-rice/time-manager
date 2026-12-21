@@ -18,7 +18,7 @@ import {
   activeReminders,
   submissionHolds,
   sameContact,
-  stopContacts,
+  commitContacts,
   stopped,
   type ContactReview,
   type Target,
@@ -194,7 +194,12 @@ function describe({ book, revision }: Edition, now: number) {
     text: r.turn.text,
     reply: r.reply,
   }))
-  return { pending, completed, pausedReadings }
+  const questions = (facts.reminderQuestions ?? []).map((q) => ({
+    ...q,
+    text: book.receipts.find((r) => r.turn.id === q.turn)?.turn.text,
+    due: facts.matters.find((m) => m.id === q.matterId)?.due,
+  }))
+  return { pending, completed, pausedReadings, questions }
 }
 
 export async function inboxStatus(store: Store, owner: string, now: number) {
@@ -244,12 +249,7 @@ export async function confirmReminders(
     if (prior?.confirmedAt !== undefined && prior.decision !== decision) return false
     alerts.push({ ...target, decision, quote: current.text, confirmedAt: now })
   }
-  const reply = [
-    ...stopContacts(book, entry.turn, now, stopped(alerts)),
-    ...alerts
-      .filter((a) => a.decision === '照旧')
-      .map((a) => '「' + a.title + '」的提醒约定不变。'),
-  ].join('\n')
+  const reply = commitContacts(book, entry.turn, now, alerts).join('\n')
   finish(book, entry, now, reply, { alerts })
   schedule(book, now, true)
   return store.save(owner, revision, book)

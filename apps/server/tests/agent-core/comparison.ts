@@ -39,12 +39,14 @@ import { interruptedContact, simultaneous } from './interruption'
 import { recovery } from './recovery'
 import { campus } from './campus'
 import { acceptance } from './acceptance'
+import { outages } from './restored'
 import { independentChecks, questionJourneys, questionTransfer } from './independent'
 
 const openGroup =
   (group: number) => (ask: Parameters<typeof openConversation>[0], record: (row: object) => void) =>
     openConversation(ask, record, group)
 const scenarios = {
+  ...outages,
   independentChecks,
   questionJourneys,
   questionTransfer,
@@ -252,6 +254,7 @@ export async function compare(
   const paired =
     thinking ||
     Object.hasOwn(acceptance, experiment) ||
+    Object.hasOwn(outages, experiment) ||
     experiment.startsWith('recovery') ||
     experiment.startsWith('campus') ||
     experiment === 'openConversation' ||

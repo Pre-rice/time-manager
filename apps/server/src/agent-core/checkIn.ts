@@ -189,7 +189,7 @@ export type Outcome =
     }
   | { kind: 'none' | 'date' | 'invalid' | 'denied'; reply: string }
 
-const unclear = { kind: 'clarify', reply: '你指的是哪件事？我还没改动安排。' } as const
+export const unclear = { kind: 'clarify', reply: '你指的是哪件事？我还没改动安排。' } as const
 const none = { kind: 'none', reply: '' } as const
 
 export async function interpret(
