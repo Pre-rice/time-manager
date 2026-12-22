@@ -32,7 +32,7 @@ export const statements = [
   '海报排版不用再提醒我了，样片剪辑也不用。',
   '样片剪辑照旧。等等，我想了想，这两项都别再提醒了。',
 ]
-const original = [
+export const original = [
   { ...task, title: '古建调研', course: '建筑史' },
   { ...lab, title: '观鸟记录', course: '生态学' },
 ]

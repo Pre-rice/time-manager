@@ -21,6 +21,7 @@ import { openMandates, remainingStatement, type Control } from './openMandates'
 import {
   contactTargets,
   unchangedReminders,
+  missingContacts,
   sameContact,
   reviewContacts,
   pendingSubmissions,
@@ -60,10 +61,12 @@ export type Turn = Exchange & {
   replyToTiming?: string
   replyToSignal?: string
 }
+type Recovery = { at: number; attempts: number; limitedUntil?: number; reclaimAt?: number }
 type Incoming = {
   requests?: number
   independent?: { position: number; title: string; deferred?: boolean }
-  recovery?: { at: number; attempts: number; limitedUntil?: number; reclaimAt?: number }
+  recovery?: Recovery
+  reviewRecovery?: Recovery
   outage?: { service: string; epoch: number; at: number }
   progressAtArrival?: ReturnType<typeof namedSubmission>
   targets?: Target[]
@@ -588,22 +591,19 @@ async function understandTurn(
   return controls?.length ? { ...parsed, controls } : parsed
 }
 
-function missingContacts(entry: Incoming) {
-  return entry.targets?.filter((t) => !entry.alerts?.some((c) => sameContact(c, t)))
-}
-
 // 每次调用前先占额度。崩溃可能多占一次，但重发、后台与单独补核不能重复使用最后一次。
-type Attempt = 'new' | 'retry' | 'worker'
+type Attempt = 'new' | 'retry' | 'recovery'
 function metered(
   store: Store,
   turn: Turn,
   now: number,
   ask: Ask,
-  mode: Attempt,
+  mode: Attempt | 'reviewRecovery' | 'contacts',
   claim?: Incoming['recovery'],
   clock?: () => number,
 ): Ask {
   let disconnected = false
+  const key = mode === 'recovery' || mode === 'reviewRecovery' ? mode : undefined
   return async (system, input) => {
     if (disconnected) return null
     for (let n = 0; n < 3; n++) {
@@ -612,13 +612,19 @@ function metered(
       if (existing(book, turn)) return null
       const entry = book.inbox.find((e) => e.turn.id === turn.id)
       if (!entry || (entry.requests ?? 0) >= requestLimit) return null
+      if (
+        key !== 'reviewRecovery' &&
+        (entry.reviewRecovery?.reclaimAt ?? -Infinity) > minute &&
+        missingContacts(entry)?.length
+      )
+        return null
       if (mode !== 'new') {
-        if (mode === 'worker' && !isDeepStrictEqual(entry.recovery, claim)) return null
+        if (key && !isDeepStrictEqual(entry[key], claim)) return null
         const next = retryAt(book)
         if (next > minute) {
           // 另一进程抢到最后一份额度，或同一句补核时刚好用尽。保留已领取的恢复机会。
-          if (mode === 'worker' && entry.recovery && !entry.outage) {
-            entry.recovery.limitedUntil = next
+          if (key && entry[key] && !entry.outage) {
+            entry[key].limitedUntil = next
             if (!(await store.save(turn.owner, revision, book))) continue
           }
           return null
@@ -626,11 +632,12 @@ function metered(
         book.retryMinutes = [...(book.retryMinutes ?? []), minute]
           .sort((a, b) => a - b)
           .slice(-recoveriesPerDay)
-        if (entry.recovery) delete entry.recovery.limitedUntil
+        if (key && entry[key]) delete entry[key].limitedUntil
       }
       const request = (entry.requests ?? 0) + 1
       entry.requests = request
-      delete entry.outage
+      // 手动单独补核不能替整句消费服务恢复机会。
+      if (mode !== 'contacts') delete entry.outage
       if (!(await store.save(turn.owner, revision, book))) continue
       try {
         return await ask(system, input)
@@ -644,10 +651,7 @@ function metered(
         for (let i = 0; i < 3; i++) {
           const latest = await read(store, turn.owner, minute)
           const current = latest.book.inbox.find((e) => e.turn.id === turn.id)
-          if (
-            current?.requests !== request ||
-            (mode === 'worker' && current.recovery?.attempts !== claim?.attempts)
-          )
+          if (current?.requests !== request || (key && current[key]?.attempts !== claim?.attempts))
             return null
           current.outage = { service: error.service, epoch: error.epoch, at: minute }
           if (await store.save(turn.owner, latest.revision, latest.book)) return null
@@ -678,6 +682,7 @@ async function reviewIncoming(
     if (
       !current ||
       !isDeepStrictEqual(current.alerts, entry.alerts) ||
+      current.reviewRecovery?.attempts !== entry.reviewRecovery?.attempts ||
       (entry.recovery?.reclaimAt !== undefined &&
         current.recovery?.attempts !== entry.recovery.attempts)
     )
@@ -685,6 +690,7 @@ async function reviewIncoming(
     const checks = [...(current.alerts ?? []), ...review.checks]
     if (reminderRemainder(turn.text, checks) === undefined) return { book }
     current.alerts = checks
+    if (!missingContacts(current)?.length) delete current.reviewRecovery
     schedule(book, now, true)
     if (await store.save(turn.owner, revision, book))
       return entry.alerts ? { book } : { book, draft: review.draft }
@@ -699,15 +705,28 @@ export async function resumeContacts(store: Store, owner: string, now: number, a
     (e) => (e.requests ?? 0) < requestLimit && missingContacts(e)?.length,
   )
   if (!pending) return
+  const complete = await reviewQueued(store, book, pending, now, ask, 'contacts')
+  return { id: pending.turn.id, complete }
+}
+
+export async function reviewQueued(
+  store: Store,
+  book: Book,
+  entry: Incoming,
+  now: number,
+  ask: Ask,
+  mode: 'contacts' | 'reviewRecovery',
+  clock?: () => number,
+) {
   const latest = await reviewIncoming(
     store,
     book,
-    pending,
+    entry,
     now,
-    metered(store, pending.turn, now, ask, 'retry'),
+    metered(store, entry.turn, now, ask, mode, entry.reviewRecovery, clock),
   )
-  const entry = latest.book.inbox.find((e) => e.turn.id === pending.turn.id)
-  return { id: pending.turn.id, complete: !entry || !missingContacts(entry)?.length }
+  const current = latest.book.inbox.find((e) => e.turn.id === entry.turn.id)
+  return !current || !missingContacts(current)?.length
 }
 
 export async function receive(store: Store, input: Turn, now: number, ask: Ask) {
@@ -781,7 +800,7 @@ export async function handleIncoming(
     if (saved) return saved
     const index = book.inbox.findIndex((e) => e.turn.id === id)
     if (index < 0 || (!early && index !== 0)) throw stale()
-    if (mode === 'worker' && entry.recovery?.attempts !== book.inbox[index]!.recovery?.attempts)
+    if (mode === 'recovery' && entry.recovery?.attempts !== book.inbox[index]!.recovery?.attempts)
       throw stale()
     if (!isDeepStrictEqual(first.alerts, book.inbox[index]!.alerts)) throw stale()
     if (early) {

@@ -58,7 +58,12 @@ try {
   const messages = await Promise.all(
     owners.map((owner) =>
       process.argv[4] === 'work'
-        ? work(store, owner, now, async () => {
+        ? work(store, owner, now, async (_, i) => {
+            const input = JSON.parse(i)
+            if (input.提交提醒 && input.本人这次说 === later) {
+              reads.push('恢复提醒核对 ' + owner)
+              return contactChange
+            }
             reads.push('恢复询问 ' + owner)
             return accept
           })

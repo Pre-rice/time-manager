@@ -1,7 +1,6 @@
 import type { Book, Receipt, Turn } from './durable'
+import { missingContacts } from './submissionContact'
 import { pendingScope } from './turnReading'
-
-type Pending = Book['inbox'][number]
 
 // 首轮与两次恢复共享额度。常见的复合交代需核对提醒、补缺、查阅和剩余对话。
 export const requestLimit = 12
@@ -32,10 +31,17 @@ export class ModelUnavailable extends Error {
   }
 }
 
-export function recoveryFor(entry: Pending, book: Book) {
-  const { attempts, at } = entry.recovery ?? { attempts: 0, at: entry.at }
+// 整句仍按原顺序接话。队尾只可提前补核尚缺的提醒，不借用整句的两次恢复。
+export function recoveryFor(book: Book, index: number) {
+  const entry = book.inbox[index]!
+  const review = !!missingContacts(entry)?.length
+  if (index && !review && !independent(book, index)) return { kind: 'ordered' } as const
+  const key = index && review ? 'reviewRecovery' : 'recovery'
+  const recovery = entry[key]
+  const { attempts, at } = recovery ?? { attempts: 0, at: entry.at }
   const id = entry.turn.id
-  const blocked = { kind: 'blocked', id, attempts } as const
+  const scope = key === 'reviewRecovery' ? { contactsOnly: true as const } : {}
+  const blocked = { kind: 'blocked', id, attempts, ...scope } as const
   if ((entry.requests ?? 0) >= requestLimit) return blocked
   const fault = entry.outage
   const restored =
@@ -43,16 +49,27 @@ export function recoveryFor(entry: Pending, book: Book) {
     book.modelReady?.find(
       (r) => r.service === fault.service && r.epoch >= fault.epoch && r.at >= fault.at,
     )
-  const paused = entry.recovery?.limitedUntil
-  const reclaim = entry.recovery?.reclaimAt
-  if (!restored && paused === undefined && reclaim === undefined && attempts >= 2) return blocked
-  const planned = restored?.at ?? paused ?? reclaim ?? at + (attempts ? 4 : 1)
+  const paused = recovery?.limitedUntil
+  // 同一条队尾收件只为首次补核提供一次退出接续。再中断仍可等前文办完。
+  const reclaim = scope.contactsOnly && attempts > 1 ? undefined : recovery?.reclaimAt
+  // 已知服务中断时，队尾等可信恢复信号，不为每条积压再探测两遍。
+  if (
+    !restored &&
+    paused === undefined &&
+    reclaim === undefined &&
+    (scope.contactsOnly ? fault || attempts >= 1 : attempts >= 2)
+  )
+    return blocked
+  // 补核期间前文可能办完。等原进程交回结果或到期后再从队首接续。
+  const lease = !index && review ? entry.reviewRecovery?.reclaimAt : undefined
+  const planned = lease ?? restored?.at ?? paused ?? reclaim ?? at + (attempts ? 4 : 1)
   const next = Math.max(planned, retryAt(book))
   return {
     kind: 'scheduled',
     id,
     attempts,
     at: next,
+    ...scope,
     ...(restored && { restored: true as const }),
     ...(next > planned || paused !== undefined ? { limited: true as const } : {}),
   } as const
@@ -114,6 +131,7 @@ export function completeTurn(book: Book, index: number, receipt: Receipt) {
   const pending = book.inbox[index]!
   book.inbox.splice(index, 1)
   delete receipt.independent
+  delete receipt.reviewRecovery
   delete receipt.outage
   if (receipt.recovery) delete receipt.recovery.reclaimAt
   if (index > 0) {

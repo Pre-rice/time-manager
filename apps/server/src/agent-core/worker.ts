@@ -1,8 +1,8 @@
 import type { Ask } from './agreements'
 import type { Lookup } from './inquiry'
 import type { ReadPublic } from './preparation'
-import { handleIncoming, read, wake, wakeAt, type Store, type Book } from './durable'
-import { independent, recoveryFor } from './responsibilities'
+import { handleIncoming, read, reviewQueued, wake, wakeAt, type Store, type Book } from './durable'
+import { recoveryFor } from './responsibilities'
 import { inboxStatus } from './handoff'
 
 // 只由可信的服务监测端写入该账号已恢复到的故障序号。更新索引，不直接执行任何交代。
@@ -31,13 +31,14 @@ export async function serviceReady(
   throw Error('记录持续变化，服务恢复尚未登记')
 }
 
-// 单位为分钟。首轮留给收件进程，之后在两个不同时间点各补一次。
-// 每份可单独处理的收件各自记账。已经给出澄清问题的回执不在收件箱里。
-export function recoveryPlan(book: Book) {
-  let next: ReturnType<typeof recoveryFor> | undefined
-  for (const [i, entry] of book.inbox.entries()) {
-    if (i && !independent(book, i)) continue
-    const plan = recoveryFor(entry, book)
+// 索引只看最早时间。执行时先做已到期的单独补核，再处理可能还要问模型的整句。
+// 先办队首会不断把下一条变成队首，让普通接话用掉核对其余撤回所需的额度。
+export function recoveryPlan(book: Book, now = -Infinity) {
+  let next: Exclude<ReturnType<typeof recoveryFor>, { kind: 'ordered' }> | undefined
+  for (const i of book.inbox.keys()) {
+    const plan = recoveryFor(book, i)
+    if (plan.kind === 'ordered') continue
+    if (plan.kind === 'scheduled' && plan.at <= now && plan.contactsOnly) return plan
     if (!next || (plan.kind === 'scheduled' && (next.kind === 'blocked' || plan.at < next.at)))
       next = plan
   }
@@ -68,29 +69,35 @@ export async function work(
     const text = await wake(store, owner, now, ask, clock, lookup, readPublic)
     return text ? { kind: 'contact' as const, owner, text } : undefined
   }
-  const plan = recoveryPlan(book)
+  const plan = recoveryPlan(book, now)
   if (plan?.kind !== 'scheduled' || plan.at > now) return
   const entry = book.inbox.find((e) => e.turn.id === plan.id)!
-  // 恢复信号只有一次。领取后若进程消失，五分钟后还能从存档接续一次。
-  // 接续本身不再设置期限，重做判断仍逐次扣费，不能借故障循环重试。
-  entry.recovery = {
+  // 补核在途时即使前文办完，也留五分钟给当前进程交回结果。
+  const key = plan.contactsOnly ? 'reviewRecovery' : 'recovery'
+  const leased = plan.restored || plan.contactsOnly
+  entry[key] = {
     at: now,
     attempts: plan.attempts + 1,
-    ...(plan.restored && { reclaimAt: now + 5 }),
+    ...(leased && { reclaimAt: now + 5 }),
   }
+  if (!plan.contactsOnly) delete entry.reviewRecovery
   delete entry.outage
   if (!(await store.save(owner, revision, book))) return
-  const receipt = await handleIncoming(store, book, entry.turn, now, ask, 'worker', clock)
   // 只更新原消息。即使工作进程没有返回结果，重连仍可从收件状态和已保存的回执重建。
   const id = entry.turn.id
-  if (receipt.outcome.kind !== 'invalid' && receipt.outcome.kind !== 'queued')
-    return { kind: 'receipt' as const, owner, id, text: receipt.reply }
+  if (plan.contactsOnly) {
+    if (await reviewQueued(store, book, entry, now, ask, 'reviewRecovery', clock)) return
+  } else {
+    const receipt = await handleIncoming(store, book, entry.turn, now, ask, 'recovery', clock)
+    if (receipt.outcome.kind !== 'invalid' && receipt.outcome.kind !== 'queued')
+      return { kind: 'receipt' as const, owner, id, text: receipt.reply }
+  }
   // 已返回无效判断或仍等前文，都不是进程消失。只结束自己这一轮的接续机会。
-  if (plan.restored) {
+  if (leased) {
     for (let i = 0; i < 3; i++) {
       const latest = await store.load(owner)
-      const current = latest.book.inbox.find((e) => e.turn.id === id)?.recovery
-      if (current?.attempts !== entry.recovery.attempts || current.reclaimAt === undefined) break
+      const current = latest.book.inbox.find((e) => e.turn.id === id)?.[key]
+      if (current?.attempts !== plan.attempts + 1 || current.reclaimAt === undefined) break
       delete current.reclaimAt
       if (await store.save(owner, latest.revision, latest.book)) break
       if (i === 2) throw Error('记录持续变化，未能结束本次恢复')

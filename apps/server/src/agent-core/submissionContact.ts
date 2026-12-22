@@ -44,6 +44,10 @@ export function sameContact(a: Target, b: Target) {
   return a.matterId === b.matterId && a.revision === b.revision && a.title === b.title
 }
 
+export function missingContacts(entry: Book['inbox'][number]) {
+  return entry.targets?.filter((t) => !entry.alerts?.some((c) => sameContact(c, t)))
+}
+
 const restates = /^(照旧|照常(?:提醒)?|不变)$/
 
 // 与整句办理分开。所有分句都须完整对应不同的已有约定，仅保留明确重申的那一项。

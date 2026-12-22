@@ -146,6 +146,51 @@ describe.skipIf(!local)('隔离库的约定、唤醒与回执', () => {
     expect((await store.load(owner)).book.receipts[0]?.requests).toBe(4)
     expect(await restart(evening, 'work')).toEqual(['「期末论文」做完了吗？'])
   }, 20000)
+  it('只有队尾服务恢复，两进程按到期索引合计补核一次，不处理普通对话', async () => {
+    const owner = 'priority'
+    const { store } = db
+    const seed = blank(owner)
+    seed.facts.matters.push({
+      id: 'art',
+      title: '插画练习',
+      due: null,
+      done: false,
+      remaining: null,
+    })
+    await db.seed(seed)
+    for (const item of [task, lab]) {
+      const { courseId, assignmentId } = item
+      await feed(store, item, monday, owner)
+      await feed(store, { ...sample, courseId, assignmentId }, monday, owner)
+      await feed(store, { ...coverage, courseId, read: null }, monday, owner)
+    }
+    const first = { owner, id: 'head', focus: 'art', text: '插画练习先放一放。' }
+    const last = { owner, id: 'tail', text: later }
+    const fail = async () => null
+    await receive(store, first, monday, fail)
+    await receive(store, last, monday, async () => {
+      throw new ModelUnavailable('flash', 1)
+    })
+    for (const t of [monday + 1, monday + 5]) {
+      await wake(store, owner, t)
+      await work(store, owner, t, fail)
+    }
+    const now = monday + 9
+    expect(await store.due(now, 'work')).not.toContain(owner)
+    await serviceReady(store, owner, 'flash', 1, now)
+    expect(await store.due(now, 'work')).toEqual([owner])
+    const runs = await Promise.all([restart(now, 'work'), restart(now, 'work')])
+    expect(runs.flat()).toEqual(['恢复提醒核对 ' + owner])
+    const { book } = await store.load(owner)
+    expect(book.inbox.map((e) => e.requests)).toEqual([3, 2])
+    expect(book.inbox[1]?.alerts?.map((a) => a.decision)).toEqual(['停止', '照旧'])
+    expect(book.receipts).toEqual([])
+    const answer = async () => ({ date: false, scope: 'other', follow: { kind: 'none' } })
+    await receive(store, first, now, answer)
+    await receive(store, last, now, answer)
+    expect((await store.load(owner)).book.receipts.map((r) => r.turn.id)).toEqual(['head', 'tail'])
+    await wake(store, owner, now)
+  }, 20000)
   it('队首受阻，不同进程竞争恢复另一项交代。前文补齐后回执顺序不变', async () => {
     const owner = 'separate'
     const { store } = db
