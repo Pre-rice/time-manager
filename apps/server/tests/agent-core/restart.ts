@@ -1,6 +1,7 @@
 import { checkpoint } from './checkpoint'
 import { resumeContacts, resume, wake } from '../../src/agent-core/durable'
 import { work } from '../../src/agent-core/worker'
+import { runWorker } from '../../src/agent-core/scanner'
 import { accept } from './direct'
 import { correction as contactChange, later } from './recovery'
 import { response } from './evidence'
@@ -12,7 +13,30 @@ import type { Query } from '../../src/agent-core/evidence'
 // 在新进程里只有数据库和当前时间。不得把原来的账号、定时器或消息内容传给工作进程。
 const { pool, store } = checkpoint(process.argv[2]!)
 const now = Number(process.argv[3])
-try {
+async function scan() {
+  const events: string[] = []
+  const errors: unknown[] = []
+  await runWorker(store, {
+    clock: () => now,
+    next: async () => false,
+    concurrency: 2,
+    services: (owner) => ({
+      ask: async (_, i) => {
+        if (JSON.parse(i).本人这次说 !== '插画练习先放一放。') throw Error('错误的恢复任务')
+        // 此时已经扣除请求额度，直接结束子进程，不交回判断。
+        if (process.argv[4] === 'exit') process.exit(0)
+        events.push('判断 ' + owner)
+        return { scope: 'other', date: false, follow: { kind: 'none' } }
+      },
+    }),
+    result: (r) => events.push(r.kind + ' ' + r.owner),
+    failed: (_, e) => errors.push(e),
+  })
+  if (errors.length) throw errors[0]
+  console.log(JSON.stringify(events))
+}
+
+async function replay() {
   if (process.argv[4] === 'contacts') {
     for (const owner of await store.pending()) {
       await resumeContacts(store, owner, now, async (_, i) => {
@@ -89,6 +113,11 @@ try {
     typeof m === 'string' ? [m] : m?.kind === 'contact' ? [m.text] : [],
   )
   console.log(JSON.stringify([...reads, ...contacts]))
+}
+
+try {
+  if (['scan', 'exit'].includes(process.argv[4]!)) await scan()
+  else await replay()
 } finally {
   await pool.end()
 }

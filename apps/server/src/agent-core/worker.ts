@@ -59,14 +59,15 @@ export async function work(
   now: number,
   ask: Ask,
   clock?: () => number,
-  lookup?: Lookup,
-  readPublic?: ReadPublic,
+  options: { lookup?: Lookup; readPublic?: ReadPublic } | 'recovery' = {},
 ) {
   const { revision, book } = await store.load(owner)
   if (book.facts.owner !== owner || book.state.owner !== owner || !Number.isSafeInteger(now))
     throw Error('后台账号或时钟无效')
   if ((wakeAt(book) ?? Infinity) <= now) {
-    const text = await wake(store, owner, now, ask, clock, lookup, readPublic)
+    // 索引查询后可能刚好到点。独立扫描时留给唤醒任务，避免两边同时发起查阅。
+    if (options === 'recovery') return
+    const text = await wake(store, owner, now, ask, clock, options.lookup, options.readPublic)
     return text ? { kind: 'contact' as const, owner, text } : undefined
   }
   const plan = recoveryPlan(book, now)

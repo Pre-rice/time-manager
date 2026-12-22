@@ -69,18 +69,12 @@ export async function trial(ask: Ask, text = stop.text, input = tape, initial = 
     const next = workAt(await load())
     if (next === null || next > evening + 120) break
     now = Math.max(next, now)
-    await work(
-      store,
-      stop.owner,
-      now,
-      model,
-      () => now,
-      undefined,
-      async (q) => {
+    await work(store, stop.owner, now, model, () => now, {
+      readPublic: async (q) => {
         reads++
         return readGuide(q)
       },
-    )
+    })
     if (i === 23) throw Error('后台工作未收敛')
   }
   const b = await load()

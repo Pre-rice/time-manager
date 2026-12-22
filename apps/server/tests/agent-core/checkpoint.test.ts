@@ -56,6 +56,7 @@ describe.skipIf(!local)('隔离库的约定、唤醒与回执', () => {
       ['--import', 'tsx', path, name, String(now), mode],
       { windowsHide: true },
     )
+    if (mode === 'exit' && !stdout) return []
     return JSON.parse(stdout) as string[]
   }
   it('没有人重发消息，两个新进程仅凭到期索引恢复一次并按时询问', async () => {
@@ -76,6 +77,46 @@ describe.skipIf(!local)('隔离库的约定、唤醒与回执', () => {
     expect(book.receipts).toHaveLength(1)
     expect(book.receipts[0]?.recovery?.attempts).toBe(1)
     expect(book.state.contacts).toHaveLength(1)
+  }, 20000)
+  it('判断中进程退出，两个扫描进程先履行两人的约定，再接续中断的对话', async () => {
+    const { store } = db
+    const owner = 'artist'
+    for (const account of [owner, 'reader']) {
+      const b = fresh(account)
+      b.facts.matters.push({
+        id: 'art',
+        title: '插画练习',
+        due: null,
+        done: false,
+        remaining: null,
+      })
+      await db.seed(b)
+      await receive(store, { ...message, owner: account }, monday, async () => accept)
+    }
+    const down = async () => {
+      throw new ModelUnavailable('flash', 1)
+    }
+    const art = { owner, id: 'art', focus: 'art', text: '插画练习先放一放。' }
+    await receive(store, art, monday, down)
+    for (const t of [monday + 1, monday + 5]) await work(store, owner, t, down)
+    await serviceReady(store, owner, 'flash', 1, evening - 1)
+    await restart(evening - 1, 'exit')
+    expect((await store.load(owner)).book.inbox[0]).toMatchObject({
+      requests: 4,
+      recovery: { reclaimAt: evening + 4 },
+    })
+    const race = async (t: number) =>
+      (await Promise.all([restart(t, 'scan'), restart(t, 'scan')])).flat().sort()
+    expect(await race(evening)).toEqual(['contact artist', 'contact reader'])
+    expect(await store.due(evening + 3, 'work')).toEqual([])
+    expect(await race(evening + 4)).toEqual(['receipt artist', '判断 artist'])
+    for (const account of [owner, 'reader']) {
+      const { book } = await store.load(account)
+      expect(book.state.contacts.map((c) => c.at)).toEqual([evening])
+      expect(book.state.readings).toEqual([])
+      expect(book.inbox).toEqual([])
+      expect(book.receipts.map((r) => r.requests)).toEqual(account === owner ? [1, 5] : [1])
+    }
   }, 20000)
   it('两次定时恢复已用完，服务恢复只唤醒对应账号，两个新进程合计重办一次', async () => {
     const { store } = db

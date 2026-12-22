@@ -1199,7 +1199,12 @@ export async function wake(
   lookup?: Lookup,
   readPublic?: ReadPublic,
 ): Promise<string | undefined> {
-  return runWake(store, owner, now, ask, clock, lookup, true, readPublic)
+  return runWake(store, owner, now, ask, clock, lookup, 'all', readPublic)
+}
+
+// 常规唤醒在等待服务时，只兑现已有约定。没有实际联系就不写入，保留在途判断的版本。
+export function deliverDue(store: Store, owner: string, clock: () => number) {
+  return runWake(store, owner, clock(), undefined, clock, undefined, 'due')
 }
 
 // 同一时刻先列到期约定，再附上已核对的资料。各项各记依据，一次竞争写入只返回一条消息。
@@ -1222,11 +1227,13 @@ async function runWake(
   ask: Ask | undefined,
   clock: () => number,
   lookup: Lookup | undefined,
-  canRead: boolean,
+  mode: 'all' | 'afterRead' | 'due',
   readPublic?: ReadPublic,
+  retries = 1,
 ): Promise<string | undefined> {
   const { revision, book } = await read(store, owner, now)
   // 先履行已到点的承诺。准备有自己的恢复时刻，不推进或顺延原定的回顾。
+  const canRead = mode === 'all'
   const work = canRead && nextPreparation(book)
   if (work && work.at <= now && (reviewAt(book) ?? Infinity) > now) {
     if (work.job.step.kind !== 'share') {
@@ -1254,11 +1261,11 @@ async function runWake(
     if (!check && signal) {
       if (!ask) throw new Error('未配置来源判断模型')
       if (await understand(store, revision, book, ask, now))
-        return runWake(store, owner, clock(), ask, clock, lookup, false)
+        return runWake(store, owner, clock(), ask, clock, lookup, 'afterRead')
       return
     }
     if (await investigate(store, revision, book, now, clock, lookup))
-      return runWake(store, owner, clock(), ask, clock, lookup, false)
+      return runWake(store, owner, clock(), ask, clock, lookup, 'afterRead')
     return
   }
   if (!book.prefs.allowed) return due ? verify() : undefined
@@ -1277,7 +1284,7 @@ async function runWake(
         }
       : book.facts
   const overview =
-    enabled(book, now) && !waiting.length && !signal && !due
+    mode !== 'due' && enabled(book, now) && !waiting.length && !signal && !due
       ? overviewTurn(store, revision, book, now, ask)
       : undefined
   let failure: { cause: unknown } | undefined
@@ -1308,6 +1315,7 @@ async function runWake(
           overview ? { overview: overview.decide } : 'agreements',
         )
   if (!turn) return
+  if (mode === 'due' && !turn.state.pending) return
   // 已经到点的约定不等来源响应。每次至多查一项，随后从最新事实重新回顾。
   if (due && !turn.state.pending) return verify()
   const at = clock()
@@ -1315,12 +1323,16 @@ async function runWake(
   if (overview?.lost) return
   overview?.verify(turn.state, at)
   const { state, message } = deliver(book, turn.state, facts, at)
+  if (mode === 'due' && !message) return
   book.state = state
   overview?.finish(state, at, message)
   schedule(book, at)
   const saved = await store.save(owner, overview?.revision ?? revision, book)
   if (failure) throw failure.cause
   if (saved) return message
+  // 在途回顾可能恰在约定起点交卷。只重读一次，重新核对本人此刻的授权和联系记录。
+  if (mode === 'due' && retries)
+    return runWake(store, owner, at, undefined, clock, undefined, 'due', undefined, 0)
   // 竞争失败的模拟消息不得返回。仍然到期的记录由下一轮扫描继续处理。
   return
 }

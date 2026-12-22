@@ -101,7 +101,7 @@ it.each([
   const turn = { owner, id: 'stop', conversation: 'main', text }
   await receive(store, turn, monday + 1, fail)
   for (const at of [monday + 2, monday + 6, release, evening])
-    await work(store, owner, at, fail, () => at, undefined, read)
+    await work(store, owner, at, fail, () => at, { readPublic: read })
   const book = await saved(store)
   expect(recoveryPlan(book)?.kind).toBe('blocked')
   expect(read).not.toHaveBeenCalled()
