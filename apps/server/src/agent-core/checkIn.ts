@@ -185,9 +185,11 @@ export type Outcome =
       repeat?: string
       draft?: Terms
       pause?: string
+      keeps?: string
       unresolved?: true
     }
-  | { kind: 'none' | 'date' | 'invalid' | 'denied'; reply: string }
+  | { kind: 'none'; reply: string; keeps?: string }
+  | { kind: 'date' | 'invalid' | 'denied'; reply: string }
 
 export const unclear = { kind: 'clarify', reply: '你指的是哪件事？我还没改动安排。' } as const
 const none = { kind: 'none', reply: '' } as const
@@ -519,18 +521,7 @@ function resolveChange(
       kind: 'report',
       basis: d.status,
       reply:
-        '你说「' +
-        matter.title +
-        '」已经' +
-        (d.status === 'finished' ? '做完' : '提交') +
-        '了。' +
-        (prior?.needsTime
-          ? '还没重新约时间，我暂时不会问。'
-          : prior?.questionQuote
-            ? '我还会按约定问“' + prior.questionQuote + '？”'
-            : prior?.topic === 'submitted'
-              ? '我会照原约定问你交了没有。'
-              : ''),
+        '你说「' + matter.title + '」已经' + (d.status === 'finished' ? '做完' : '提交') + '了。',
     }
   }
   if (!prefs.allowed) return { kind: 'denied', reply: '没有开启主动联系，这次没有安排询问。' }
@@ -574,6 +565,7 @@ function resolveChange(
     prior && d.kind === 'ask'
       ? ({
           kind: 'clarify',
+          keeps: prior.id,
           reply: changed
             ? '这次问的内容或停止条件有变化，要替换原约定吗？暂时保留原约定。'
             : '之前已经约好问一次了。你想改时间吗？原约定暂时保留。',
@@ -623,7 +615,7 @@ function resolveChange(
   const end = Math.min(matter.due ?? slot.end, slot.end)
   // 本人重申同一个问题和时段时，沿用已核实的约定，不创建第二次询问。
   if (prior && !prior.needsTime && prior.start === slot.start && prior.end === end)
-    return { kind: 'none', reply: '「' + matter.title + '」按原约定问一次。' }
+    return { kind: 'none', keeps: prior.id, reply: '「' + matter.title + '」按原约定问一次。' }
   if (duplicate) return duplicate
   if (slot.start >= end) return needTime('到那时已经过了截止时间。要提前问吗？')
   if (

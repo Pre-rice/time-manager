@@ -156,6 +156,71 @@ it('接续已开始，旧进程迟到的成功不能覆盖新一轮尚未办妥�
   expect(workAt(await saved(s))).toBeNull()
 })
 
+it.each([-1, 0, 1, 89, 90, 91])(
+  '服务恢复的判断在约定起点后 %i 分钟返回，回执与届时恢复一致',
+  async (offset) => {
+    const s = await blocked()
+    let minute = evening - 1
+    await ready(s, 2, minute)
+    const done = evening + offset
+    const result = await work(
+      s,
+      owner,
+      minute,
+      async () => {
+        minute = done
+        return accept
+      },
+      () => minute,
+    )
+    const b = await saved(s)
+    expect(b.receipts[0]?.at).toBe(monday)
+    expect(b.receipts[0]?.outcome.kind).toBe(offset < 0 ? 'add' : 'clarify')
+    expect(result?.text).toContain(offset < 0 ? '已安排' : '还没安排')
+    const contact = await work(s, owner, Math.max(evening, done), down)
+    expect(contact?.kind).toBe(offset < 0 ? 'contact' : undefined)
+    expect((await saved(s)).state.contacts).toHaveLength(Number(offset < 0))
+  },
+)
+
+it('写回竞争跨过时限也重新核验，不再问模型，不承诺过期询问', async () => {
+  const s = memory()
+  let minute = monday
+  const racing: Store = {
+    ...s,
+    save: async (account, version, b) => {
+      if (minute === monday && b.receipts.length) {
+        minute = evening + 90
+        return false
+      }
+      return s.save(account, version, b)
+    },
+  }
+  const ask = vi.fn(async () => accept)
+  const result = await receive(racing, message, monday, ask, () => minute)
+  expect(ask).toHaveBeenCalledTimes(1)
+  expect(result.outcome.kind).toBe('clarify')
+  expect(workAt(await saved(s))).toBeNull()
+})
+
+it('收件处理时钟倒退，保留原话和已用额度，不写成功回执', async () => {
+  const s = memory()
+  let minute = monday + 1
+  await expect(
+    receive(
+      s,
+      message,
+      monday,
+      async () => {
+        minute = monday
+        return accept
+      },
+      () => minute,
+    ),
+  ).rejects.toThrow('时间无效')
+  expect(await saved(s)).toMatchObject({ inbox: [{ requests: 1 }], receipts: [] })
+})
+
 it('恢复后仍处理后到的撤回，不复活已经错过的询问', async () => {
   for (const late of [false, true]) {
     const s = await blocked()

@@ -204,6 +204,17 @@ export function applyControls(book: Book, first: Incoming, controls: Control[]) 
   return replies.join('\n')
 }
 
+function canKeepQuestion(book: Book, q: CheckIn, now: number) {
+  return (
+    book.prefs.allowed &&
+    !q.needsTime &&
+    now < q.end &&
+    (book.facts.quietUntil ?? now) < q.end &&
+    book.facts.matters.some((m) => m.id === q.matterId && active(m, now)) &&
+    !book.state.contacts.some((c) => c.checkIn === q.id)
+  )
+}
+
 function apply(book: Book, outcome: Outcome, first: Incoming, now: number, matterId?: string) {
   const { facts, prefs } = book
   if (outcome.kind === 'propose') {
@@ -295,13 +306,9 @@ function apply(book: Book, outcome: Outcome, first: Incoming, now: number, matte
       receipt === book.receipts.at(-1) &&
       !!first.turn.conversation?.trim() &&
       first.turn.conversation === receipt.turn.conversation &&
-      (facts.quietUntil ?? now) < q.end &&
-      prefs.allowed &&
-      !q.needsTime &&
-      q.end > now &&
+      q.matterId === matterId &&
       !facts.checkIns?.some((old) => old.matterId === matterId) &&
-      facts.matters.some((m) => m.id === matterId && active(m, now)) &&
-      !book.state.contacts.some((c) => c.checkIn === q.id)
+      canKeepQuestion(book, q, now)
     facts.progress = facts.progress?.filter((p) => p.turn !== outcome.turn) ?? []
     facts.version++
     if (restore) facts.checkIns = [...(facts.checkIns ?? []), q]
@@ -591,23 +598,33 @@ async function understandTurn(
   return controls?.length ? { ...parsed, controls } : parsed
 }
 
+// 用收件时间解释“明晚”，在判断返回和重试写入时用当前时间核验能否履约。
+function processingTime(start: number, clock?: () => number) {
+  let last = start
+  return () => {
+    const at = clock?.() ?? start
+    if (!Number.isSafeInteger(at) || at < last) throw Error('收件处理时间无效')
+    last = at
+    return at
+  }
+}
+
 // 每次调用前先占额度。崩溃可能多占一次，但重发、后台与单独补核不能重复使用最后一次。
 type Attempt = 'new' | 'retry' | 'recovery'
 function metered(
   store: Store,
   turn: Turn,
-  now: number,
+  time: () => number,
   ask: Ask,
   mode: Attempt | 'reviewRecovery' | 'contacts',
   claim?: Incoming['recovery'],
-  clock?: () => number,
 ): Ask {
   let disconnected = false
   const key = mode === 'recovery' || mode === 'reviewRecovery' ? mode : undefined
   return async (system, input) => {
     if (disconnected) return null
     for (let n = 0; n < 3; n++) {
-      const minute = clock?.() ?? now
+      const minute = time()
       const { revision, book } = await read(store, turn.owner, minute)
       if (existing(book, turn)) return null
       const entry = book.inbox.find((e) => e.turn.id === turn.id)
@@ -668,7 +685,7 @@ async function reviewIncoming(
   store: Store,
   before: Book,
   entry: Incoming,
-  now: number,
+  time: () => number,
   ask: Ask,
 ): Promise<{ book: Book; draft?: Reading }> {
   const missing = missingContacts(entry)
@@ -677,7 +694,7 @@ async function reviewIncoming(
   const review = await reviewContacts(before, turn, missing, entry.at, ask)
   if (!review) return { book: before }
   for (let attempt = 0; attempt < 3; attempt++) {
-    const { revision, book } = await read(store, turn.owner, now)
+    const { revision, book } = await read(store, turn.owner, time())
     const current = book.inbox.find((r) => r.turn.id === turn.id)
     if (
       !current ||
@@ -691,7 +708,7 @@ async function reviewIncoming(
     if (reminderRemainder(turn.text, checks) === undefined) return { book }
     current.alerts = checks
     if (!missingContacts(current)?.length) delete current.reviewRecovery
-    schedule(book, now, true)
+    schedule(book, time(), true)
     if (await store.save(turn.owner, revision, book))
       return entry.alerts ? { book } : { book, draft: review.draft }
   }
@@ -699,13 +716,19 @@ async function reviewIncoming(
 }
 
 // 原话落库后进程可能退出。恢复进程可以只核对一条缺失的提醒，不用等队首的普通对话。
-export async function resumeContacts(store: Store, owner: string, now: number, ask: Ask) {
+export async function resumeContacts(
+  store: Store,
+  owner: string,
+  now: number,
+  ask: Ask,
+  clock?: () => number,
+) {
   const { book } = await read(store, owner, now)
   const pending = book.inbox.find(
     (e) => (e.requests ?? 0) < requestLimit && missingContacts(e)?.length,
   )
   if (!pending) return
-  const complete = await reviewQueued(store, book, pending, now, ask, 'contacts')
+  const complete = await reviewQueued(store, book, pending, now, ask, 'contacts', clock)
   return { id: pending.turn.id, complete }
 }
 
@@ -718,23 +741,30 @@ export async function reviewQueued(
   mode: 'contacts' | 'reviewRecovery',
   clock?: () => number,
 ) {
+  const time = processingTime(now, clock)
   const latest = await reviewIncoming(
     store,
     book,
     entry,
-    now,
-    metered(store, entry.turn, now, ask, mode, entry.reviewRecovery, clock),
+    time,
+    metered(store, entry.turn, time, ask, mode, entry.reviewRecovery),
   )
   const current = latest.book.inbox.find((e) => e.turn.id === entry.turn.id)
   return !current || !missingContacts(current)?.length
 }
 
-export async function receive(store: Store, input: Turn, now: number, ask: Ask) {
+export async function receive(
+  store: Store,
+  input: Turn,
+  now: number,
+  ask: Ask,
+  clock?: () => number,
+) {
   const turn = structuredClone(input)
   const { owner, id, text } = turn
   if (!owner.trim() || !id.trim() || !text.trim()) throw new Error('本人消息无效')
   const { book, inserted } = await enqueue(store, turn, now)
-  return handleIncoming(store, book, turn, now, ask, inserted ? 'new' : 'retry')
+  return handleIncoming(store, book, turn, now, ask, inserted ? 'new' : 'retry', clock)
 }
 
 // 仅由收件和已抢到本次恢复机会的后台调用。重发同一条在办的独立交代不多开一次判断。
@@ -742,7 +772,7 @@ export async function handleIncoming(
   store: Store,
   queued: Book,
   turn: Turn,
-  now: number,
+  start: number,
   ask: Ask,
   mode: Attempt,
   clock?: () => number,
@@ -751,8 +781,9 @@ export async function handleIncoming(
   const prior = existing(queued, turn)
   if (prior) return prior
   const entry = queued.inbox.find((r) => r.turn.id === id)!
-  ask = metered(store, turn, now, ask, mode, entry.recovery, clock)
-  let { book: before, draft } = await reviewIncoming(store, queued, entry, now, ask)
+  const time = processingTime(start, clock)
+  ask = metered(store, turn, time, ask, mode, entry.recovery)
+  let { book: before, draft } = await reviewIncoming(store, queued, entry, time, ask)
   const head = before.inbox[0]
   if (
     draft &&
@@ -761,7 +792,7 @@ export async function handleIncoming(
     head.alerts?.every((c) => c.decision === '等待')
   ) {
     // 仅补问未列出的对象。补问的分类不代表整份判断，不能据此跳过处理。
-    before = (await reviewIncoming(store, before, head, now, ask)).book
+    before = (await reviewIncoming(store, before, head, time, ask)).book
     draft = undefined
   }
   const completed = existing(before, turn)
@@ -785,7 +816,7 @@ export async function handleIncoming(
     : await understandTurn(
         before,
         first,
-        now,
+        time(),
         async (s, i) => {
           const answer = await ask(s, i)
           answers.set(JSON.stringify([s, i]), answer)
@@ -795,7 +826,7 @@ export async function handleIncoming(
       )
   const stale = () => new Error('期间记录已变化，消息仍待判断')
   for (let i = 0; i < 3; i++) {
-    const { book, revision } = await read(store, owner, now)
+    const { book, revision } = await read(store, owner, time())
     const saved = existing(book, turn)
     if (saved) return saved
     const index = book.inbox.findIndex((e) => e.turn.id === id)
@@ -842,7 +873,7 @@ export async function handleIncoming(
       const latest = await understandTurn(
         book,
         first,
-        now,
+        time(),
         async (s, i) => {
           const key = JSON.stringify([s, i])
           if (!answers.has(key)) throw stale()
@@ -852,6 +883,7 @@ export async function handleIncoming(
       )
       if (!isDeepStrictEqual(latest, decision)) throw stale()
     }
+    const now = time()
     const outcome = applicable(book, first, now, decision.outcome, decision.matterId)
     // 结构损坏和模型不可用一样，不能当成「本人没有改口」。保留队首和上轮话题，显式恢复。
     if (outcome.kind === 'invalid') {
@@ -931,6 +963,13 @@ function applicable(
       reply: '处理时已经错过原定起点，还没安排。要改个时间吗？',
       ...(outcome.kind === 'move' && { pause: outcome.question.id }),
     }
+  if ('question' in outcome && !canKeepQuestion(book, outcome.question, now))
+    return {
+      kind: 'denied',
+      reply: book.prefs.allowed
+        ? '原时段已不能询问，这次没有安排。'
+        : '没有开启主动联系，这次没有安排询问。',
+    }
   if (
     (outcome.kind === 'report' ||
       (first.progressAtArrival &&
@@ -960,6 +999,26 @@ function applicable(
       prior.turn.conversation === first.turn.conversation
     )
       return outcome
+  }
+  // 进度可以照记，是否还会问要按写回时的约定另算，不能沿用模型开始判断时的承诺。
+  if ('keeps' in outcome && outcome.keeps) {
+    const q = book.facts.checkIns?.find((q) => q.matterId === matterId && q.id === outcome.keeps)
+    if (!q || !canKeepQuestion(book, q, now))
+      return { kind: 'clarify', reply: '原来的询问已不能照办。要重新约时间吗？' }
+  }
+  if (outcome.kind === 'report') {
+    const q = book.facts.checkIns?.find((q) => q.matterId === matterId)
+    if (!q) return outcome
+    const follow = q.needsTime
+      ? '还没重新约时间，我暂时不会问。'
+      : !canKeepQuestion(book, q, now)
+        ? '原来的询问已不能照办。'
+        : q.questionQuote
+          ? '我还会按约定问“' + q.questionQuote + '？”'
+          : q.topic === 'submitted'
+            ? '我会照原约定问你交了没有。'
+            : ''
+    return { ...outcome, reply: outcome.reply + follow }
   }
   const question = outcome.kind === 'clarify' && outcome.questionFor
   if (outcome.kind !== 'timing' && outcome.kind !== 'retract' && !question) return outcome
@@ -1027,10 +1086,16 @@ export async function restoreSubmission(
 }
 
 // 由恢复进程显式处理队首。模型不可用时停止，保留原话，不在这里循环重试。
-export async function resume(store: Store, owner: string, now: number, ask: Ask) {
+export async function resume(
+  store: Store,
+  owner: string,
+  now: number,
+  ask: Ask,
+  clock?: () => number,
+) {
   const { book } = await read(store, owner, now)
   const next = book.inbox[0]
-  return next ? receive(store, next.turn, now, ask) : undefined
+  return next ? receive(store, next.turn, now, ask, clock) : undefined
 }
 
 // 一般回顾和专项约定都能唤醒。偏好文字本身不授予联系权限。

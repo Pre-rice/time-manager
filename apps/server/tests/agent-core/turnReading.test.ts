@@ -228,6 +228,24 @@ it('时间说明与当日暂停被一起摘录，后面的交代仍逐字交给�
   expect(r.alerts?.[0]).toMatchObject({ quote: pause, decision: '今天暂停', until: at(2, 0) })
 })
 
+it('收到今天暂停的判断时已跨日，保留原日界，回执说明已经过期', async () => {
+  const store = await setup(false)
+  let minute = at(1, 23, 59)
+  const r = await receive(
+    store,
+    say(pause),
+    minute,
+    async () => {
+      minute = at(2, 0)
+      return muted
+    },
+    () => minute,
+  )
+  expect(r.alerts?.[0]?.until).toBe(minute)
+  expect(r.reply).toContain('暂停时段已过')
+  expect((await saved(store)).facts.stoppedSubmissions).toBeUndefined()
+})
+
 it('跨日才恢复一条昨天的暂停，不会顺延成今天也不提醒', async () => {
   const store = await setup(false)
   await receive(store, say(pause), monday, async () => null)

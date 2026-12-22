@@ -6,6 +6,51 @@ import { accept, fresh, memory, message, monday, evening, directRequest } from '
 const { owner } = message
 const agree = async () => accept
 
+it('判断返回前关闭主动联系，不能先承诺再被调度清掉', async () => {
+  const store = memory()
+  const r = await receive(store, message, monday, async () => {
+    const { book, revision } = await store.load(owner)
+    book.prefs.allowed = false
+    await store.save(owner, revision, book)
+    return accept
+  })
+  expect(r.outcome.kind).toBe('denied')
+  expect(r.reply).toContain('没有开启主动联系')
+  expect(await store.due(evening)).toEqual([])
+})
+
+it.each([false, true])(
+  '重申原约定和自报进度都只承诺仍能兑现的询问，写回时过期 %s',
+  async (expired) => {
+    for (const report of [false, true]) {
+      const store = memory()
+      const plan = { ...accept, follow: { ...accept.follow, topic: 'submitted' } }
+      const turn = { ...message, text: '明晚问我一次交了没，我说交了就别问。' }
+      await receive(store, turn, monday, async () => plan)
+      let minute = monday + 1
+      const receipt = await receive(
+        store,
+        { ...turn, id: 'again', text: report ? '期末论文写完了。' : turn.text },
+        minute,
+        async () => {
+          minute = evening + (expired ? 90 : 89)
+          return report
+            ? { scope: 'current', date: false, follow: { kind: 'report', status: 'finished' } }
+            : plan
+        },
+        () => minute,
+      )
+      expect(receipt.reply).toContain(expired ? '已不能照办' : '原约定问')
+      if (report)
+        expect((await store.load(owner)).book.facts.progress).toMatchObject([
+          { status: 'finished', at: monday + 1 },
+        ])
+      const contact = await wake(store, owner, minute)
+      expect(!!contact).toBe(!expired)
+    }
+  },
+)
+
 it('明确钟点不能被放宽到整个晚上，说明限制，不重复问用户几点', async () => {
   for (const timeQuote of ['明晚八点整', '明晚']) {
     const store = memory()
