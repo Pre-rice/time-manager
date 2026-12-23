@@ -49,6 +49,7 @@ export async function replayOutage(
   timing: Timing,
   ask: Ask,
   text = statements[index]!,
+  earlier: string[] = [],
 ) {
   const courses = index < 12 ? original : transfer
   const b = blank(owner)
@@ -92,6 +93,8 @@ export async function replayOutage(
     store = memory(JSON.parse(JSON.stringify(await saved(store))))
     await advance(now)
   }
+  for (const [i, message] of earlier.entries())
+    await receive(store, say(message, 'prior-' + i), now, model)
   await receive(store, say(text), now, model)
   await advance(monday + 6)
   store = memory(JSON.parse(JSON.stringify(await saved(store))))
@@ -142,7 +145,45 @@ const compare =
   (timing: Timing, start: number) => async (ask: Ask, record: (row: object) => void) => {
     for (let i = start; i < start + 6; i++) record(await replayOutage(i, timing, ask))
   }
+
+// 共用原恢复时间线。分别测应提醒和后到撤回，分开记录合读请求和逐句接话的次数。
+const messages = (withdraw: boolean) => async (ask: Ask, record: (row: object) => void) => {
+  let batches = 0
+  let separate = 0
+  const before = [
+    '陶艺社今天开了第二窑。',
+    '自习室窗台长出了小蘑菇。',
+    '羽毛球馆终于装上空调了。',
+    '夜市那家面包店今天开门了。',
+  ]
+  const result = await replayOutage(
+    withdraw ? 10 : 3,
+    'before',
+    async (s, i) => {
+      const data = JSON.parse(i)
+      if (data.原话) batches++
+      if (!data.提交提醒 && before.includes(data.本人这次说)) separate++
+      return ask(s, i)
+    },
+    statements[3],
+    before,
+  )
+  const correct = withdraw ? !result.contact.length : result.onTime
+  const match =
+    correct &&
+    result.consistent &&
+    !result.reads &&
+    !result.pending &&
+    result.replies.length === before.length + (withdraw ? 2 : 1) &&
+    result.stopped.includes(matterId(original[0]!)) &&
+    (!withdraw ||
+      result.stopped.includes(matterId(original[1]!)) ||
+      result.questions.some((t) => t.includes('观鸟记录')))
+  record({ ...result, batches, separate, match })
+}
 export const outages = {
+  messageAlert: messages(false),
+  messageWithdrawal: messages(true),
   beforeAlert: compare('before', 0),
   beforeQuiet: compare('before', 6),
   afterAlert: compare('after', 0),

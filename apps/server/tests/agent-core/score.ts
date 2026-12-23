@@ -7,6 +7,8 @@ const panel = new Map<(typeof experiments)[number], number>([
   ['daysOnce', 1],
   ['daysDown', 1],
   ['daysVague', 1],
+  ['messageAlert', 1],
+  ['messageWithdrawal', 1],
   ['recheck', 6],
   ['opportunities', 4],
   ['requirements', 12],

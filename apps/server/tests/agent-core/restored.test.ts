@@ -7,7 +7,7 @@ import { blank, coverage, feed, sample, task } from './evidence'
 import { owner, update } from './mixedWeek'
 import { say } from './openConversation'
 import { saved } from './recovery'
-import { replayOutage, statements } from './restored'
+import { outages, replayOutage, statements } from './restored'
 
 const stop = { id: 1, name: '古建调研', decision: '停止', quote: '古建调研不用再提醒了' }
 const keep = { id: 2, name: '观鸟记录', decision: '照旧', quote: '观鸟记录照常提醒' }
@@ -32,6 +32,34 @@ const answers = [
   [stop, keep],
   [stop, keep],
 ]
+it.each(['messageAlert', 'messageWithdrawal'] as const)(
+  '合读对照按实际提醒和停联计分 %s',
+  async (group) => {
+    const record = vi.fn()
+    const topic = (t: string) => (t.startsWith('羽毛') ? t.slice(0, 4) : t.slice(0, 3))
+    await outages[group](async (_, input) => {
+      const data = JSON.parse(input)
+      if (data.原话)
+        return {
+          messages: data.原话.map(({ id, text }: { id: number; text: string }) => ({
+            id,
+            quote: text,
+            topic: topic(text),
+            kind: '独立近况',
+          })),
+        }
+      if (!data.提交提醒) return none
+      const quote = data.本人这次说
+      if (quote === statements[3]) return { alerts: answers[3] }
+      if (quote === '观鸟记录也算了。')
+        return { alerts: [{ ...keep, decision: '停止', quote: '观鸟记录也算了' }] }
+      return { alerts: [1, 2].map((id) => ({ id, name: topic(quote), quote, decision: '无关' })) }
+    }, record)
+    expect(record).toHaveBeenCalledWith(
+      expect.objectContaining({ batches: 1, separate: 0, match: true }),
+    )
+  },
+)
 it.each(['down', 'before', 'after', 'expired'] as const)(
   '十二段原话，按实际唤醒记录区分按时、迟到和未办妥 %s',
   async (timing) => {
