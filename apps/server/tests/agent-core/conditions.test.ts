@@ -40,6 +40,76 @@ it.each([1, 2, 8])('%i 个执行者同时看到毕业短片的空档，只有一
   expect((await store.load(owner)).book.state.contacts).toHaveLength(1)
 })
 
+it.each(['暂缓', '离线', '无效'])(
+  '邀请%s后，重启和定期回顾不重问，下一个空档仍可联系',
+  async (mode) => {
+    const data = await project()
+    data.facts.cadence = 5
+    data.state.next = evening
+    const store = memory(data)
+    const ask = vi.fn(async () => {
+      if (mode === '离线') throw Error('离线')
+      return mode === '暂缓' ? { picks: [], reason: '留到下一段' } : {}
+    })
+    const first = wake(store, owner, evening, ask)
+    if (mode === '离线') await expect(first).rejects.toThrow('离线')
+    else expect(await first).toBeUndefined()
+    const { book } = await store.load(owner)
+    book.facts.version++
+    const restarted = memory(book)
+    const later = vi.fn(choose)
+    expect(await advance(restarted, owner, evening + 1, evening + 10, later)).toEqual([])
+    expect(later).not.toHaveBeenCalled()
+    expect(await wake(restarted, owner, late, later)).toContain('毕业短片')
+    expect(later).toHaveBeenCalledOnce()
+    expect(ask).toHaveBeenCalledOnce()
+  },
+)
+
+it.each(['偏好', '空档', '工作', '约定'])('同一空档内%s改变，可以重新判断邀请', async (change) => {
+  const store = memory(await project())
+  await advance(store, owner, monday, evening - 1)
+  await wake(store, owner, evening, async () => ({ picks: [], reason: '先等等' }))
+  const { book, revision } = await store.load(owner)
+  const facts = book.facts
+  if (change === '偏好') facts.wishes.push('今晚想继续剪片子')
+  if (change === '空档') facts.windows[0]!.end += 10
+  if (change === '工作') facts.matters[0]!.remaining = [{ id: 'edit', minutes: 5 }]
+  if (change === '约定') facts.invitations![0]!.id = 'another'
+  facts.version++
+  await store.save(owner, revision, book)
+  expect(await wake(store, owner, evening + 1, choose)).toContain('毕业短片')
+})
+
+it('同一空档里刚提醒过的论文到期、本人补报进度，分别重新考虑，期间不反复问', async () => {
+  const data = await project()
+  const report = data.facts.matters[0]!
+  const due = evening + 4
+  report.due = due
+  data.facts.cadence = 1
+  data.state.contacts.push({
+    at: evening - 60,
+    startBy: evening - 10,
+    text: '还有论文',
+    subjects: [{ id: report.id, due }],
+  })
+  const store = memory(data)
+  const seen: string[] = []
+  const ask = async (_system: string, input: string) => {
+    seen.push(JSON.parse(input).最近提醒过的到期事项[0]?.进度 ?? '未到期')
+    return { picks: [], reason: '暂缓' }
+  }
+  await advance(store, owner, evening, due + 1, ask)
+  const { book, revision } = await store.load(owner)
+  book.facts.progress = [
+    { matterId: report.id, turn: 'done', at: due + 2, status: 'submitted', blocks: [] },
+  ]
+  book.facts.version++
+  await store.save(owner, revision, book)
+  await advance(store, owner, due + 2, evening + 10, ask)
+  expect(seen).toEqual(['未到期', '进度未知', expect.stringContaining('说已提交')])
+})
+
 it.each(['调用前', '调用后'])('领取空档后本人改口，%s收到的限制都能阻止旧邀请', async (when) => {
   const store = memory(await project())
   await advance(store, owner, monday, evening - 1)

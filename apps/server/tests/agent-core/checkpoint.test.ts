@@ -63,14 +63,18 @@ describe.skipIf(!local)('隔离库的约定、唤醒与回执', () => {
   it('邀请判断开始后进程退出，重启不重问。同一晚的下一个空档仍可邀请一次', async () => {
     const { store } = db
     const owner = 'invitation'
-    await db.seed(await project(owner))
-    await advance(store, owner, monday, evening - 1)
+    const data = await project(owner)
+    data.facts.cadence = 10
+    data.state.next = evening
+    await db.seed(data)
     expect(await store.due(evening)).toEqual([owner])
     await restart(evening, 'exitInvitation')
     expect(await store.due(evening)).toEqual([])
     expect(await restart(evening, 'overview')).toEqual([])
+    expect(await store.due(evening + 10)).toEqual([owner])
+    expect(await restart(evening + 10, 'overview')).toEqual([])
     expect((await store.load(owner)).book.state.contacts).toEqual([])
-    await advance(store, owner, evening + 1, late - 1)
+    await advance(store, owner, evening + 11, late - 1)
     const race = await Promise.all([restart(late, 'overview'), restart(late, 'overview')])
     expect(race.flat()).toEqual(['模拟回顾 ' + owner, expect.stringContaining('毕业短片')])
     expect((await store.load(owner)).book.state.contacts).toMatchObject([{ at: late }])

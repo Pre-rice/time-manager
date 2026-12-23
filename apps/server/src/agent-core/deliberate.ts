@@ -1,11 +1,10 @@
 import { z } from 'zod'
 import { describeSubmission } from './submission'
 import { conflicts } from './conflicts'
-import { remainingWork } from './availability'
 import type { Ask } from './agreements'
 import { blocked, startNotice, margin, type Action, type Snapshot, type State } from './actions'
 import type { Exchange } from './commitments'
-import { review, type Context, type ScheduledReview } from './review'
+import { invitationHistory, review, type Context, type ScheduledReview } from './review'
 
 // 模型选择本次回顾内的行动。时间、对象、出处和真实读取范围不接受模型回填。
 const choice = z.strictObject({
@@ -169,34 +168,23 @@ export async function deliberate(
       }))
       const choose = invitations ? decide.invitations : decide
       const plan = context.capacity.plan
-      const recent = invitations ? context.contacts.slice(-4) : context.contacts
+      const history = invitations ? invitationHistory(context) : undefined
+      const recent = history?.recent ?? context.contacts
       decision = await choose({
-        ...(invitations && {
-          最近提醒过的到期事项: snapshot.matters.flatMap((m) => {
-            if (
-              m.done ||
-              m.due === null ||
-              m.due > now ||
-              !recent.some(
-                (c) =>
-                  (c.startBy !== undefined || c.risks?.length) &&
-                  c.subjects.some((s) => s.id === m.id && s.due === m.due),
-              )
-            )
-              return []
-            const report = snapshot.progress?.find((p) => p.matterId === m.id && p.at <= now)
-            const changed = remainingWork(snapshot, m)?.some((b) => b.stage !== 'submission')
-            const status = !report
-              ? '进度未知'
-              : '本人在' +
-                time(report.at) +
-                (report.status === 'submitted'
-                  ? '说已提交'
-                  : m.submission
-                    ? '说已做完，提交情况未核实'
-                    : '说已做完') +
-                (changed ? '，另有工作待核实' : '')
-            return [{ 事项: m.title, 到期: time(m.due), 进度: status }]
+        ...(history && {
+          最近提醒过的到期事项: history.overdue.map((m) => {
+            const status =
+              m.at === undefined
+                ? '进度未知'
+                : '本人在' +
+                  time(m.at) +
+                  (m.status === 'submitted'
+                    ? '说已提交'
+                    : m.submission
+                      ? '说已做完，提交情况未核实'
+                      : '说已做完') +
+                  (m.changed ? '，另有工作待核实' : '')
+            return { 事项: m.title, 到期: time(m.due), 进度: status }
           }),
         }),
         ...(invitations &&

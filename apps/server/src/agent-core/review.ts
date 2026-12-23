@@ -2,7 +2,7 @@ import { createBusinessTimeZone } from '@tm/shared'
 import { createHash } from 'node:crypto'
 import { planSignal } from './attribution'
 import { z } from 'zod'
-import { assess } from './availability'
+import { assess, remainingWork } from './availability'
 import { conflicts } from './conflicts'
 import { currentTiming } from './timing'
 import {
@@ -296,28 +296,96 @@ async function inspectNotices(state: State, context: Context, ask?: Ask) {
 
 function includeInvitations(state: State, context: Context, actions: Action[]) {
   const { facts, now, capacity, exchange } = context
+  const candidates = []
   for (const i of facts.invitations ?? []) {
-    if ((!exchange && i.when !== 'free') || currentTiming(facts, i, now)?.firstQuote) continue
+    const timing = currentTiming(facts, i, now)
+    if ((!exchange && i.when !== 'free') || timing?.firstQuote) continue
     const slot = opportunity(facts, now, capacity, i)
     if (!slot) continue
     const action = { kind: 'invite', matterId: i.matterId, id: i.id, start: slot.start } as const
     if (blocked(state, facts, action, now, exchange ? 'conversation' : 'background')) continue
     const title = facts.matters.find((m) => m.id === i.matterId)!.title
+    const nextSlot = opportunity(facts, now, capacity, i, true)?.start
+    const evidence = invitationCondition(facts, i, now).evidence
+    // 日历余量随时间递减。用空档结束和最晚起点识别同一次机会，避免每次醒来都问。
+    candidates.push([
+      i.id,
+      i.matterId,
+      title,
+      i.step,
+      i.minutes,
+      i.until,
+      i.timeZone,
+      timing?.turn,
+      evidence,
+      slot.start + slot.freeMinutes,
+      nextSlot,
+      slot.minutesToLatestStart === undefined ? null : slot.end + slot.minutesToLatestStart,
+    ])
     actions.push(action)
     context.offers.push({
       matterId: i.matterId,
       invitation: {
         freeMinutes: slot.freeMinutes,
         until: i.until,
-        nextSlot: opportunity(facts, now, capacity, i, true)?.start,
+        nextSlot,
         minutesToLatestStart: slot.minutesToLatestStart,
-        evidence: invitationCondition(facts, i, now).evidence,
+        evidence,
       },
       // 已核实的条件只传结果。把当初协商的问句再交给模型，会让它重新裁决已生效的约定。
       agreement: i.when === 'free' ? '已同意有合适空档时主动提一次' : '仅在本人来聊时提一次',
       description: invitationText(i, slot.start, title),
     })
   }
+  return candidates
+}
+
+// 判断是否需要重新考虑和提供给模型的进度，使用同一份依据。
+export function invitationHistory({ facts, contacts, now }: Context) {
+  const recent = contacts.slice(-4)
+  const overdue = facts.matters.flatMap((m) => {
+    if (
+      m.done ||
+      m.due === null ||
+      m.due > now ||
+      !recent.some(
+        (c) =>
+          (c.startBy !== undefined || c.risks?.length) &&
+          c.subjects.some((s) => s.id === m.id && s.due === m.due),
+      )
+    )
+      return []
+    const report = facts.progress?.find((p) => p.matterId === m.id && p.at <= now)
+    const changed = remainingWork(facts, m)?.some((b) => b.stage !== 'submission')
+    return [
+      {
+        title: m.title,
+        due: m.due,
+        submission: !!m.submission,
+        at: report?.at,
+        status: report?.status,
+        changed,
+      },
+    ]
+  })
+  return { recent, overdue }
+}
+
+function invitationAttempt(context: Context, candidates: ReturnType<typeof includeInvitations>) {
+  const { facts, capacity } = context
+  const { recent, overdue } = invitationHistory(context)
+  return createHash('sha256')
+    .update(
+      JSON.stringify([
+        candidates,
+        facts.wishes,
+        capacity.jobs.map((j) => [j.matterId, j.id, j.minutes, j.due]),
+        capacity.plan.kind === 'feasible' ? capacity.plan.latestStart : null,
+        recent.map((c) => [c.at, c.startBy, c.risks, c.subjects.map((s) => [s.id, s.due])]),
+        overdue,
+      ]),
+    )
+    .digest('hex')
 }
 
 // 只对实际交给模型且经有效选择留到以后的事项记账。停用、完成和换版从有效事实重新推导。
@@ -576,15 +644,21 @@ export async function review(
       ? await inspectNotices(state, context, ask)
       : { actions: [], checks: [], findings: undefined }
   if (inspection.findings) updated.findings = inspection.findings
-  includeInvitations(state, context, inspection.actions)
+  const candidates = includeInvitations(state, context, inspection.actions)
   // 到点约定和一般回顾已经优先处理。此处只为实际可选的空档邀请领取一次判断。
-  if (
-    typeof scope === 'object' &&
-    scope.claimInvitations &&
-    context.offers.length &&
-    !(await scope.claimInvitations(updated))
-  )
-    return null
+  if (typeof scope === 'object' && scope.claimInvitations && candidates.length) {
+    const key = invitationAttempt(context, candidates)
+    if (key === state.lastInvitationAttempt)
+      return {
+        context,
+        output: undefined,
+        checks: undefined,
+        state: updated,
+        result: '相同空档已尝试判断',
+      }
+    updated.lastInvitationAttempt = key
+    if (!(await scope.claimInvitations(updated))) return null
+  }
   for (const [index, offer] of context.offers.entries()) {
     const action = inspection.actions[index]
     const key =
