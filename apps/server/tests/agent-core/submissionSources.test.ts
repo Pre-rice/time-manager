@@ -108,6 +108,28 @@ it('只有群消息约定也能提前停掉一项，不必等第一条材料到�
   expect(await wake(s, owner, monday + 1, ask)).toContain('学术写作')
 })
 
+it.each(['群消息', '教务'] as const)(
+  '本人明确继续后，%s提供的已核实时限不再等尚未办完的原话',
+  async (source) => {
+    const { store, ask } = await incident('学术写作', source === '教务')
+    expect(await wake(store, owner, monday, ask)).toContain('学术写作')
+    await receiveByScope(store, say('学术写作不要再提醒我了。'), monday + 1, async () => null)
+    const now = at(1, 20)
+    expect(await wake(store, owner, now)).toBeUndefined()
+    const form = (await inboxStatus(store, owner, now)).reminders!
+    expect(
+      await changeReminders(store, owner, form, [{ matterId: first, decision: '继续' }], now),
+    ).toBe(true)
+    const fresh = memory(JSON.parse(JSON.stringify(await saved(store))))
+    const replies = await Promise.all([1, 2].map(() => wake(fresh, owner, now)))
+    expect(replies.filter(Boolean)).toEqual([expect.stringContaining('学术写作')])
+    const b = await saved(fresh)
+    expect(b.inbox).toHaveLength(1)
+    expect(b.state.contacts.map((c) => c.subjects.map((s) => s.id))).toEqual([[first], [first]])
+    expect(b.state.readings).toEqual([])
+  },
+)
+
 it('群消息约定换版，旧追问失效且不能借旧选项改提醒', async () => {
   const store = await setup()
   const text = '期末论文提醒先停一下。'

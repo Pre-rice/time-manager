@@ -399,7 +399,7 @@ export function blocked(
   if (action.kind !== 'read') {
     const ids = 'matters' in action ? action.matters : [action.matterId]
     const limit = contactLimit(
-      action.kind === 'submission' && facts.awaitingSubmissions
+      (action.kind === 'submission' || action.kind === 'signal') && facts.awaitingSubmissions
         ? { ...facts, awaiting: facts.awaitingSubmissions }
         : facts,
       ids,
