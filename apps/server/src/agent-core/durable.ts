@@ -109,7 +109,7 @@ export type Edition = { revision: number; book: Book }
 export type Store = {
   load(owner: string): Promise<Edition>
   save(owner: string, revision: number, book: Book): Promise<boolean>
-  due(now: number, scope?: 'wake' | 'work'): Promise<string[]>
+  due(now: number, scope?: 'wake' | 'work', versions?: Map<string, number>): Promise<string[]>
   pending(): Promise<string[]>
 }
 

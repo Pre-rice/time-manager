@@ -2,12 +2,15 @@ import type { Ask } from './agreements'
 import { deliverDue, wake, type Store } from './durable'
 import type { Lookup } from './inquiry'
 import type { ReadPublic } from './preparation'
-import { work } from './worker'
+import { work, workAt } from './worker'
 
 type Result = NonNullable<Awaited<ReturnType<typeof work>>>
-type Runtime = {
+export type Runtime = {
   clock(): number
   next(): Promise<boolean>
+  ready?(): void
+  stopped?(): boolean
+  scanFailed?(scope: 'wake' | 'work', error: unknown): void
   services(owner: string): { ask: Ask; lookup?: Lookup; readPublic?: ReadPublic }
   result(value: Result): void
   failed(owner: string, error: unknown): void
@@ -20,52 +23,111 @@ export async function runWorker(store: Store, runtime: Runtime) {
   const { concurrency } = runtime
   if (!Number.isSafeInteger(concurrency) || concurrency < 1) throw Error('并发数无效')
   const clock = () => runtime.clock()
-  function lane(run: (owner: string) => Promise<Result | undefined>) {
+  let closing = false
+  function lane(
+    run: (owner: string, store: Store) => Promise<Result | undefined>,
+    mode: 'rescan' | 'deliver' = 'rescan',
+  ) {
     const active = new Map<string, Promise<void>>()
     const waiting = new Set<string>()
     function dispatch(due: Set<string>) {
       const remaining = new Set(due)
       for (const owner of waiting) if (!due.has(owner)) waiting.delete(owner)
       for (const owner of due) if (!active.has(owner)) waiting.add(owner)
+      fill(remaining)
+      return remaining
+    }
+    // 同批账号轮流占用空位。即使前一人没有到期约定、不需要写入，下一人也无需等下一轮。
+    function fill(remaining?: Set<string>) {
+      if (closing || runtime.stopped?.()) return
       for (const owner of waiting) {
         if (active.size >= concurrency) break
         waiting.delete(owner)
-        remaining.delete(owner)
-        const task = run(owner)
+        remaining?.delete(owner)
+        // 登记请求也会保存。等本次任务释放位置，再用最后一次成功写入决定是否接续。
+        let next: number | null | undefined
+        const local: Store = runtime.ready
+          ? {
+              load: (id) => store.load(id),
+              due: (...args) => store.due(...args),
+              pending: () => store.pending(),
+              async save(id, revision, book) {
+                const saved = await store.save(id, revision, book)
+                if (saved) next = workAt(book)
+                return saved
+              },
+            }
+          : store
+        const task = run(owner, local)
           .then((result) => {
             if (result) runtime.result(result)
           })
           .catch((error) => runtime.failed(owner, error))
-          .finally(() => active.delete(owner))
+          .finally(() => {
+            active.delete(owner)
+            // 只有独立履约可以逐个核对。常规任务要重查索引，避免为刚履约的人启动服务。
+            if (mode === 'deliver') fill()
+            if (
+              next !== undefined &&
+              ((mode === 'rescan' && waiting.size) || (next !== null && next <= clock()))
+            )
+              runtime.ready?.()
+          })
         active.set(owner, task)
       }
-      return remaining
     }
     return { dispatch, active }
   }
-  const reminders = lane(async (owner) => {
+  const reminders = lane(async (owner, store) => {
     const { ask, lookup, readPublic } = runtime.services(owner)
     const text = await wake(store, owner, clock(), ask, clock, lookup, readPublic)
     return text ? { kind: 'contact', owner, text } : undefined
   })
-  const immediate = lane(async (owner) => {
+  // 只记本分钟已核过且没有联系的版本。索引不提供版本时照常重读。
+  const checked = new Map<string, number>()
+  let minute: number | undefined
+  let versions = new Map<string, number>()
+  const immediate = lane(async (owner, store) => {
+    const at = minute
+    const version = versions.get(owner)
     const text = await deliverDue(store, owner, clock)
+    if (!text && version !== undefined && minute === at) checked.set(owner, version)
     return text ? { kind: 'contact', owner, text } : undefined
-  })
-  const recovery = lane(async (owner) =>
+  }, 'deliver')
+  const recovery = lane(async (owner, store) =>
     work(store, owner, clock(), runtime.services(owner).ask, clock, 'recovery'),
   )
+  async function scan(now: number, scope: 'wake' | 'work') {
+    try {
+      return new Set(await store.due(now, scope, scope === 'wake' ? versions : undefined))
+    } catch (error) {
+      if (!runtime.scanFailed) throw error
+      runtime.scanFailed(scope, error)
+      return undefined
+    }
+  }
   try {
     do {
       const now = clock()
-      const due = new Set(await store.due(now, 'wake'))
+      if (now !== minute) checked.clear()
+      minute = now
+      versions = new Map()
+      const due = await scan(now, 'wake')
+      if (runtime.stopped?.()) break
+      if (!due) continue
       // 账号的上轮回顾还没返回，或其余账号占满了并发数，仍可独立履约。
-      immediate.dispatch(reminders.dispatch(due))
-      const pending = new Set(await store.due(now, 'work'))
+      const remaining = reminders.dispatch(due)
+      for (const id of remaining)
+        if (checked.has(id) && checked.get(id) === versions.get(id)) remaining.delete(id)
+      immediate.dispatch(remaining)
+      const pending = await scan(now, 'work')
+      if (runtime.stopped?.()) break
+      if (!pending) continue
       for (const owner of due) pending.delete(owner)
       recovery.dispatch(pending)
     } while (await runtime.next())
   } finally {
+    closing = true
     await Promise.all([
       ...reminders.active.values(),
       ...immediate.active.values(),

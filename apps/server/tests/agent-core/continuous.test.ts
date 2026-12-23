@@ -1,0 +1,319 @@
+import { afterEach, expect, it, vi } from 'vitest'
+import { startWorker } from '../../src/agent-core/continuous'
+import { receive, type Store } from '../../src/agent-core/durable'
+import { accept, evening, fresh, memory, message, monday } from './direct'
+import { assessment, blank, coverage, feed, response, sample, task } from './evidence'
+
+const { owner } = message
+const options = () => ({
+  timeoutMs: 30000,
+  concurrency: 1,
+  services: () => ({ ask: async () => accept }),
+  result: vi.fn(),
+  scanFailed: vi.fn(),
+  failed: vi.fn(),
+})
+
+function at(ms: number) {
+  vi.useFakeTimers({ now: ms, toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+}
+afterEach(() => vi.useRealTimers())
+
+function accounts(all: Record<string, Store>): Store {
+  return {
+    load: (id) => all[id]!.load(id),
+    save: (id, v, b) => all[id]!.save(id, v, b),
+    async due(t, scope, versions) {
+      return (await Promise.all(Object.values(all).map((s) => s.due(t, scope, versions)))).flat()
+    },
+    async pending() {
+      return (await Promise.all(Object.values(all).map((s) => s.pending()))).flat()
+    },
+  }
+}
+
+it('二十人同一分钟要问，空出位置就接下一人，不等下一次定时检查', async () => {
+  const all: Record<string, Store> = {}
+  for (let i = 0; i < 20; i++) {
+    const id = 'student-' + i
+    all[id] = memory(fresh(id))
+    await receive(all[id], { ...message, owner: id }, monday, async () => accept)
+  }
+  at(evening * 60000 - 100)
+  const opts = options()
+  const s = accounts(all)
+  const due = vi.fn(s.due)
+  const worker = startWorker({ ...s, due }, opts)
+  await vi.advanceTimersByTimeAsync(60000)
+  await worker.stop()
+  expect(opts.failed.mock.calls).toEqual([])
+  expect(opts.result.mock.calls.map(([r]) => r.owner).sort()).toEqual(Object.keys(all).sort())
+  for (const id of Object.keys(all))
+    expect((await s.load(id)).book.state.contacts.map((c) => c.at)).toEqual([evening])
+  expect(due.mock.calls.length / 2).toBeLessThanOrEqual(30)
+})
+
+it('十九个账号等待查证，最后一人的到点询问不被拖延', async () => {
+  const all: Record<string, Store> = {}
+  for (let i = 0; i < 19; i++) {
+    const id = 'lookup-' + i
+    const s = memory(blank(id))
+    for (const event of [coverage, assessment, task]) await feed(s, event, monday, id)
+    all[id] = s
+  }
+  const last = memory()
+  await receive(last, message, monday, async () => accept)
+  all[owner] = last
+  const s = accounts(all)
+  const due = vi.fn(s.due)
+  const load = vi.fn(s.load)
+  const opts = options()
+  const calls: string[] = []
+  at(evening * 60000)
+  const worker = startWorker(
+    { ...s, due, load },
+    {
+      ...opts,
+      services: (id) => ({
+        ask: async () => null,
+        lookup: async () => {
+          calls.push(id)
+          return new Promise<never>(() => {})
+        },
+      }),
+    },
+  )
+  await vi.advanceTimersByTimeAsync(59999)
+  const sent = (await last.load(owner)).book.state.contacts.map((c) => c.at)
+  await vi.advanceTimersByTimeAsync(300001)
+  const stopping = worker.stop()
+  await vi.advanceTimersByTimeAsync(30000)
+  await stopping
+  expect(load.mock.calls.length).toBeLessThanOrEqual(160)
+  expect(due.mock.calls.length).toBeLessThanOrEqual(80)
+  expect(opts.failed.mock.calls).toEqual([])
+  expect(opts.scanFailed.mock.calls).toEqual([])
+  expect(sent).toEqual([evening])
+  expect(opts.result.mock.calls.map(([r]) => r.owner)).toEqual([owner, ...calls])
+  expect(calls).toHaveLength(13)
+  expect(new Set(calls).size).toBe(calls.length)
+})
+
+it('同一分钟已经核对过的账号，查证排队期间收到新改期也能立即提醒', async () => {
+  const a = memory(blank('other')),
+    b = memory(blank())
+  for (const event of [coverage, assessment, task]) {
+    await feed(a, event, monday, 'other')
+    await feed(b, event)
+  }
+  const opts = options()
+  const s = accounts({ other: a, [owner]: b })
+  const load = vi.fn(s.load)
+  at(monday * 60000)
+  const worker = startWorker(
+    { ...s, load },
+    {
+      ...opts,
+      services: () => ({
+        ask: async () => null,
+        lookup: () => new Promise<never>(() => {}),
+      }),
+    },
+  )
+  await vi.advanceTimersByTimeAsync(11000)
+  expect(load.mock.calls.filter(([id]) => id === owner)).toHaveLength(1)
+  expect(opts.result).not.toHaveBeenCalled()
+  await feed(b, sample)
+  await feed(b, { ...sample, revision: 2, due: monday + 60 })
+  worker.notify()
+  await vi.advanceTimersByTimeAsync(1)
+  expect(opts.result.mock.calls.map(([r]) => r.owner)).toEqual([owner])
+  expect((await b.load(owner)).book.state.contacts).toMatchObject([
+    { at: monday, text: expect.stringContaining('16:00') },
+  ])
+  const stopping = worker.stop()
+  await vi.advanceTimersByTimeAsync(30000)
+  await stopping
+  expect(opts.failed.mock.calls).toEqual([])
+  expect(opts.scanFailed.mock.calls).toEqual([])
+})
+
+it.each([false, true])('到点查询连续两次失败，恢复时重新核对期间的撤回 %s', async (cancel) => {
+  const s = memory()
+  await receive(s, message, monday, async () => accept)
+  const opts = options()
+  const error = Error('查询中断')
+  const due = vi.fn(s.due).mockRejectedValueOnce(error).mockRejectedValueOnce(error)
+  at(evening * 60000 - 1000)
+  const worker = startWorker({ ...s, due }, opts)
+  await vi.advanceTimersByTimeAsync(1000)
+  expect(opts.scanFailed.mock.calls).toEqual([
+    ['wake', error],
+    ['wake', error],
+  ])
+  if (cancel)
+    await receive(s, { ...message, id: 'cancel', text: '今晚不用问了。' }, evening, async () => ({
+      scope: 'current',
+      date: false,
+      follow: { kind: 'cancel' },
+    }))
+  for (let i = 0; i < 50; i++) worker.notify()
+  await vi.advanceTimersByTimeAsync(9999)
+  expect(due).toHaveBeenCalledTimes(2)
+  expect(opts.result).not.toHaveBeenCalled()
+  await vi.advanceTimersByTimeAsync(20001)
+  await worker.stop()
+  expect(opts.failed.mock.calls).toEqual([])
+  expect(opts.result).toHaveBeenCalledTimes(cancel ? 0 : 1)
+  expect((await s.load(owner)).book.state.contacts.map((c) => c.at)).toEqual(
+    cancel ? [] : [evening],
+  )
+  expect(vi.getTimerCount()).toBe(0)
+})
+
+it('收件索引读取失败，不重发已履行的询问，下一轮继续另一人的收件', async () => {
+  const a = memory(),
+    b = memory(fresh('other'))
+  await receive(a, message, monday, async () => accept)
+  await receive(b, { ...message, owner: 'other' }, evening - 1, async () => null)
+  const s = accounts({ [owner]: a, other: b })
+  const opts = options()
+  const error = Error('收件索引暂不可用')
+  const due = vi.fn(s.due).mockImplementationOnce(s.due).mockRejectedValueOnce(error)
+  at(evening * 60000)
+  const worker = startWorker({ ...s, due }, opts)
+  await vi.advanceTimersByTimeAsync(9999)
+  expect(opts.scanFailed.mock.calls).toEqual([['work', error]])
+  expect(opts.result.mock.calls.map(([r]) => r.owner)).toEqual([owner])
+  await vi.advanceTimersByTimeAsync(20001)
+  await worker.stop()
+  expect(opts.failed.mock.calls).toEqual([])
+  expect(opts.result.mock.calls.map(([r]) => [r.owner, r.kind])).toEqual([
+    [owner, 'contact'],
+    ['other', 'receipt'],
+  ])
+  expect((await b.load('other')).book.inbox).toEqual([])
+})
+
+it('慢查证占满常规位置，两人的约定照常履行，超时后不采纳迟到的答复', async () => {
+  const first = memory(blank())
+  const second = memory(fresh('other'))
+  for (const event of [coverage, assessment, task]) await feed(first, event)
+  const { book, revision } = await first.load(owner)
+  book.facts.matters.push({ id: 'art', title: '插画练习', due: null, remaining: null, done: false })
+  await first.save(owner, revision, book)
+  await receive(first, { ...message, focus: 'art' }, monday, async () => accept)
+  await receive(second, { ...message, owner: 'other' }, monday, async () => accept)
+  const s = accounts({ [owner]: first, other: second })
+  const calls: string[] = []
+  const opts = options()
+  const aborted = vi.fn()
+  at(evening * 60000 - 1500)
+  const worker = startWorker(s, {
+    ...opts,
+    services: (id) => ({
+      ask: async () => null,
+      lookup: async (q, signal) => {
+        calls.push(id)
+        signal.addEventListener('abort', aborted)
+        await new Promise((resolve) => setTimeout(resolve, 40000))
+        return response(q, evening)
+      },
+    }),
+  })
+  await vi.advanceTimersByTimeAsync(42000)
+  await worker.stop()
+  expect(calls).toEqual([owner])
+  expect(aborted).toHaveBeenCalledOnce()
+  expect(opts.failed.mock.calls).toEqual([])
+  for (const id of [owner, 'other']) {
+    const { book } = await s.load(id)
+    expect(book.state.contacts.filter((c) => c.checkIn).map((c) => c.at)).toEqual([evening])
+    expect(opts.result.mock.calls.filter(([r]) => r.owner === id).map(([r]) => r.text)).toEqual(
+      book.state.contacts.map((c) => c.text),
+    )
+  }
+  const school = (await first.load(owner)).book.school!
+  expect(school.attempts).toMatchObject([{ result: 'unavailable' }])
+  expect(school.samples).toEqual([])
+  expect(vi.getTimerCount()).toBe(0)
+})
+
+it('模型挂住，其他账号在有限等待后继续，迟到的判断不能写回', async () => {
+  const a = memory(),
+    b = memory(fresh('other'))
+  await receive(a, message, monday, async () => null)
+  await receive(b, { ...message, owner: 'other' }, monday, async () => null)
+  const opts = options()
+  const calls: string[] = []
+  const aborted = vi.fn()
+  at((monday + 1) * 60000)
+  const worker = startWorker(accounts({ [owner]: a, other: b }), {
+    ...opts,
+    services: (id) => ({
+      ask: async (_, __, signal) => {
+        calls.push(id)
+        if (id === owner) {
+          signal.addEventListener('abort', aborted)
+          await new Promise((resolve) => setTimeout(resolve, 45000))
+        }
+        return accept
+      },
+    }),
+  })
+  await vi.advanceTimersByTimeAsync(50000)
+  await worker.stop()
+  expect(calls).toEqual([owner, 'other'])
+  expect(aborted).toHaveBeenCalledOnce()
+  expect((await b.load('other')).book.receipts[0]?.outcome.kind).toBe('add')
+  expect((await a.load(owner)).book).toMatchObject({ receipts: [], inbox: [{ requests: 2 }] })
+  expect(opts.result.mock.calls.map(([r]) => r.owner)).toEqual(['other'])
+  expect(opts.failed.mock.calls).toEqual([
+    [owner, expect.objectContaining({ message: '后台服务响应超时' })],
+  ])
+})
+
+it('索引尚未返回时停机，不领取新任务，重新启动后仍会履约', async () => {
+  const s = memory()
+  await receive(s, message, monday, async () => accept)
+  const opts = options()
+  at(evening * 60000)
+  const worker = startWorker(s, opts)
+  await worker.stop()
+  worker.notify()
+  expect(opts.result).not.toHaveBeenCalled()
+  expect(await s.due(evening)).toEqual([owner])
+  const next = startWorker(s, opts)
+  await vi.advanceTimersByTimeAsync(1)
+  await next.stop()
+  expect(opts.result).toHaveBeenCalledOnce()
+  expect(await s.due(evening)).toEqual([])
+  expect(vi.getTimerCount()).toBe(0)
+})
+
+it('写入发生在扫描中间，重复通知合并，不能漏掉本次变化', async () => {
+  const s = memory()
+  const opts = options()
+  let scans = 0
+  at(monday * 60000)
+  const worker = startWorker(
+    {
+      ...s,
+      async due(now, scope) {
+        const found = await s.due(now, scope)
+        if (scope === 'work' && ++scans === 1) {
+          await receive(s, message, monday - 1, async () => null)
+          for (let n = 0; n < 50; n++) worker.notify()
+        }
+        return found
+      },
+    },
+    opts,
+  )
+  await vi.advanceTimersByTimeAsync(100)
+  await worker.stop()
+  expect(scans).toBe(2)
+  expect(opts.result.mock.calls.map(([r]) => r.kind)).toEqual(['receipt'])
+  expect(opts.failed.mock.calls).toEqual([])
+  expect(vi.getTimerCount()).toBe(0)
+})

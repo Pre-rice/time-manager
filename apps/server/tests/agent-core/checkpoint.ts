@@ -47,11 +47,12 @@ export function checkpoint(name: string) {
         .returning({ owner: table.owner })
       return rows.length === 1
     },
-    async due(now, scope) {
+    async due(now, scope, versions) {
       const rows = await db
-        .select({ owner: table.owner })
+        .select({ owner: table.owner, revision: table.revision })
         .from(table)
         .where(lte(scope === 'work' ? table.workAt : table.wakeAt, new Date(now * 60000)))
+      if (versions) for (const row of rows) versions.set(row.owner, row.revision)
       return rows.map((r) => r.owner)
     },
     async pending() {

@@ -53,9 +53,11 @@ export function memory(data = fresh()): Store {
       revision++
       return true
     },
-    async due(now, scope) {
+    async due(now, scope, versions) {
       const next = scope === 'work' ? workAt(data) : wakeAt(data)
-      return (next ?? Infinity) <= now ? [data.facts.owner] : []
+      if ((next ?? Infinity) > now) return []
+      versions?.set(data.facts.owner, revision)
+      return [data.facts.owner]
     },
     async pending() {
       return data.inbox.length ? [data.facts.owner] : []

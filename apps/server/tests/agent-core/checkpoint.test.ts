@@ -5,6 +5,7 @@ import { promisify } from 'node:util'
 import { beforeAll, afterAll, it, expect, vi, describe } from 'vitest'
 import { generateDrizzleJson, generateMigration } from 'drizzle-kit/api'
 import { confirmPreparation } from '../../src/agent-core/preparation'
+import { startWorker } from '../../src/agent-core/continuous'
 import { receive, wake } from '../../src/agent-core/durable'
 import { serviceReady, work } from '../../src/agent-core/worker'
 import { ModelUnavailable, recoveriesPerMinute } from '../../src/agent-core/responsibilities'
@@ -59,6 +60,100 @@ describe.skipIf(!local)('隔离库的约定、唤醒与回执', () => {
     if (mode === 'exit' && !stdout) return []
     return JSON.parse(stdout) as string[]
   }
+  it.each([false, true])(
+    '另一进程通知服务恢复，重复通知不重办，丢失时定时兜底，丢弃通知 %s',
+    async (drop) => {
+      const owner = drop ? 'missed' : 'notified'
+      const { store } = db
+      await db.seed(fresh(owner))
+      const down = async () => {
+        throw new ModelUnavailable('flash', 1)
+      }
+      await receive(store, { ...message, owner }, monday, down)
+      for (const t of [1, 5]) await work(store, owner, monday + t, down)
+      const at = monday + 9
+      const listener = await db.pool.connect()
+      await listener.query('LISTEN ' + name)
+      vi.useFakeTimers({ now: at * 60000, toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+      let start!: () => void
+      const waiting = new Promise<void>((resolve) => {
+        start = resolve
+      })
+      let finish!: () => void
+      const settled = new Promise<void>((resolve) => {
+        finish = resolve
+      })
+      const calls: string[] = []
+      const errors: unknown[] = []
+      const results: string[] = []
+      const worker = startWorker(
+        {
+          ...store,
+          async due(now, scope) {
+            const ids = await store.due(now, scope)
+            if (scope === 'work') start()
+            return ids
+          },
+        },
+        {
+          timeoutMs: 30000,
+          concurrency: 1,
+          services: (id) => ({
+            ask: async () => {
+              calls.push(id)
+              return accept
+            },
+          }),
+          result: (r) => {
+            results.push(r.kind + ' ' + r.owner)
+            finish()
+          },
+          scanFailed: (_, e) => {
+            errors.push(e)
+            finish()
+          },
+          failed: (_, e) => {
+            errors.push(e)
+            finish()
+          },
+        },
+      )
+      try {
+        await waiting
+        const noticed = new Promise<void>((resolve) =>
+          listener.once('notification', () => {
+            if (!drop) {
+              worker.notify()
+              worker.notify()
+            }
+            resolve()
+          }),
+        )
+        await restart(at, 'ready')
+        await noticed
+        if (drop) {
+          await vi.advanceTimersByTimeAsync(9999)
+          expect(calls).toEqual([])
+          await vi.advanceTimersByTimeAsync(1)
+        }
+        await settled
+        await worker.stop()
+        expect(Date.now() - at * 60000).toBe(drop ? 10000 : 0)
+        expect(errors).toEqual([])
+        expect(calls).toEqual([owner])
+        expect(results).toEqual(['receipt ' + owner])
+        const { book } = await store.load(owner)
+        expect(book.receipts.map((r) => r.requests)).toEqual([4])
+        expect(book.inbox).toEqual([])
+        expect(await wake(store, owner, evening)).toContain('做完了吗')
+      } finally {
+        await worker.stop()
+        vi.useRealTimers()
+        listener.release(true)
+      }
+    },
+    20000,
+  )
   it('没有人重发消息，两个新进程仅凭到期索引恢复一次并按时询问', async () => {
     const owner = 'worker'
     const { store } = db

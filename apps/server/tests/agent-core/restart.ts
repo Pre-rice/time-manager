@@ -1,6 +1,6 @@
 import { checkpoint } from './checkpoint'
 import { resumeContacts, resume, wake } from '../../src/agent-core/durable'
-import { work } from '../../src/agent-core/worker'
+import { work, serviceReady } from '../../src/agent-core/worker'
 import { runWorker } from '../../src/agent-core/scanner'
 import { accept } from './direct'
 import { correction as contactChange, later } from './recovery'
@@ -116,7 +116,13 @@ async function replay() {
 }
 
 try {
-  if (['scan', 'exit'].includes(process.argv[4]!)) await scan()
+  if (process.argv[4] === 'ready') {
+    for (const owner of await store.pending()) {
+      if (await serviceReady(store, owner, 'flash', 1, now))
+        await pool.query("select pg_notify($1, '')", [process.argv[2]])
+    }
+    console.log('[]')
+  } else if (['scan', 'exit'].includes(process.argv[4]!)) await scan()
   else await replay()
 } finally {
   await pool.end()
