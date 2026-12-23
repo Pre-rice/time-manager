@@ -1,6 +1,8 @@
+import { isDeepStrictEqual } from 'node:util'
 import type { Ask } from '../../src/agent-core/agreements'
+import { receiveByScope } from '../../src/agent-core/durable'
 import { matterId } from '../../src/agent-core/evidence'
-import { original, replayOutage } from './restored'
+import { before, original, replayOutage } from './restored'
 
 const candidates = [
   '观鸟记录不用提醒了。',
@@ -139,7 +141,7 @@ export const comparisons = [
 
 const ids = original.map(matterId)
 const number = (id: string) => ids.indexOf(id) + 1
-export function measure(row: Awaited<ReturnType<typeof replayOutage>>) {
+export function measure(row: Awaited<ReturnType<typeof replayOutage>>, count = 1) {
   const sent = row.deliveries.flatMap((d) => d.subjects.map(number))
   return {
     sent,
@@ -150,7 +152,38 @@ export function measure(row: Awaited<ReturnType<typeof replayOutage>>) {
     paused: row.changes.filter((c) => c.until !== undefined).map((c) => number(c.matterId)),
     waiting: row.waiting.map(number),
     questions: row.clarify,
-    closed: row.pending === 0 && row.replies.length === 1,
+    closed: row.pending === 0 && row.replies.length === count,
     requests: row.faults + row.decisions.length,
   }
+}
+// 两组沿用同一条故障时间线。模型只读合成原话和当时的提醒名称，不提供参考标注。
+type Case = { text: string; sent: number[]; stopped: number[]; earlier?: string[] }
+const run = (cases: Case[]) => async (ask: Ask, record: (row: object) => void) => {
+  for (const { text, sent, stopped, earlier = [] } of cases) {
+    const row = await replayOutage(0, 'before', ask, text, earlier, receiveByScope)
+    const { requests, ...actual } = measure(row, earlier.length + 1)
+    const expected = {
+      sent,
+      onTime: sent,
+      stopped,
+      paused: [],
+      waiting: [],
+      questions: 0,
+      closed: true,
+    }
+    const match = row.consistent && !row.reads && isDeepStrictEqual(actual, expected)
+    record({ ...row, actual, expected, requests, match })
+  }
+}
+export const reminderExperiments = {
+  reminderScope: run([
+    { text: '观鸟记录之外的提醒都取消。', sent: [2], stopped: [1] },
+    { text: '我没说观鸟记录不用提醒了。', sent: [1, 2], stopped: [] },
+    { text: '这两份的提交提醒一起关掉。', sent: [], stopped: [1, 2] },
+    { text: '雨到现在都没停。', sent: [1, 2], stopped: [] },
+    { text: '请把观鸟记录的提醒关掉。', sent: [1], stopped: [2] },
+  ]),
+  reminderQueue: run([
+    { text: '除了观鸟记录其他的都别再提醒我了。', earlier: before, sent: [2], stopped: [1] },
+  ]),
 }

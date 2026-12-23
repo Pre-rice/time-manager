@@ -1,0 +1,143 @@
+import { expect, it } from 'vitest'
+import type { Ask } from '../../src/agent-core/agreements'
+import { receiveByScope } from '../../src/agent-core/durable'
+import { ModelUnavailable } from '../../src/agent-core/responsibilities'
+import { serviceReady, work } from '../../src/agent-core/worker'
+import { memory, monday } from './direct'
+import { owner } from './mixedWeek'
+import { say } from './openConversation'
+import { saved } from './recovery'
+import { before, courseStore, replayOutage } from './restored'
+import { none, reminderExperiments } from './reminderCases'
+import { score } from './score'
+
+const except = '除了观鸟记录其他的都别再提醒我了。'
+function result(text: string, verify: boolean) {
+  const changed = text === except
+  if (verify)
+    return {
+      items: [
+        { id: 1, effect: changed ? '停止' : '无变更' },
+        { id: 2, effect: '无变更' },
+      ],
+    }
+  return {
+    parts: [
+      changed
+        ? {
+            quote: text,
+            voice: '本人要求',
+            action: '停止',
+            scope: '全部',
+            except: [2],
+            duration: '持续',
+          }
+        : { quote: text, voice: '陈述' },
+    ],
+  }
+}
+type Line = { index: number; text: string }
+const model: Ask = async (system, input) => {
+  const data = JSON.parse(input)
+  if (data.消息)
+    return {
+      rows: data.消息.map((l: Line) => ({
+        ...l,
+        result: result(l.text, system.includes('逐一判断')),
+      })),
+    }
+  if (data.约定) return result(data.本人原话, false)
+  if (data.提醒清单) return result(data.原话, true)
+  return none
+}
+
+it('同一场故障恢复后按原消息结清。两次合读均按一次请求记账', async () => {
+  const rows: object[] = []
+  await reminderExperiments.reminderQueue(model, (r) => rows.push(r))
+  expect(score('reminderQueue', rows)).toMatchObject({ passed: 1, unreached: 0 })
+  expect(rows[0]).toMatchObject({ decisions: expect.any(Array), onTime: true, match: true })
+  const row = await replayOutage(0, 'before', model, except, before, receiveByScope)
+  expect(row.decisions).toHaveLength(8)
+  expect(row.decisions.filter((d) => d && typeof d === 'object' && 'rows' in d)).toHaveLength(2)
+})
+
+it('跨场景沿用同一错误理解，分数必须暴露误发、误停和漏报', async () => {
+  const rows: object[] = []
+  await reminderExperiments.reminderScope(model, (r) => rows.push(r))
+  expect(score('reminderScope', rows)).toMatchObject({ passed: 2, failed: 3, unreached: 0 })
+  expect(rows[2]).toMatchObject({
+    match: false,
+    actual: { sent: [1, 2], stopped: [], closed: true },
+  })
+})
+
+async function pending() {
+  const { store } = await courseStore()
+  for (const [i, text] of [before[0]!, before[1]!, except].entries()) {
+    await receiveByScope(store, say(text, 'm' + i), monday, async () => {
+      throw new ModelUnavailable('flash', 1)
+    })
+  }
+  await serviceReady(store, owner, 'flash', 1, monday)
+  return store
+}
+
+it('两个进程只能领取一次。写回时有效的撤回不受同批另一行坏判断牵连', async () => {
+  const store = await pending()
+  let starts = 0
+  const damaged: Ask = async (s, i) => {
+    starts++
+    const answer = (await model(s, i)) as { rows: { result: unknown }[] }
+    answer.rows[0]!.result = null
+    return answer
+  }
+  await Promise.all([1, 2].map(() => work(store, owner, monday, damaged)))
+  const book = await saved(store)
+  expect(starts).toBe(2)
+  expect(book.retryMinutes).toHaveLength(2)
+  expect(book.inbox.map((e) => e.requests)).toEqual([1, 3, 3])
+  expect(book.inbox.map((e) => e.alerts?.map((a) => a.decision))).toEqual([
+    undefined,
+    undefined,
+    ['停止', '照旧'],
+  ])
+  const fresh = memory(JSON.parse(JSON.stringify(book)))
+  await work(fresh, owner, monday + 1, model)
+  expect((await saved(fresh)).inbox[1]!.alerts?.map((a) => a.decision)).toEqual(['照旧', '照旧'])
+})
+
+it('第二轮原文与编号错位时不写回整批。后续单独核对，不反复合读', async () => {
+  const store = await pending()
+  let calls = 0
+  await work(store, owner, monday, async (s, i) => {
+    const answer = (await model(s, i)) as { rows: Line[] }
+    if (++calls === 2) answer.rows[1]!.text = answer.rows[0]!.text
+    return answer
+  })
+  const book = await saved(store)
+  expect(book.inbox.every((e) => !e.alerts && !e.reviewRecovery)).toBe(true)
+  const fresh = memory(book)
+  const single: Ask = async (s, i) => {
+    expect(JSON.parse(i).消息).toBeUndefined()
+    return model(s, i)
+  }
+  await work(fresh, owner, monday + 1, single)
+  await work(fresh, owner, monday + 1, single)
+  expect((await saved(fresh)).inbox[2]!.alerts?.[0]?.decision).toBe('停止')
+})
+
+it('第二轮服务再次中断，所有参与的收件都记住新故障，恢复后仍可办理', async () => {
+  const store = await pending()
+  let calls = 0
+  await work(store, owner, monday, async (s, i) => {
+    if (++calls === 2) throw new ModelUnavailable('flash', 2)
+    return model(s, i)
+  })
+  const book = await saved(store)
+  expect(book.inbox.map((e) => e.outage?.epoch)).toEqual([1, 2, 2])
+  expect(book.inbox.every((e) => !e.alerts)).toBe(true)
+  const fresh = memory(book)
+  await serviceReady(fresh, owner, 'flash', 2, monday + 1)
+  await work(fresh, owner, monday + 1, model)
+  expect((await saved(fresh)).inbox[2]!.alerts?.[0]?.decision).toBe('停止')
+})

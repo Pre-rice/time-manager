@@ -1,8 +1,9 @@
+import { isDeepStrictEqual } from 'node:util'
 import type { Ask } from './agreements'
 import type { Lookup } from './inquiry'
 import type { ReadPublic } from './preparation'
 import { handleIncoming, read, reviewQueued, wake, wakeAt, type Store, type Book } from './durable'
-import { recoveryFor } from './responsibilities'
+import { recoveryFor, requestLimit } from './responsibilities'
 import { inboxStatus } from './handoff'
 
 // 只由可信的服务监测端写入该账号已恢复到的故障序号。更新索引，不直接执行任何交代。
@@ -51,6 +52,45 @@ export function workAt(book: Book) {
   return plan?.kind === 'scheduled' ? Math.min(next ?? Infinity, plan.at) : next
 }
 
+// 只合读同次服务恢复中尚未补核、共用同一份名单的短消息。队首继续单独按序办理。
+function companions(book: Book, first: Book['inbox'][number], now: number) {
+  const peers: Book['inbox'] = []
+  if (
+    !first.reminderPlan ||
+    first.alerts ||
+    !first.targets ||
+    first.targets.length > 4 ||
+    first.reviewRecovery ||
+    first.turn.text.length > 96 ||
+    (first.requests ?? 0) + 2 > requestLimit
+  )
+    return peers
+  const start = book.inbox.indexOf(first)
+  for (let i = start + 1; i < Math.min(book.inbox.length, start + 6); i++) {
+    const e = book.inbox[i]!
+    const plan = recoveryFor(book, i)
+    if (
+      plan.kind !== 'scheduled' ||
+      !plan.contactsOnly ||
+      !plan.restored ||
+      plan.at > now ||
+      e.reviewRecovery ||
+      e.alerts ||
+      e.turn.owner !== first.turn.owner ||
+      e.turn.conversation !== first.turn.conversation ||
+      e.outage?.service !== first.outage?.service ||
+      e.outage?.epoch !== first.outage?.epoch ||
+      e.turn.text.length > 96 ||
+      (e.requests ?? 0) + 2 > requestLimit ||
+      !isDeepStrictEqual(e.reminderPlan, first.reminderPlan) ||
+      !isDeepStrictEqual(e.targets, first.targets)
+    )
+      break
+    peers.push(e)
+  }
+  return peers
+}
+
 // 每次扫描只做一件事。已到点的约定优先，恢复不能占用其执行窗口。
 // 在模型请求前以版本条件登记尝试，竞争失败的进程和崩溃后重启的进程不会再用同一次额度。
 export async function work(
@@ -76,6 +116,7 @@ export async function work(
   // 补核在途时即使前文办完，也留五分钟给当前进程交回结果。
   const key = plan.contactsOnly ? 'reviewRecovery' : 'recovery'
   const leased = plan.restored || plan.contactsOnly
+  const peers = plan.contactsOnly && plan.restored ? companions(book, entry, now) : []
   entry[key] = {
     at: now,
     attempts: plan.attempts + 1,
@@ -83,11 +124,15 @@ export async function work(
   }
   if (!plan.contactsOnly) delete entry.reviewRecovery
   delete entry.outage
+  for (const peer of peers) {
+    peer.reviewRecovery = { ...entry.reviewRecovery! }
+    delete peer.outage
+  }
   if (!(await store.save(owner, revision, book))) return
   // 只更新原消息。即使工作进程没有返回结果，重连仍可从收件状态和已保存的回执重建。
   const id = entry.turn.id
   if (plan.contactsOnly) {
-    if (await reviewQueued(store, book, entry, now, ask, 'reviewRecovery', clock)) return
+    if (await reviewQueued(store, book, entry, now, ask, 'reviewRecovery', clock, peers)) return
   } else {
     const receipt = await handleIncoming(store, book, entry.turn, now, ask, 'recovery', clock)
     if (receipt.outcome.kind !== 'invalid' && receipt.outcome.kind !== 'queued')

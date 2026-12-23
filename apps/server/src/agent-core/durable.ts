@@ -33,7 +33,7 @@ import {
   type Target,
 } from './submissionContact'
 import { currentReading, skipMandates, isChat, pendingScope, type Reading } from './turnReading'
-import { readReminderDecision } from './reminderDecisions'
+import { readReminderBatch, readReminderDecision } from './reminderDecisions'
 import {
   conversationBatch,
   independentStatement,
@@ -640,6 +640,7 @@ function metered(
   ask: Ask,
   mode: Attempt | 'reviewRecovery' | 'contacts',
   claim?: Incoming['recovery'],
+  peers: Incoming[] = [],
 ): (system: string, input: string, batch?: Incoming[]) => Promise<unknown> {
   let disconnected = false
   const key = mode === 'recovery' || mode === 'reviewRecovery' ? mode : undefined
@@ -681,6 +682,18 @@ function metered(
           if (member !== entry) member.requests = (member.requests ?? 0) + 1
         }
       }
+      // 合读提醒也逐句占额度。其他进程已接手其中一句时，不再发起下一次整批请求。
+      for (const peer of peers) {
+        const member = book.inbox.find((e) => e.turn.id === peer.turn.id)
+        if (
+          !member ||
+          !isDeepStrictEqual(member.reviewRecovery, claim) ||
+          member.alerts ||
+          (member.requests ?? 0) >= requestLimit
+        )
+          return null
+        member.requests = (member.requests ?? 0) + 1
+      }
       const request = (entry.requests ?? 0) + 1
       entry.requests = request
       // 手动单独补核不能替整句消费服务恢复机会。
@@ -701,6 +714,13 @@ function metered(
           if (current?.requests !== request || (key && current[key]?.attempts !== claim?.attempts))
             return null
           current.outage = { service: error.service, epoch: error.epoch, at: minute }
+          for (const peer of peers) {
+            const member = latest.book.inbox.find((e) => e.turn.id === peer.turn.id)
+            if (member && isDeepStrictEqual(member.reviewRecovery, claim) && !member.alerts) {
+              member.outage = current.outage
+              delete member.reviewRecovery
+            }
+          }
           if (await store.save(turn.owner, latest.revision, latest.book)) return null
         }
         throw Error('记录持续变化，未能登记服务中断')
@@ -780,15 +800,45 @@ export async function reviewQueued(
   ask: Ask,
   mode: 'contacts' | 'reviewRecovery',
   clock?: () => number,
+  peers: Incoming[] = [],
 ) {
   const time = processingTime(now, clock)
-  const latest = await reviewIncoming(
-    store,
-    book,
-    entry,
-    time,
-    metered(store, entry.turn, time, ask, mode, entry.reviewRecovery),
-  )
+  const request = metered(store, entry.turn, time, ask, mode, entry.reviewRecovery, peers)
+  if (peers.length) {
+    const group = [entry, ...peers]
+    const results = await readReminderBatch(
+      group.map((e) => e.turn.text),
+      entry.targets!,
+      entry.reminderPlan!.dayEnd,
+      request,
+    )
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const { book: latest, revision } = await read(store, entry.turn.owner, time())
+      for (const [i, prior] of group.entries()) {
+        const member = latest.inbox.find((e) => e.turn.id === prior.turn.id)
+        if (
+          !member ||
+          !isDeepStrictEqual(member.reviewRecovery, prior.reviewRecovery) ||
+          member.alerts
+        )
+          continue
+        const result = results?.[i]
+        if (result) {
+          member.alerts = result.checks
+          member.reminderPlan!.rest = result.rest
+        }
+        // 不完整的行回到单句补核。没有新的中断，不能反复合读。
+        delete member.reviewRecovery
+      }
+      schedule(latest, time(), true)
+      if (await store.save(entry.turn.owner, revision, latest)) {
+        const current = latest.inbox.find((e) => e.turn.id === entry.turn.id)
+        return !current || !missingContacts(current)?.length
+      }
+    }
+    throw Error('记录持续变化，整批提醒仍待核对')
+  }
+  const latest = await reviewIncoming(store, book, entry, time, request)
   const current = latest.book.inbox.find((e) => e.turn.id === entry.turn.id)
   return !current || !missingContacts(current)?.length
 }

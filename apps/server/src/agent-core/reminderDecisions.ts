@@ -75,14 +75,8 @@ const check = z.strictObject({
 })
 
 // 按分段边界交还尚待办理的原话。不能按约定数重复扣除同一句，也不拼接中间被隔开的两段话。
-export async function readReminderDecision(
-  text: string,
-  targets: Target[],
-  dayEnd: number,
-  ask: Ask,
-) {
-  const input = { 本人原话: text, 约定: targets.map(({ title }, i) => ({ id: i + 1, title })) }
-  const parts = answer.safeParse(await ask(instruction, JSON.stringify(input))).data?.parts
+function parse(text: string, count: number, value: unknown) {
+  const parts = answer.safeParse(value).data?.parts
   if (!parts || parts.map((p) => p.quote).join('') !== text) return
   let rest = ''
   for (const [i, p] of parts.entries()) {
@@ -92,17 +86,19 @@ export async function readReminderDecision(
       rest += p.quote
     }
   }
-  const decisions = decideReminders(targets.length, parts)
+  const decisions = decideReminders(count, parts)
   if (!decisions) return
-  const verified = check.safeParse(
-    await ask(
-      checkInstruction,
-      JSON.stringify({
-        原话: text,
-        提醒清单: input.约定,
-      }),
-    ),
-  ).data?.items
+  return { decisions, rest, parts, text }
+}
+
+function reconcile(
+  targets: Target[],
+  dayEnd: number,
+  reading: NonNullable<ReturnType<typeof parse>>,
+  value: unknown,
+) {
+  const { decisions, rest, parts, text } = reading
+  const verified = check.safeParse(value).data?.items
   if (!verified || verified.length !== targets.length || verified.some((v, i) => v.id !== i + 1))
     return
   const checks = targets.map((target, i): ContactReview => {
@@ -123,4 +119,60 @@ export async function readReminderDecision(
     }
   })
   return { checks, rest }
+}
+
+const numbered = (targets: Target[]) => targets.map(({ title }, i) => ({ id: i + 1, title }))
+
+export async function readReminderDecision(
+  text: string,
+  targets: Target[],
+  dayEnd: number,
+  ask: Ask,
+) {
+  const titles = numbered(targets)
+  const reading = parse(
+    text,
+    targets.length,
+    await ask(instruction, JSON.stringify({ 本人原话: text, 约定: titles })),
+  )
+  if (!reading) return
+  return reconcile(
+    targets,
+    dayEnd,
+    reading,
+    await ask(checkInstruction, JSON.stringify({ 原话: text, 提醒清单: titles })),
+  )
+}
+
+// 恢复时共用传输和提醒名单。两轮都要能用编号和完整原文定位，不能串到相邻的消息。
+const batchInstruction = `\n这次有多条原话，独立判断每条，不用其他行补全指代。按行号输出 {"rows":[{"index":原行号,"text":"逐字原文","result":该行的完整判断对象}]}。不要省略行。`
+const batch = z.strictObject({
+  rows: z.array(z.strictObject({ index: z.number().int(), text: z.string(), result: z.unknown() })),
+})
+export async function readReminderBatch(
+  texts: string[],
+  targets: Target[],
+  dayEnd: number,
+  ask: Ask,
+) {
+  const input = JSON.stringify({
+    约定: numbered(targets),
+    消息: texts.map((text, i) => ({ index: i + 1, text })),
+  })
+  async function rows(system: string) {
+    const result = batch.safeParse(await ask(system + batchInstruction, input)).data?.rows
+    if (
+      !result ||
+      result.length !== texts.length ||
+      result.some((r, i) => r.index !== i + 1 || r.text !== texts[i])
+    )
+      return
+    return result.map((r) => r.result)
+  }
+  const first = await rows(instruction)
+  if (!first) return
+  const readings = texts.map((text, i) => parse(text, targets.length, first[i]))
+  if (!readings.some(Boolean)) return
+  const second = await rows(checkInstruction)
+  return second && readings.map((r, i) => r && reconcile(targets, dayEnd, r, second[i]))
 }

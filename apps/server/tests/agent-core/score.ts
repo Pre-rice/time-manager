@@ -10,6 +10,8 @@ const panel = new Map<(typeof experiments)[number], number>([
   ['messageAlert', 1],
   ['messageWithdrawal', 1],
   ['intentReview', 12],
+  ['reminderScope', 5],
+  ['reminderQueue', 1],
   ['recheck', 6],
   ['opportunities', 4],
   ['requirements', 12],

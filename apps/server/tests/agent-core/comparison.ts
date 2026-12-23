@@ -41,12 +41,14 @@ import { campus } from './campus'
 import { acceptance } from './acceptance'
 import { outages } from './restored'
 import { intentReview } from './intentReview'
+import { reminderExperiments } from './reminderCases'
 import { independentChecks, questionJourneys, questionTransfer } from './independent'
 
 const openGroup =
   (group: number) => (ask: Parameters<typeof openConversation>[0], record: (row: object) => void) =>
     openConversation(ask, record, group)
 const scenarios = {
+  ...reminderExperiments,
   intentReview,
   ...outages,
   independentChecks,
@@ -268,6 +270,7 @@ export async function compare(
     thinking ||
     Object.hasOwn(acceptance, experiment) ||
     Object.hasOwn(outages, experiment) ||
+    Object.hasOwn(reminderExperiments, experiment) ||
     experiment === 'intentReview' ||
     experiment.startsWith('recovery') ||
     experiment.startsWith('campus') ||
