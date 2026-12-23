@@ -198,6 +198,80 @@ it('收件后换版，不能把原来第二项换成另一门课', async () => {
   expect(await delivered(s)).toMatchObject({ stopped: [], waiting: [], sent: [1, 2, 3] })
 })
 
+for (const scope of ['全部', [1, 2, 3]] as const) {
+  const group = scope === '全部' ? scope : [...scope]
+  it.each(['生态学的观鸟记录关掉。', '古建调研以后别提醒。', ambiguous, '古建调研之外都停掉。'])(
+    '两次都误扩成整组时不能擅自停联 ' + JSON.stringify(group) + ' %s',
+    async (text) => {
+      const s = await threeCourses()
+      await receiveByScope(
+        s,
+        say(text),
+        monday,
+        agree([change(text, group)], Array(3).fill('停止')),
+      )
+      expect(await delivered(s)).toMatchObject({ stopped: [], waiting: [1, 2, 3], sent: [] })
+    },
+  )
+  it.each([
+    { text: '三门都别催了。', except: [], stopped: [1, 2, 3], waiting: [], sent: [] },
+    {
+      text: '建筑史、生态学、动物学三门都关掉。',
+      except: [],
+      stopped: [1, 2, 3],
+      waiting: [],
+      sent: [],
+    },
+    {
+      text: '除了生态学的观鸟记录，其他都关掉。',
+      except: [2],
+      stopped: [1, 3],
+      waiting: [],
+      sent: [2],
+    },
+    { text: '除了观鸟记录，其他都关掉。', except: [2], stopped: [1], waiting: [2, 3], sent: [] },
+  ])(
+    '整组使用同一套点名和例外依据 ' + JSON.stringify(group) + ' $text',
+    async ({ text, except, stopped, waiting, sent }) => {
+      const s = await threeCourses()
+      await receiveByScope(
+        s,
+        say(text),
+        monday,
+        agree(
+          [{ ...change(text, group), except }],
+          [1, 2, 3].map((id) => (except.includes(id) ? '无变更' : '停止')),
+        ),
+      )
+      expect(await delivered(s)).toMatchObject({ stopped, waiting, sent })
+    },
+  )
+}
+
+it('两次都漏读另一个点名的对象时，不能放行被遗漏的作业', async () => {
+  const s = await threeCourses()
+  const text = '生态学和建筑史都关掉。'
+  await receiveByScope(
+    s,
+    say(text),
+    monday,
+    agree([change(text, [2])], ['无变更', '停止', '无变更']),
+  )
+  expect(await delivered(s)).toMatchObject({ waiting: [1, 2], stopped: [], sent: [3] })
+})
+
+it('追问后把选项误解为完整名单，不能擅自变更选项外的作业', async () => {
+  const s = await asking()
+  const text = '都关掉。'
+  await receiveByScope(
+    s,
+    say(text, 'answer'),
+    monday + 1,
+    agree([change(text, '全部')], Array(3).fill('停止')),
+  )
+  expect(await delivered(s)).toMatchObject({ waiting: [1], stopped: [2, 3], sent: [] })
+})
+
 it('例外也必须能定位，不能借另一段里的课名替本人选一门', async () => {
   const s = await threeCourses()
   const a = '生态学我今天没去。'

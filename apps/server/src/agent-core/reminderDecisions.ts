@@ -150,9 +150,28 @@ function unresolvedNames(plan: ReminderPlan, parts: ReminderPart[]) {
     if (!('action' in p)) continue
     const mentioned = (term: string) => !!term && p.quote.includes(term)
     const named = names.flatMap((n, j) => (mentioned(n.task) || mentioned(n.course) ? [j] : []))
-    const full = Array.isArray(p.scope) && p.scope.length === names.length && !named.length
-    const references = new Set([...(Array.isArray(p.scope) && !full ? p.scope : []), ...p.except])
-    if ((!Array.isArray(p.scope) || full) && question)
+    // 枚举所有编号和“全部”等价。仅点名了部分对象时，要么是有据可查的例外，
+    // 要么逐项核对。不能因两次都读成“全部”就把其余作业一起改掉。
+    const scope = Array.isArray(p.scope) ? p.scope : undefined
+    const group = !scope || scope.length === names.length
+    const coversNames = (ids: number[]) => {
+      const selected = ids.map((id) => names[id - 1]!)
+      return named.every((i) => {
+        const { course, task } = names[i]!
+        return (
+          (!mentioned(course) || selected.some((e) => e.course === course)) &&
+          (!mentioned(task) || selected.some((e) => e.task === task))
+        )
+      })
+    }
+    if (!group && !coversNames(scope)) {
+      for (const i of named) uncertain.add(i)
+      for (const id of scope) uncertain.add(id - 1)
+      continue
+    }
+    const collective = group && coversNames(p.except)
+    const references = collective ? p.except : (scope ?? names.map((_, i) => i + 1))
+    if (collective && question)
       for (let j = question.count; j < names.length; j++)
         if (!p.except.includes(j + 1)) uncertain.add(j)
     for (const id of references) {
