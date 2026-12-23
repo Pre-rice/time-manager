@@ -273,6 +273,7 @@ export async function compare(
     Object.hasOwn(acceptance, experiment) ||
     Object.hasOwn(outages, experiment) ||
     Object.hasOwn(reminderExperiments, experiment) ||
+    experiment === 'reminderClarification' ||
     experiment === 'intentReview' ||
     experiment.startsWith('recovery') ||
     experiment.startsWith('campus') ||

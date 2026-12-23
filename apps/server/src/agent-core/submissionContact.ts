@@ -144,8 +144,17 @@ export function changesReminder(c: ContactReview) {
   )
 }
 
+export const reminderPrompt =
+  '哪些要继续提醒？可以直接选编号，也可以说今天暂停或以后停止。没选的先等你决定。'
+
 // 普通对话处理完不代表每项提醒都已说清。暂缓单独保存，只有本人明确维持或停止才能结清。
-export function commitContacts(book: Book, turn: Turn, now: number, checks: ContactReview[] = []) {
+export function commitContacts(
+  book: Book,
+  turn: Turn,
+  now: number,
+  checks: ContactReview[] = [],
+  numbered = false,
+) {
   const changes = checks.filter(changesReminder)
   if (!changes.length) return []
   const current = contactTargets(book, turn, now)
@@ -173,6 +182,13 @@ export function commitContacts(book: Book, turn: Turn, now: number, checks: Cont
         return ''
       }
       if (c.decision === '照旧') {
+        if (
+          prior &&
+          facts.stoppedSubmissions?.some(
+            (s) => s.matterId === c.matterId && s.until !== undefined && s.until > now,
+          )
+        )
+          return '「' + c.title + '」仍按原约定今天暂停，明天继续。'
         if (prior) return '「' + c.title + '」恢复原提醒。'
         return c.confirmedAt !== undefined ? '「' + c.title + '」的提醒约定不变。' : ''
       }
@@ -191,7 +207,13 @@ export function commitContacts(book: Book, turn: Turn, now: number, checks: Cont
     .filter(Boolean)
   if (asking.length)
     replies.push(
-      asking.join('、') + '的提交提醒和改期警示先暂停。想保留哪项提醒，或是停到什么时候？',
+      numbered
+        ? [
+            '以下作业的提交提醒和改期警示已暂缓。',
+            ...asking.map((name, i) => i + 1 + '. ' + name),
+            reminderPrompt,
+          ].join('\n')
+        : asking.join('、') + '的提交提醒和改期警示先暂停。想保留哪项提醒，或是停到什么时候？',
     )
   return replies
 }

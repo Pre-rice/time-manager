@@ -33,7 +33,12 @@ import {
   type Target,
 } from './submissionContact'
 import { currentReading, skipMandates, isChat, pendingScope, type Reading } from './turnReading'
-import { readReminderBatch, readReminderDecision } from './reminderDecisions'
+import {
+  planReminders,
+  readReminderBatch,
+  readReminderDecision,
+  type ReminderPlan,
+} from './reminderDecisions'
 import {
   conversationBatch,
   independentStatement,
@@ -80,7 +85,7 @@ type Incoming = {
   outage?: { service: string; epoch: number; at: number }
   progressAtArrival?: ReturnType<typeof namedSubmission>
   targets?: Target[]
-  reminderPlan?: { dayEnd: number; rest?: string }
+  reminderPlan?: ReminderPlan
   unchanged?: (Target & { quote: string })[]
   alerts?: ContactReview[]
   contactsAtArrival?: number
@@ -92,6 +97,7 @@ type Incoming = {
   quoted?: { matterId: string; text: string }
 }
 export type Receipt = Incoming & {
+  reminderOptions?: Target[]
   confirmedAt?: number
   controls?: Control[]
   proposalVersion?: number
@@ -455,13 +461,15 @@ async function enqueue(store: Store, turn: Turn, now: number, byScope: boolean) 
         },
       }),
       ...(progress && { progressAtArrival: structuredClone(progress) }),
-      ...(targets && { targets }),
-      ...(zone && {
-        reminderPlan: {
-          dayEnd:
+      ...(zone && targets
+        ? planReminders(
+            book,
+            turn,
+            now,
             zone.businessDayRange(zone.businessDate(new Date(now * 60000))).end.getTime() / 60000,
-        },
-      }),
+            targets,
+          )
+        : targets && { targets }),
       ...(unchanged && { unchanged }),
       ...(preparations?.length && { preparations }),
       ...(turn.conversation && { contactsAtArrival: book.state.contacts.length }),
@@ -742,7 +750,7 @@ async function reviewIncoming(
   if (!missing?.length) return { book: before }
   const { turn } = entry
   const review = entry.reminderPlan
-    ? await readReminderDecision(turn.text, entry.targets!, entry.reminderPlan.dayEnd, ask)
+    ? await readReminderDecision(turn.text, entry.targets!, entry.reminderPlan, ask)
     : await reviewContacts(before, turn, missing, entry.at, ask)
   if (!review) return { book: before }
   for (let attempt = 0; attempt < 3; attempt++) {
@@ -809,7 +817,7 @@ export async function reviewQueued(
     const results = await readReminderBatch(
       group.map((e) => e.turn.text),
       entry.targets!,
-      entry.reminderPlan!.dayEnd,
+      entry.reminderPlan!,
       request,
     )
     for (let attempt = 0; attempt < 3; attempt++) {
@@ -1016,11 +1024,24 @@ export async function handleIncoming(
     const changed = controls?.length ? applyControls(book, first, controls) : ''
     const revised = book.facts.version === version + 1
     const withdrawals = stopped(first.alerts)
-    const notices = commitContacts(book, turn, now, first.alerts)
-    const asking = book.facts.reminderQuestions?.some((q) => q.turn === id)
-    const specific = asking && (outcome === unclear || (outcome.kind === 'none' && !answer))
+    const numbered =
+      !!first.reminderPlan &&
+      !!turn.conversation?.trim() &&
+      !changed &&
+      (outcome === unclear || (outcome.kind === 'none' && !answer) || outcome.kind === 'report')
+    const notices = commitContacts(book, turn, now, first.alerts, numbered)
+    const asking = book.facts.reminderQuestions?.filter((q) => q.turn === id)
+    const specific = asking?.length && (outcome === unclear || (outcome.kind === 'none' && !answer))
     const receipt: Receipt = {
       ...book.inbox[index]!,
+      ...(numbered &&
+        asking?.length && {
+          reminderOptions: asking.map(({ matterId, title, revision }) => ({
+            matterId,
+            title,
+            revision,
+          })),
+        }),
       ...(controls?.length && { controls }),
       ...(original &&
         (outcome.kind === 'answered' || outcome.kind === 'stop') &&
@@ -1031,7 +1052,10 @@ export async function handleIncoming(
       contactCount: book.state.contacts.length,
       ...(decision.matterId && { matterId: decision.matterId }),
       outcome: specific ? { kind: 'clarify', reply: notices.at(-1)! } : outcome,
-      reply: [decision.answer, ...notices, changed, specific ? '' : answer]
+      reply: (numbered && asking?.length && !specific
+        ? [decision.answer, answer, ...notices]
+        : [decision.answer, ...notices, changed, specific ? '' : answer]
+      )
         .filter(Boolean)
         .join('\n'),
     }
@@ -1049,6 +1073,7 @@ export async function handleIncoming(
     delete receipt.otherTopic
     delete receipt.progressAtArrival
     delete receipt.targets
+    if (receipt.reminderPlan) delete receipt.reminderPlan.names
     delete receipt.unchanged
     delete receipt.contactsAtArrival
     if (batch) rememberTopics(before, book, batch, topics)

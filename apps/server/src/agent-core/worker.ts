@@ -57,6 +57,7 @@ function companions(book: Book, first: Book['inbox'][number], now: number) {
   const peers: Book['inbox'] = []
   if (
     !first.reminderPlan ||
+    first.reminderPlan.question ||
     first.alerts ||
     !first.targets ||
     first.targets.length > 4 ||

@@ -126,13 +126,14 @@ function describe({ book, revision }: Edition, now: number) {
       if (
         !index &&
         current?.length &&
-        isDeepStrictEqual(e.targets, current) &&
+        e.targets?.length === current.length &&
+        current.every((t) => e.targets!.some((o) => sameContact(o, t))) &&
         !questions.length &&
         !e.preparations?.length &&
         !book.preparations?.some((j) => j.step.kind !== 'end') &&
         !stopped(e.alerts).length
       )
-        remindersOnly = { ...base, targets: current }
+        remindersOnly = { ...base, targets: e.targets }
       for (const target of current ?? []) {
         if (
           !e.targets?.some((t) => sameContact(t, target)) ||
@@ -257,7 +258,76 @@ function describe({ book, revision }: Edition, now: number) {
         return [{ ...submission, messages, keep }]
       })
     : []
-  return { pending, completed, pausedReadings, questions, signals, preparations, blockedReminders }
+  return {
+    pending,
+    completed,
+    pausedReadings,
+    questions,
+    signals,
+    preparations,
+    blockedReminders,
+    reminders: reminderSettings({ book, revision }, now),
+  }
+}
+
+// 即使模型把撤回当作了闲聊，本人也能看见仍在履行的约定。队列未清时沿用逐句接手，
+// 不让一次设置操作覆盖正在办理的交代。
+function reminderSettings({ book, revision }: Edition, now: number) {
+  if (book.inbox.length) return
+  const { facts } = book
+  const targets = activeReminders(book, now, true)
+  if (!targets) return
+  const zone = createBusinessTimeZone(book.prefs.timeZone)
+  const dayEnd =
+    zone.businessDayRange(zone.businessDate(new Date(now * 60000))).end.getTime() / 60000
+  const items = targets.map((target) => {
+    const pending = facts.reminderQuestions?.find((q) => sameContact(q, target))
+    const stopped = facts.stoppedSubmissions?.find(
+      (s) => s.matterId === target.matterId && (s.until ?? Infinity) > now,
+    )
+    const status = pending ? '待澄清' : !stopped ? '按约定' : stopped.until ? '今天暂停' : '已停止'
+    return { ...target, status }
+  })
+  return { owner: facts.owner, revision, dayEnd, items }
+}
+
+// 只接受可信的本人操作。仅更新选中的约定，保留原话和当时实际给出的回执。
+export async function changeReminders(
+  store: Store,
+  owner: string,
+  form: NonNullable<ReturnType<typeof reminderSettings>>,
+  choices: { matterId: string; decision: '继续' | '今天暂停' | '停止' }[],
+  now: number,
+) {
+  const edition = await read(store, owner, now)
+  const current = reminderSettings(edition, now)
+  if (!current || !isDeepStrictEqual(form, current) || !choices.length) return false
+  const selected = new Set(choices.map((c) => c.matterId))
+  if (
+    selected.size !== choices.length ||
+    choices.some(
+      (c) =>
+        !current.items.some((t) => t.matterId === c.matterId) ||
+        !['继续', '今天暂停', '停止'].includes(c.decision),
+    )
+  )
+    return false
+  const { book, revision } = edition
+  const { facts } = book
+  facts.reminderQuestions = (facts.reminderQuestions ?? []).filter((q) => !selected.has(q.matterId))
+  facts.stoppedSubmissions = (facts.stoppedSubmissions ?? []).filter(
+    (s) => !selected.has(s.matterId),
+  )
+  for (const { matterId, decision } of choices)
+    if (decision !== '继续')
+      facts.stoppedSubmissions.push({
+        matterId,
+        chosenAt: now,
+        ...(decision === '今天暂停' && { until: current.dayEnd }),
+      })
+  facts.version++
+  schedule(book, now, true)
+  return store.save(owner, revision, book)
 }
 
 export async function inboxStatus(store: Store, owner: string, now: number) {
