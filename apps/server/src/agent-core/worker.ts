@@ -58,6 +58,7 @@ function companions(book: Book, first: Book['inbox'][number], now: number) {
   if (
     !first.reminderPlan ||
     first.reminderPlan.question ||
+    first.reminderPlan.focus ||
     retryAt(book, 2) > now ||
     first.alerts ||
     !first.targets ||

@@ -29,6 +29,7 @@ type Decision = z.infer<typeof decision>
 export type ReminderPlan = {
   dayEnd: number
   rest?: string
+  focus?: number
   names?: { course: string; task: string }[]
   question?: { turn: string; count: number }
 }
@@ -46,6 +47,7 @@ export function planReminders(
   const options = last?.reminderOptions
   let question: ReminderPlan['question']
   if (
+    !turn.focus &&
     options?.length &&
     last &&
     turn.conversation?.trim() &&
@@ -68,7 +70,11 @@ export function planReminders(
     const task = book.school?.tasks.find((s) => matterId(s) === t.matterId)
     return { course: task?.course ?? '', task: task?.title ?? t.title }
   })
-  return { targets, reminderPlan: { dayEnd, names, ...(question && { question }) } }
+  const focus = turn.focus && targets.findIndex((t) => t.matterId === turn.focus) + 1
+  return {
+    targets,
+    reminderPlan: { dayEnd, names, ...(focus && { focus }), ...(question && { question }) },
+  }
 }
 
 function effectOf(p: Extract<ReminderPart, { action: string }>): Decision {
@@ -204,6 +210,15 @@ function unresolvedNames(plan: ReminderPlan, parts: ReminderPart[]) {
       for (const id of scope) uncertain.add(id - 1)
       continue
     }
+    // 当前事项可补足省略和同名，不能扩大到整组，也不能压过明确点名的另一门。
+    if (plan.focus && !named.length) {
+      if (scope?.length === 1 && scope[0] === plan.focus) continue
+      if (names.length > 1) {
+        uncertain.add(plan.focus - 1)
+        for (const id of scope ?? names.map((_, i) => i + 1)) uncertain.add(id - 1)
+      }
+      continue
+    }
     const collective = group && coversNames(p.except)
     const references = collective ? p.except : (scope ?? names.map((_, i) => i + 1))
     if (collective && question)
@@ -218,7 +233,8 @@ function unresolvedNames(plan: ReminderPlan, parts: ReminderPart[]) {
         const matches = names.flatMap((n, j) =>
           (!course || n.course === name.course) && (!task || n.task === name.task) ? [j] : [],
         )
-        if (matches.length > 1) for (const j of matches) uncertain.add(j)
+        if (matches.length > 1 && !(scope?.length === 1 && id === plan.focus))
+          for (const j of matches) uncertain.add(j)
         continue
       }
       if (question && id <= question.count && !named.length) continue
@@ -298,13 +314,17 @@ export async function readReminderDecision(
     })
     return finish(checks, '', plan)
   }
-  const context = question ? followUp : ''
+  const context = question
+    ? followUp
+    : plan.focus
+      ? '\n当前作业是本人打开的作业编号。省略称呼或同名时可据此判断“这份”。明确点名其他作业时按原话，不把当前作业解读为全部。'
+      : ''
   const reading = parse(
     text,
     targets.length,
     await ask(
       instruction + context,
-      JSON.stringify({ 本人原话: text, 约定: titles, 上次追问: question }),
+      JSON.stringify({ 本人原话: text, 约定: titles, 当前作业: plan.focus, 上次追问: question }),
     ),
   )
   if (!reading) return
@@ -314,7 +334,7 @@ export async function readReminderDecision(
     reading,
     await ask(
       checkInstruction(targets.length) + context,
-      JSON.stringify({ 原话: text, 提醒清单: titles, 上次追问: question }),
+      JSON.stringify({ 原话: text, 提醒清单: titles, 当前作业: plan.focus, 上次追问: question }),
     ),
   )
 }
@@ -338,7 +358,7 @@ export async function readReminderBatch(
   plan: ReminderPlan,
   ask: (systems: [string, string], input: string) => Promise<unknown>,
 ) {
-  if (plan.question) return
+  if (plan.question || plan.focus) return
   const input = JSON.stringify({
     约定: numbered(targets),
     消息: texts.map((text, i) => ({ index: i + 1, text })),

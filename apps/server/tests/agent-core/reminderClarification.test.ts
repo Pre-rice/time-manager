@@ -129,6 +129,108 @@ it('原消息已办完，待澄清的同名作业仍能逐项回看改期依据'
   expect(await wake(s, owner, monday + 1)).toBeUndefined()
 })
 
+it.each([
+  ['这份以后别再提醒我提交了。', 2, 2],
+  ['观鸟记录不用提醒了。', 3, 3],
+  ['建筑史的古建调研不用提醒了。', 2, 1],
+] as const)('从具体作业发起时明确交代优先，省略或同名可用当前作业 %s', async (text, focus, id) => {
+  const s = await threeCourses()
+  const turn = { ...say(text), focus: ids[focus - 1]! }
+  await receiveByScope(s, turn, monday, failed)
+  const fresh = memory(JSON.parse(JSON.stringify(await saved(s))))
+  await serviceReady(fresh, owner, 'flash', 1, monday + 1)
+  const seen: number[] = []
+  const ask = agree(
+    [change(text, [id])],
+    ids.map((_, i) => (i === id - 1 ? '停止' : '无变更')),
+  )
+  await work(fresh, owner, monday + 1, async (s, i) => {
+    seen.push(JSON.parse(i).当前作业)
+    return ask(s, i)
+  })
+  expect(seen).toEqual([focus, focus])
+  expect(await delivered(fresh)).toMatchObject({
+    pending: 0,
+    stopped: [id],
+    waiting: [],
+    sent: [1, 2, 3].filter((i) => i !== id),
+  })
+  expect(await restoreSubmission(fresh, owner, turn.id, ids[id - 1]!, monday + 11)).toBe(true)
+})
+
+it('省略称呼时两次都猜错焦点，也不能由此关掉另一项', async () => {
+  const s = await threeCourses()
+  const text = '这份不用再提醒了。'
+  await receiveByScope(
+    s,
+    { ...say(text), focus: ids[2]! },
+    monday,
+    agree([change(text, [2])], ['无变更', '停止', '无变更']),
+  )
+  expect(await delivered(s)).toMatchObject({ stopped: [], waiting: [2, 3], sent: [1] })
+})
+
+it('从作业进入后本人先停掉这一份，另一项仍能独立恢复且不会覆盖选择', async () => {
+  const s = await threeCourses()
+  const text = '这份和建筑史的古建调研都不要再提醒了。'
+  await receiveByScope(s, { ...say(text), focus: ids[2]! }, monday, failed)
+  const form = (await inboxStatus(s, owner, monday)).reminders!
+  expect(
+    await changeReminders(
+      s,
+      owner,
+      form,
+      [
+        { matterId: ids[2]!, decision: '停止' },
+        { matterId: ids[1]!, decision: '继续' },
+      ],
+      monday,
+    ),
+  ).toBe(true)
+  const state = await delivered(s)
+  expect(state).toMatchObject({ sent: [2], stopped: [3], pending: 1 })
+})
+
+it('焦点不能放大成整组，新的明确交代仍能接手', async () => {
+  const s = await threeCourses()
+  const text = '这份不用你操心了。'
+  await receiveByScope(
+    s,
+    { ...say(text), focus: ids[2]! },
+    monday,
+    agree([change(text, '全部')], Array(3).fill('停止')),
+  )
+  expect((await saved(s)).facts.reminderQuestions).toHaveLength(3)
+  const form = (await inboxStatus(s, owner, monday + 1)).reminders!
+  expect(
+    await changeReminders(
+      s,
+      owner,
+      form,
+      ids.map((matterId, i) => ({ matterId, decision: i === 2 ? '停止' : '继续' })),
+      monday + 1,
+    ),
+  ).toBe(true)
+  expect(await delivered(s)).toMatchObject({ stopped: [3], waiting: [], sent: [1, 2] })
+})
+
+it('从另一个事项发起短答，不接手主对话刚展示的编号', async () => {
+  const s = await asking()
+  const seen: string[] = []
+  await receiveByScope(
+    s,
+    { ...say('1', 'another'), focus: ids[0]! },
+    monday + 1,
+    async (_, input) => {
+      seen.push(input)
+      return null
+    },
+  )
+  expect(JSON.parse(seen[0]!)).toMatchObject({ 当前作业: 1 })
+  expect(JSON.parse(seen[0]!)).not.toHaveProperty('上次追问')
+  expect((await saved(s)).facts.reminderQuestions).toHaveLength(2)
+})
+
 it('刚看到的纯编号不用模型。部分选择保留另一项疑问，再按新问题接续', async () => {
   const store = await asking()
   const ask = vi.fn(failed)

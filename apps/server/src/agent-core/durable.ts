@@ -450,11 +450,16 @@ async function enqueue(store: Store, turn: Turn, now: number, byScope: boolean) 
         j.hold &&
         book.facts.matters.some((m) => m.id === j.matterId && m.title === turn.text.trim()),
     )
-    const targets = !signal && !titleAnswer && contactTargets(book, turn, now)
+    const available =
+      !signal && !titleAnswer && (byScope || !turn.focus) && contactTargets(book, turn, now)
+    // 当前作业只在收件时提供指向。后续它可能已提交或被本人停掉，其他约定仍须逐项办理。
+    const targets =
+      available && (!turn.focus || available.some((t) => t.matterId === turn.focus)) && available
     const unchanged = targets && !byScope && unchangedReminders(book, turn.text, targets)
     const zone = targets && byScope && createBusinessTimeZone(book.prefs.timeZone)
     const progress = namedSubmission(book.facts, turn)
-    const title = !signal && independentTitle(book, turn)
+    // 指定事项中的提醒可能还点名了别的作业。整句按序提交，不能只办理其中的进度询问。
+    const title = !signal && !targets && independentTitle(book, turn)
     book.inbox.push({
       ...(title && {
         independent: {
