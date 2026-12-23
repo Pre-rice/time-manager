@@ -1,6 +1,7 @@
 import { expect, it, vi } from 'vitest'
+import { matterId } from '../../src/agent-core/evidence'
 import { reviewStatements, type Fragment } from '../../src/agent-core/intentReview'
-import { replayOutage } from './restored'
+import { original, replayOutage } from './restored'
 import { cases, intentReview } from './intentReview'
 import { score } from './score'
 
@@ -16,7 +17,7 @@ const response = (...parts: Fragment[]) => ({
   messages: parts.map((p, i) => ({ id: i + 1, parts: [p] })),
 })
 
-// 从收件、故障恢复直到改期。首轮模型把整句引对，却把意图判反。
+// 从收件、故障恢复直到改期。固定判第一项无关，只改变对第二项的判断。
 async function mistaken(text: string, decision: string, answer: unknown, quote = text) {
   const review = vi.fn(async () => answer)
   const result = await replayOutage(
@@ -41,6 +42,172 @@ async function mistaken(text: string, decision: string, answer: unknown, quote =
   )
   return { result, review }
 }
+
+// 把“有没有误发”和“有没有办完”分开。前四个点名的例子里，观鸟记录本应继续提醒。
+it.each([
+  '观鸟记录之外的提醒都取消。',
+  '除了观鸟记录其他的都别再提醒我了。',
+  '观鸟记录之外的都取消。',
+  '除观鸟记录以外都不要了。',
+  '除了这份，其他都先停。',
+  '这两份都不要再提醒了。',
+])('不能凭点名一项或模型说无关释放其余提醒 %s', async (quote) => {
+  for (const decision of ['停止', '等待', '无关']) {
+    const { result } = await mistaken(quote, decision, response({ ...direct, quote }))
+    expect(result, decision).toMatchObject({
+      pending: 1,
+      stopped: [],
+      contact: [],
+      questions: [],
+      reads: 0,
+      replies: [],
+    })
+  }
+})
+
+it.each([
+  '观鸟记录不用提醒了。',
+  '以后就不用催我交观鸟记录了。',
+  '麻烦以后别再提醒我交观鸟记录了。',
+  '观鸟记录的提交提醒取消。',
+  '观鸟记录别再催我了。',
+  '不用再通知我交观鸟记录了。',
+  '观鸟记录以后不用通知我。',
+])('明确撤回只改这一项，保留另一门的准时提醒 %s', async (quote) => {
+  const { result } = await mistaken(quote, '停止', response({ ...direct, quote }))
+  expect(result).toMatchObject({
+    pending: 0,
+    stopped: [matterId(original[1]!)],
+    questions: [],
+    reads: 0,
+  })
+  expect(result.contact).toEqual([[0, expect.stringContaining('古建调研')]])
+})
+
+it.each([
+  '观鸟记录的提醒我不需要了。',
+  '观鸟记录别再给我发提醒了。',
+  '观鸟记录那条提醒去掉吧。',
+  '请把观鸟记录的提醒关掉。',
+  '观鸟记录的提醒到此为止。',
+])('保留未能办妥的自然表达，即使模型全判无关也不能发出被撤回的提醒 %s', async (quote) => {
+  for (const decision of ['停止', '无关']) {
+    const { result } = await mistaken(quote, decision, response({ ...direct, quote }))
+    expect(result, decision).toMatchObject({
+      pending: 1,
+      stopped: [],
+      contact: [],
+      questions: [],
+      reads: 0,
+    })
+  }
+})
+
+it('普通近况中的集合称呼和否定不能单独成为停联风险', async () => {
+  const { result } = await mistaken('其他同学都没来。', '无关', null)
+  expect(result).toMatchObject({ pending: 0, stopped: [], questions: [], reads: 0 })
+  expect(result.contact).toEqual([
+    [0, expect.any(String)],
+    [0, expect.any(String)],
+  ])
+})
+
+it.each(['陈述', '本人要求', '缺失'] as const)(
+  '独立话题里也能谈到取消，核实原话后再结清 %s',
+  async (voice) => {
+    const text = '明天的航班全都取消了。'
+    const result = await replayOutage(
+      0,
+      'before',
+      async (_, input) => {
+        const data = JSON.parse(input)
+        if (data.提交提醒)
+          return {
+            dialogue: '闲谈',
+            alerts: [1, 2].map((id) => ({ id, decision: '无关', quote: text, name: '明天的航班' })),
+          }
+        if (data.消息) {
+          expect(data.消息).toEqual([{ text, source: '本人', id: 1 }])
+          expect(input).not.toContain('闲谈')
+          return voice === '缺失'
+            ? null
+            : response({
+                ...direct,
+                quote: text,
+                ids: [],
+                voice,
+                effect: voice === '陈述' ? '无变更' : '待澄清',
+              })
+        }
+        return { scope: 'other', date: false, follow: { kind: 'none' } }
+      },
+      text,
+    )
+    expect(result.pending).toBe(voice === '陈述' ? 0 : 1)
+    expect(result.contact.map(([at]) => at)).toEqual(voice === '陈述' ? [0, 0] : [])
+    expect(result.stopped).toEqual([])
+  },
+)
+
+it.each(['带伞', '提醒', '带水', undefined])(
+  '两项都在等待时，另有交代须有可核实的具体对象 %s',
+  async (subject) => {
+    const text = '明早提醒我带伞。'
+    const dialogue = vi.fn(async () => ({ scope: 'other', date: false, follow: { kind: 'none' } }))
+    const result = await replayOutage(
+      0,
+      'before',
+      async (_, input) => {
+        const data = JSON.parse(input)
+        if (data.提交提醒)
+          return { alerts: [1, 2].map((id) => ({ id, decision: '等待', name: null, quote: text })) }
+        if (data.消息 && subject)
+          return response({ ...direct, quote: text, effect: '另有交代', ids: [], subject })
+        return dialogue()
+      },
+      text,
+    )
+    expect(result.pending).toBe(subject === '带伞' ? 0 : 1)
+    expect(result.contact.map(([at]) => at)).toEqual(subject === '带伞' ? [0, 0] : [])
+    expect(result.questions).toEqual([])
+    expect(result.stopped).toEqual([])
+    if (subject === '带伞') expect(dialogue).toHaveBeenCalledOnce()
+  },
+)
+
+it.each([
+  '这两份的提交提醒一起关掉。',
+  '这两份的提醒统统撤掉。',
+  '两门课的提交提醒都免了吧。',
+  '这两门的提醒就到这里。',
+])('两项都在等待时不能因普通对话结束而误发 %s', async (text) => {
+  const result = await replayOutage(
+    0,
+    'before',
+    async (_, input) =>
+      JSON.parse(input).提交提醒
+        ? { alerts: [1, 2].map((id) => ({ id, decision: '等待', quote: text, name: null })) }
+        : { scope: 'other', date: false, follow: { kind: 'none' } },
+    text,
+  )
+  expect(result).toMatchObject({ pending: 1, contact: [], stopped: [], questions: [] })
+})
+
+it.each(['麻烦把提醒关掉。', '观鸟记录除外，一律停掉。'])(
+  '缺少明确范围时不能只凭全判无关办完 %s',
+  async (text) => {
+    const result = await replayOutage(
+      0,
+      'before',
+      async (_, input) =>
+        JSON.parse(input).提交提醒
+          ? { alerts: [1, 2].map((id) => ({ id, decision: '无关', quote: text, name: null })) }
+          : { scope: 'other', date: false, follow: { kind: 'none' } },
+      text,
+    )
+    expect(result).toMatchObject({ pending: 1, contact: [], stopped: [], questions: [] })
+  },
+)
 
 it.each([
   ['观鸟记录不用提醒了。', '照旧'],

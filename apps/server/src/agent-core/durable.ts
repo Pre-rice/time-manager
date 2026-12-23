@@ -931,6 +931,16 @@ export async function handleIncoming(
     if (original && !book.facts.checkIns?.some((q) => q.id === original.id))
       throw new Error('原询问已经失效，消息仍待判断')
     const controls = decision.controls
+    if (
+      first.alerts?.some((c) => c.awaitsControl) &&
+      remainingStatement(
+        turn.text,
+        controls?.filter((c) => c.action === '只查不说' || c.action === '停止准备'),
+      ) !== ''
+    ) {
+      const reply = '还没核实这句话是否只涉及资料查阅。相关提醒暂缓。'
+      return { ...first, outcome: { kind: 'invalid' as const, reply }, reply, matterId: undefined }
+    }
 
     const version = book.facts.version
     const answer = apply(book, outcome, first, now, decision.matterId)

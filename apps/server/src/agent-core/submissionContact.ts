@@ -3,8 +3,15 @@ import type { Ask } from './agreements'
 import type { Book, Turn } from './durable'
 import { active } from './actions'
 import { boundary, clauseAt, matchingTerms, remainingStatement } from './openMandates'
-import { namesIn, possibleChange, readMessage, simpleControl } from './turnReading'
-import { clauseBody, actionEvidence, corroborated, restates, hasContext } from './intentReview'
+import { namesIn, possibleChange, readMessage, simpleControl, type Reading } from './turnReading'
+import {
+  clauseBody,
+  actionEvidence,
+  corroborated,
+  restates,
+  hasContext,
+  reviewStatements,
+} from './intentReview'
 import { matterId } from './submission'
 import { createBusinessTimeZone } from '@tm/shared'
 
@@ -15,6 +22,7 @@ export type ContactReview = Target & {
   until?: number
   restatement?: true
   clarify?: true
+  awaitsControl?: true
   quote: string
 }
 
@@ -242,7 +250,77 @@ function withdrawalEvidence(text: string) {
   return {
     contact: contact.test(outside),
     change: outside.split(contact).some((part) => possibleChange.test(part)),
+    // 排除项也可能是唯一点名的对象。集合措辞只扩大等待范围，不用来决定停哪项。
+    group: /其[他它]|其余|剩下|以外|之外|除外|都|全部/.test(outside),
+    cancel: /停|取消/.test(outside),
   }
+}
+
+// 单独留下撤回项重读之前，先独立核实整句只作用于一个可区分的题名。
+// 不能只看本次补核的候选，也不能用一次“无关”排除其余约定。
+function singleWithdrawal(book: Book, text: string, names: ReturnType<typeof namesIn>) {
+  const body = clauseBody(text)
+  if (boundary.test(body) || /[？?]/.test(text)) return
+  const tasks = book.school?.tasks.filter((t) => t.title.length >= 2 && body.includes(t.title))
+  if (tasks?.length !== 1) return
+  const task = tasks[0]!
+  const id = matterId(task)
+  if (names.some((n) => n.id !== id && n.lines.some((l) => l.includes(task.title)))) return
+  const effect = actionEvidence(body, task.title, task.course + ' · ' + task.title)
+  return effect?.decision === '停止' || effect?.decision === '今天暂停' ? id : undefined
+}
+
+// 未被提醒动作解释的部分，仍可能影响其余约定。“等待”在收件结清时也会解除。
+// 核实另一件事时只允许按序接话，不提前放行、不增改约定。
+async function remainingScope(
+  targets: Target[],
+  text: string,
+  pending: ContactReview[],
+  reading: Reading,
+  alerts: Alerts,
+  otherTopic: string | undefined,
+  ask: Ask,
+) {
+  const rest = remainingStatement(text, pending)
+  if (rest === undefined) return
+  const risk = withdrawalEvidence(rest)
+  const titles = targets.map((t) => t.title)
+  const named = reading.context.terms.some(
+    (term) => rest.includes(term) && titles.some((title) => title.includes(term)),
+  )
+  const collective = (risk.cancel && (risk.group || named)) || (risk.group && named && risk.change)
+  if (!collective && !risk.contact) return '无争议'
+  if (named || pending.length) return
+  if (reading.context.mentionsJob) return risk.group ? undefined : '核对查阅'
+  if (reading.context.terms.length || boundary.test(clauseBody(text))) return
+  // “航班都取消了”与“明早提醒我带伞”各有自己的对象。前者须已读出话题，
+  // 后者须单独读出具体的新交代。两次判断都不清楚时不能靠办完普通对话解除等待。
+  const news =
+    reading.dialogue === '闲谈' &&
+    otherTopic &&
+    !possibleChange.test(otherTopic) &&
+    !withdrawalEvidence(otherTopic).group &&
+    /\p{L}.*\p{L}/u.test(text.slice(otherTopic.length))
+  const request =
+    !risk.group &&
+    !risk.change &&
+    alerts.length === targets.length &&
+    alerts.every((a) => a.decision === '等待' && !a.name && a.quote === text)
+  if (!news && !request) return
+  const parts = (await reviewStatements(titles, [{ text }], ask))?.[0]
+  const part = parts?.[0]
+  if (parts?.length !== 1 || !part || part.ids.length) return
+  if (news && part.voice === '陈述') return '另有话题'
+  const { subject } = part
+  if (
+    request &&
+    part.effect === '另有交代' &&
+    subject &&
+    !contact.test(subject) &&
+    !titles.some((title) => title.includes(subject))
+  )
+    return '另有交代'
+  return
 }
 
 // 模型有时按分句重复列出同一项。只有原话本身证明先重申、又改口时才转交澄清。
@@ -325,6 +403,7 @@ function unresolvedWithdrawal(
     !change.name ||
     change.name.length < 2 ||
     !text.startsWith(change.name) ||
+    withdrawalEvidence(text).group ||
     !possibleChange.test(text.slice(change.name.length)) ||
     alerts.some((a) => remainingStatement(text, [a]) !== '') ||
     contact.test(text)
@@ -362,17 +441,17 @@ export async function reviewContacts(
   const reading = await readMessage(book, turn, targets, names, ask)
   const result = assessment.safeParse(reading.result).data
   if (!result || result.alerts.some((a) => a.id > targets.length)) return
+  const draft = { context: reading.context, dialogue: result.dialogue }
   const repeated = new Set(result.alerts.map((a) => a.id)).size !== result.alerts.length
   const unresolved = unresolvedWithdrawal(book, turn, targets, result.alerts, repeated)
-  if (unresolved)
-    return { checks: unresolved, draft: { context: reading.context, dialogue: result.dialogue } }
+  if (unresolved) return { checks: unresolved, draft }
   if (repeated) return
   const checks: ContactReview[] = []
   const proposals: ContactReview[] = []
   let needsReview = false
   const joined = joinedControls(book, turn.text, targets, result.alerts)
   const evidence = withdrawalEvidence(turn.text)
-  const titles = new Map(book.school?.tasks.map((task) => [matterId(task), task.title]))
+  const singleStop = evidence.contact && singleWithdrawal(book, turn.text, names)
   // 模型可能只返回本句谈到的那一项。只有引文覆盖整句、对象明确时，
   // 其余未提到的提醒才可暂记等待。遗漏另一项改口时不能靠这份判断放行。
   const single = result.alerts.length === 1 ? result.alerts[0] : undefined
@@ -497,12 +576,9 @@ export async function reviewContacts(
     if (
       !check.clarify &&
       (check.decision === '照旧' || check.decision === '等待') &&
-      evidence.contact
-    ) {
-      const title = titles.get(target.matterId)
-      const effect = title ? actionEvidence(clauseBody(turn.text), title, target.title) : undefined
-      if (effect?.decision === '停止' || effect?.decision === '今天暂停') continue
-    }
+      singleStop === target.matterId
+    )
+      continue
     if ((keep || stop || today) && name) {
       const effect = actionEvidence(clauseText, name, target.title)
       if (effect?.decision !== decision) return
@@ -533,14 +609,7 @@ export async function reviewContacts(
     }
   }
   const pending = proposals.filter((c) => c.decision !== '等待')
-  if (pending.length && /[？?]/.test(turn.text)) return
-  if (
-    pending.length &&
-    (needsReview || (!joined && hasContext(turn.text, checks, names))) &&
-    !(await corroborated(turn.text, targets, pending, ask))
-  )
-    return
-  // 用整条原话保留话题线索。即使另有明确话题，也不能据此提前联系或跳过对话核实。
+  // 用整条原话保留话题线索。不能据此提前联系或跳过对话核实。
   const topic = reading.sparse && !result.alerts.length ? result.otherTopic : result.alerts[0]?.name
   const otherTopic =
     typeof topic === 'string' &&
@@ -549,7 +618,34 @@ export async function reviewContacts(
     result.alerts.every((a) => a.decision === '无关' && a.name === topic && a.quote === turn.text)
       ? topic
       : undefined
-  return { checks, otherTopic, draft: { context: reading.context, dialogue: result.dialogue } }
+  if (!singleStop && checks.some((c) => !c.clarify && !pending.includes(c))) {
+    const scope = await remainingScope(
+      targets,
+      turn.text,
+      pending,
+      draft,
+      result.alerts,
+      otherTopic,
+      ask,
+    )
+    if (!scope) return
+    if (scope === '另有交代') draft.dialogue = '其他'
+    if (scope !== '无争议') {
+      for (const check of checks) {
+        if (check.clarify) return
+        check.decision = '等待'
+        if (scope === '核对查阅') check.awaitsControl = true
+      }
+    }
+  }
+  if (pending.length && /[？?]/.test(turn.text)) return
+  if (
+    pending.length &&
+    (needsReview || (!joined && hasContext(turn.text, checks, names))) &&
+    !(await corroborated(turn.text, targets, pending, ask))
+  )
+    return
+  return { checks, otherTopic, draft }
 }
 
 export function stopped(checks?: ContactReview[]) {

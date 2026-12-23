@@ -301,6 +301,42 @@ it('没有权限判定时不吞掉原话，整组恢复不能作用到新确认�
   expect(await store.pending()).toEqual([owner])
 })
 
+it('仅有查阅的话题不能解除提醒等待。重启后仍须核实完整交代，未办完前不执行部分变更', async () => {
+  const text = '相机照旧，冬令营的要求你留着就行，不要专门提醒我。'
+  const store = memory(pair())
+  await school(store)
+  const at = update.checked
+  const first = await receive(store, say(text), at, async (_, i) => {
+    const input = JSON.parse(i)
+    if (input.提交提醒)
+      return { alerts: [{ id: 1, decision: '无关', name: '冬令营', quote: text }] }
+    if (input.在办委托) return { items: [same(1, text), same(2, text)] }
+    return { scope: 'other', date: false, follow: { kind: 'none' } }
+  })
+  expect(first.outcome.kind).toBe('invalid')
+  const restarted = memory(JSON.parse(JSON.stringify((await store.load(owner)).book)))
+  await feed(restarted, update, at)
+  const send = async () => {
+    const { messages, until } = replay(restarted, cameraChoice, releaseInfo)
+    await until(at, at)
+    return messages
+  }
+  expect(await send()).toEqual([])
+  const review = (quote: string) => async (_: string, i: string) => {
+    if (JSON.parse(i).在办委托)
+      return { items: [same(1, text), change(2, '只查不说', quote, '冬令营')] }
+    return { scope: 'other', date: false, follow: { kind: 'none' } }
+  }
+  const partial = await resume(restarted, owner, at, review('冬令营的要求你留着就行'))
+  expect(partial?.outcome.kind).toBe('invalid')
+  expect((await jobs(restarted))[1]!.notify).toBe(true)
+  expect(await send()).toEqual([])
+  const complete = await resume(restarted, owner, at, review(text))
+  expect(complete?.outcome.kind).toBe('none')
+  expect((await jobs(restarted))[1]!.notify).toBe(false)
+  expect(await send()).toEqual([[at, expect.stringContaining('期末论文')]])
+})
+
 it('用固定判断回放无当前事项的对话，校验查阅、暂缓和论文提醒的实际时刻', async () => {
   const results: object[] = []
   await openConversation(
