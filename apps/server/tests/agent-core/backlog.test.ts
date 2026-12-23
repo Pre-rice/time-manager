@@ -3,7 +3,7 @@ import { startWorker } from '../../src/agent-core/continuous'
 import type { Ask } from '../../src/agent-core/agreements'
 import { receive, resume, resumeContacts, wake, type Turn } from '../../src/agent-core/durable'
 import { matterId } from '../../src/agent-core/evidence'
-import { inboxStatus, takeOver } from '../../src/agent-core/handoff'
+import { confirmReminderAcrossMessages, inboxStatus, takeOver } from '../../src/agent-core/handoff'
 import {
   ModelUnavailable,
   recoveriesPerDay,
@@ -111,6 +111,72 @@ async function replay(messages: Turn[], withdraw: boolean, full = false) {
 }
 
 const bird = matterId(original[1]!)
+
+// 陌生话题没有已知项目可供校验。模型说无关，程序仍需等本人或有序对话核清。
+async function heldByChat() {
+  const s = await setup(true)
+  for (const [id, text] of ['街舞排练试了第一段。', '街舞排练换了首歌。'].entries()) {
+    await receive(s, say(text, 'dance' + id), monday, async (_, input) =>
+      JSON.parse(input).提交提醒
+        ? { alerts: [1, 2].map((id) => ({ id, decision: '无关', name: '街舞排练', quote: text })) }
+        : null,
+    )
+  }
+  for (const { courseId, assignmentId } of original)
+    await feed(s, { ...update, courseId, assignmentId, checked: change }, change)
+  expect(await wake(s, owner, change)).toBeUndefined()
+  const view = await inboxStatus(s, owner, change)
+  const form = view.blockedReminders.find((r) => r.matterId === bird)!.keep!
+  expect(form.messages.map((m) => m.id)).toEqual(['dance0', 'dance1'])
+  return { s, form }
+}
+
+it('多句积压时本人一次确认一项提醒，重启后只发这项，原对话和其他提醒继续等', async () => {
+  const { s, form } = await heldByChat()
+  const confirm = () => confirmReminderAcrossMessages(s, owner, form, change)
+  expect((await Promise.all([confirm(), confirm()])).sort()).toEqual([false, true])
+  const restarted = memory(JSON.parse(JSON.stringify(await saved(s))))
+  expect(await wake(restarted, owner, change)).toContain('观鸟记录')
+  expect(await wake(restarted, owner, change + 1)).toBeUndefined()
+  const b = await saved(restarted)
+  expect(b.state.contacts.map((c) => c.subjects.map((m) => m.id))).toEqual([[bird]])
+  expect(b.receipts).toEqual([])
+  expect(b.inbox.map((i) => i.turn.id)).toEqual(['dance0', 'dance1'])
+  expect(
+    (await inboxStatus(restarted, owner, change)).blockedReminders.map((r) => r.matterId),
+  ).toEqual([matterId(original[0]!)])
+})
+
+it('多句确认之后又收到撤回，执行前须重新检查', async () => {
+  const { s, form } = await heldByChat()
+  expect(await confirmReminderAcrossMessages(s, owner, form, change)).toBe(true)
+  await receive(s, cancel, change, down)
+  expect(await wake(s, owner, change)).toBeUndefined()
+  expect((await saved(s)).state.contacts).toEqual([])
+})
+
+it.each(['删句', '换人', '改期', '撤回', '未核', '换授权'])('多句确认不能越过%s', async (mode) => {
+  const { s, form } = await heldByChat()
+  const { courseId, assignmentId } = original[1]!
+  if (mode === '删句') form.messages.pop()
+  if (mode === '换人') form.owner = 'other'
+  if (mode === '改期')
+    await feed(
+      s,
+      { ...update, courseId, assignmentId, revision: 3, checked: change, due: change + 42 },
+      change,
+    )
+  if (mode === '撤回') await receive(s, cancel, change, review)
+  if (mode === '未核') await receive(s, cancel, change, down)
+  if (mode === '换授权') await feed(s, { ...coverage, courseId, revision: 2, read: null }, change)
+  expect(await confirmReminderAcrossMessages(s, owner, form, change)).toBe(false)
+  if (mode === '撤回' || mode === '换授权' || mode === '未核') {
+    const view = await inboxStatus(s, owner, change)
+    expect(view.blockedReminders.find((r) => r.matterId === bird)?.keep).toBeUndefined()
+  }
+  expect(await wake(s, owner, change)).toBeUndefined()
+})
+
 for (const full of [false, true])
   for (const first of [true, false])
     for (const direct of [true, false])

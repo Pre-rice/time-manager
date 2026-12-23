@@ -17,6 +17,7 @@ import { pendingScope, offersStopReading } from './turnReading'
 import {
   contactTargets,
   activeReminders,
+  missingContacts,
   submissionHolds,
   sameContact,
   commitContacts,
@@ -32,6 +33,12 @@ type ReminderForm = {
   id: string
   text: string
   targets: Target[]
+}
+type ReminderConfirmation = {
+  owner: string
+  revision: number
+  target: Target
+  messages: { id: string; at: number; text: string }[]
 }
 type Choice = { owner: string; revision: number; id: string; text: string } & (
   | { kind: 'stopReading'; title: string; matterId: string; grant: string; confirmation: string }
@@ -67,7 +74,8 @@ function describe({ book, revision }: Edition, now: number) {
   const title = (id: string) => facts.matters.find((m) => m.id === id)?.title
   const zone = createBusinessTimeZone(book.prefs.timeZone)
   const local = (minute: number) => zone.format(new Date(minute * 60000)).slice(0, 16)
-  const active = new Set(activeReminders(book, now)?.map((t) => t.matterId))
+  const reminders = activeReminders(book, now) ?? []
+  const active = new Set(reminders.map((t) => t.matterId))
   const pausedReadings = book.inbox.length
     ? (book.preparations ?? []).filter((j) => j.step.kind !== 'end').map((j) => title(j.matterId))
     : []
@@ -217,11 +225,70 @@ function describe({ book, revision }: Edition, now: number) {
       },
     ]
   })
-  return { pending, completed, pausedReadings, questions, signals, preparations }
+  // 一项提醒可能同时被多句话挡住。按事项展示完整范围，包括排队中还没有单独报错的原话。
+  const blockedReminders = pending.some((p) => p.issue)
+    ? reminders.flatMap((target) => {
+        const { matterId } = target
+        const holds = pending.flatMap((p, index) => {
+          const submission = p.submissions.find((s) => s.matterId === matterId)
+          return submission ? [{ p, entry: book.inbox[index]!, submission }] : []
+        })
+        const submission = holds[0]?.submission
+        if (!submission || holds.length < 2) return []
+        const messages = holds.map(({ p: { id, at, text } }) => ({ id, at, text }))
+        // 只合并已经逐句核过、仍在等待的判断。未读、明确停止、需要澄清和约定换版都不能越过。
+        const allowed =
+          !facts.reminderQuestions?.some((q) => q.matterId === matterId) &&
+          !facts.stoppedSubmissions?.some(
+            (s) => s.matterId === matterId && (s.until ?? Infinity) > now,
+          ) &&
+          holds.every(({ p, entry }) => {
+            const prior = entry.alerts?.find((a) => sameContact(a, target))
+            return (
+              (p.issue || p.recovery.kind === 'ordered') &&
+              p.at <= now &&
+              !missingContacts(entry)?.length &&
+              entry.targets?.some((t) => sameContact(t, target)) &&
+              prior?.decision === '等待' &&
+              !prior.clarify
+            )
+          })
+        const keep = allowed ? { owner: facts.owner, revision, target, messages } : undefined
+        return [{ ...submission, messages, keep }]
+      })
+    : []
+  return { pending, completed, pausedReadings, questions, signals, preparations, blockedReminders }
 }
 
 export async function inboxStatus(store: Store, owner: string, now: number) {
   return describe(await read(store, owner, now), now)
+}
+
+function keepReminder(entry: Pending, target: Target, now: number) {
+  entry.alerts = [
+    ...(entry.alerts ?? []).filter((c) => !sameContact(c, target)),
+    { ...target, decision: '照旧', confirmedAt: now, quote: entry.turn.text },
+  ]
+}
+
+// 本人确认列出的原话都不改变这一项提醒。不结清任何一句对话。
+export async function confirmReminderAcrossMessages(
+  store: Store,
+  owner: string,
+  form: ReminderConfirmation,
+  now: number,
+) {
+  const edition = await read(store, owner, now)
+  const selected = describe(edition, now).blockedReminders.find((r) =>
+    isDeepStrictEqual(r.keep, form),
+  )?.keep
+  if (!selected) return false
+  const { book, revision } = edition
+  const ids = new Set(selected.messages.map((m) => m.id))
+  for (const entry of book.inbox)
+    if (ids.has(entry.turn.id)) keepReminder(entry, selected.target, now)
+  schedule(book, now, true)
+  return store.save(owner, revision, book)
 }
 
 // 本人确认只重新核对这版已收到的原文。仍经共同调度领取，不查新，也不延长旧线索的暂缓。
@@ -309,15 +376,7 @@ export async function takeOver(store: Store, owner: string, choice: Choice, now:
   const entry = book.inbox.find((e) => e.turn.id === selected.id)!
   if (selected.kind === 'keepReminder') {
     // 此处是本人对整句影响的直接确认。保留其余对象，也不把原话作为可删去的维持分句。
-    entry.alerts = [
-      ...(entry.alerts ?? []).filter((c) => !sameContact(c, selected.target)),
-      {
-        ...selected.target,
-        decision: '照旧',
-        confirmedAt: now,
-        quote: entry.turn.text,
-      },
-    ]
+    keepReminder(entry, selected.target, now)
   } else {
     const { matterId, grant, confirmation, title } = selected
     const controls = [
