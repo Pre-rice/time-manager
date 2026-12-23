@@ -1,5 +1,5 @@
 import type { Ask } from '../../src/agent-core/agreements'
-import { receive, type Store, type Turn } from '../../src/agent-core/durable'
+import { receive, receiveByScope, type Store, type Turn } from '../../src/agent-core/durable'
 import type { Runtime } from '../../src/agent-core/scanner'
 import { workAt, work, recoveryPlan, serviceReady } from '../../src/agent-core/worker'
 import { ModelUnavailable } from '../../src/agent-core/responsibilities'
@@ -37,7 +37,7 @@ type Drive = (input: {
   time(at: number): void
   result: Runtime['result']
 }) => Promise<void>
-export async function runDays(variant: Variant, ask: Ask, drive?: Drive) {
+export async function runDays(variant: Variant, ask: Ask, drive?: Drive, accept = receive) {
   const spare = variant === '有空'
   const unclear = variant === '待澄清'
   const restored = variant === '服务恢复'
@@ -110,7 +110,7 @@ export async function runDays(variant: Variant, ask: Ask, drive?: Drive) {
   }
   async function send(turn: Turn) {
     const begin = performance.now()
-    const r = await receive(store, turn, now, model)
+    const r = await accept(store, turn, now, model)
     turns.push({ id: turn.id, ms: Math.round(performance.now() - begin), kind: r.outcome.kind })
   }
   await advance(monday)
@@ -261,9 +261,13 @@ export async function runDays(variant: Variant, ask: Ask, drive?: Drive) {
   }
 }
 
-const days = (variant: Variant) => async (ask: Ask, record: (row: object) => void) =>
-  record(await runDays(variant, ask))
+const days =
+  (variant: Variant, accept = receive) =>
+  async (ask: Ask, record: (row: object) => void) =>
+    record(await runDays(variant, ask, undefined, accept))
 export const acceptance = {
+  daysScope: days('正常', receiveByScope),
+  daysScopeRestored: days('服务恢复', receiveByScope),
   daysNormal: days('正常'),
   daysSpare: days('有空'),
   daysOnce: days('中断'),

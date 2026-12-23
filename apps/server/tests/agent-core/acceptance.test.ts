@@ -1,11 +1,27 @@
 import { expect, it, vi } from 'vitest'
 import { startWorker } from '../../src/agent-core/continuous'
-import type { Store } from '../../src/agent-core/durable'
+import { receive, receiveByScope, type Store } from '../../src/agent-core/durable'
 import type { Ask } from '../../src/agent-core/agreements'
 import { dayInputs, runDays } from './acceptance'
 
 const fixed: Ask = async (_system, input) => {
   const data = JSON.parse(input)
+  if (data.约定) {
+    if (data.本人原话 !== dayInputs.pause)
+      return { parts: [{ quote: data.本人原话, voice: '其他交代' }] }
+    const [first, second] = dayInputs.pause.split('，')
+    const base = { voice: '本人要求', duration: '持续', except: [] }
+    return {
+      parts: [
+        { ...base, quote: first + '，', action: '停止', scope: [1] },
+        { ...base, quote: second, action: '维持', scope: [2] },
+      ],
+    }
+  }
+  if (data.提醒清单) {
+    const effects = data.原话 === dayInputs.pause ? ['停止', '维持'] : ['无变更', '无变更']
+    return { items: effects.map((effect, i) => ({ id: i + 1, effect })) }
+  }
   const text = data.本人这次说
   if (data.提交提醒) {
     if (text === dayInputs.pause)
@@ -34,7 +50,7 @@ const fixed: Ask = async (_system, input) => {
           : { kind: 'none' }
   return { scope: 'current', date: false, follow }
 }
-it.each([
+const variants = [
   '正常',
   '有空',
   '待澄清',
@@ -43,8 +59,28 @@ it.each([
   '服务恢复',
   '本人接手',
   '本人逐项确认',
-] as const)('三天持续扫描与原判分逐项对照 %s', async (name) => {
-  const base = await runDays(name, fixed)
+] as const
+
+it.each(
+  variants.flatMap((name) => [
+    { name, entry: '原入口', accept: receive },
+    { name, entry: '按范围', accept: receiveByScope },
+  ]),
+)('三天持续扫描与原判分逐项对照 $entry $name', async ({ name, accept }) => {
+  const base = await runDays(name, fixed, undefined, accept)
+  if (accept === receiveByScope) {
+    const failures =
+      name === '持续失败' ? ['按时改期', '收件'] : name === '本人接手' ? ['收件'] : []
+    expect(
+      Object.entries(base.checks)
+        .filter(([, ok]) => !ok)
+        .map(([key]) => key),
+    ).toEqual(failures)
+    expect(base.pending).toBe(Number(!!failures.length))
+    expect(base.complete).toBe(!failures.length)
+    expect(base.extraQuestions).toEqual([])
+    expect(base.calls + base.faults).toBeLessThanOrEqual(14)
+  }
   let current: Store | undefined
   let worker: ReturnType<typeof startWorker> | undefined
   const errors: unknown[] = []
@@ -90,6 +126,7 @@ it.each([
         }
         await vi.advanceTimersByTimeAsync((to - from) * 60000)
       },
+      accept,
     )
     await worker?.stop()
     expect(errors).toEqual([])
