@@ -1,7 +1,39 @@
+import { createHash } from 'node:crypto'
+import type { Coverage } from './evidence'
 import type { ElearningAssignment } from '@tm/shared/elearning'
 import { createBusinessTimeZone } from '@tm/shared'
 import type { Matter } from './availability'
 import type { Snapshot } from './actions'
+
+// 一份作业可能只有群消息里的时限差异需要提醒。使用约定内容识别版本，改期或新增材料不换版。
+export function signalRule(facts: Snapshot) {
+  const rule = facts.signalRule
+  if (
+    rule?.sources.length &&
+    rule.original.trim() &&
+    rule.conversation.trim() &&
+    Number.isSafeInteger(rule.lead) &&
+    rule.lead > 0
+  )
+    return rule
+  return undefined
+}
+
+export function reminderRevision(facts: Snapshot, course: Coverage | undefined) {
+  const source = signalRule(facts)
+  if (!source) return course?.warn || course?.reminder ? course.revision : undefined
+  return createHash('sha256')
+    .update(
+      JSON.stringify([
+        course?.revision,
+        source.original,
+        source.conversation,
+        source.lead,
+        [...source.sources].sort(),
+      ]),
+    )
+    .digest('hex')
+}
 
 // 停的是这份作业的提交提醒和改期警示。换一个消息来源不能绕开同一项约定。
 export function submissionContactAt(facts: Snapshot, id: string) {

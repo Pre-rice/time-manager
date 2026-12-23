@@ -7,7 +7,7 @@ import type { Matter } from './availability'
 import type { Ask } from './agreements'
 import type { Book, Store, Turn } from './durable'
 import type { Outcome } from './checkIn'
-import { matterId, submissionContactAt } from './submission'
+import { matterId, submissionContactAt, signalRule } from './submission'
 
 // 只比较已经收到的材料。允许讨论线索不等于允许读取群聊或查平台。
 export type SignalRule = {
@@ -336,14 +336,8 @@ export type SignalAction = {
   phase: 'question' | 'risk' | 'reminder'
 }
 function allowed(facts: Snapshot, s: Signal) {
-  const rule = facts.signalRule
-  return rule?.sources.includes(s.source) &&
-    rule.original.trim() &&
-    rule.conversation.trim() &&
-    Number.isSafeInteger(rule.lead) &&
-    rule.lead > 0
-    ? rule
-    : undefined
+  const rule = signalRule(facts)
+  return rule?.sources.includes(s.source) ? rule : undefined
 }
 
 export function planSignal(state: State, facts: Snapshot, s: Signal, now: number) {

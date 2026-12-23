@@ -5,7 +5,17 @@ import { matterId } from '../../src/agent-core/submission'
 import { at } from './week'
 import { monday, memory } from './direct'
 import { feed, coverage, sample } from './evidence'
-import { setup, group, writing, literature, owner, risk, judgment } from './attribution'
+import {
+  listening,
+  prepare,
+  setup,
+  group,
+  writing,
+  literature,
+  owner,
+  risk,
+  judgment,
+} from './attribution'
 import { say } from './openConversation'
 import { saved } from './recovery'
 
@@ -48,6 +58,95 @@ it.each([
     }
   },
 )
+it('只有群消息约定也能提前停掉一项，不必等第一条材料到达', async () => {
+  const s = memory(listening())
+  await prepare(s)
+  const text = '学术写作 · 期末论文的提交提醒以后都关掉。'
+  const result = await receiveByScope(s, say(text), monday, async (_, i) =>
+    JSON.parse(i).约定
+      ? {
+          parts: [
+            {
+              quote: text,
+              voice: '本人要求',
+              scope: [1],
+              except: [],
+              action: '停止',
+              duration: '持续',
+            },
+          ],
+        }
+      : {
+          items: [
+            { id: 1, effect: '停止' },
+            { id: 2, effect: '无变更' },
+          ],
+        },
+  )
+  expect(result.reply).toContain('已停止')
+  const state = await inboxStatus(s, owner, monday)
+  expect(state.reminders?.items.map((t) => t.status)).toEqual(['已停止', '按约定'])
+  const quote = '学术写作' + group.text
+  await feed(s, { ...group, text: quote })
+  const ask = async () => judgment({ ...risk, course: '学术写作', quote })
+  expect(await wake(s, owner, monday, ask)).toBeUndefined()
+  expect((await saved(s)).facts.signals?.[0]?.finding?.kind).toBe('risk')
+  const form = (await inboxStatus(s, owner, monday + 1)).reminders!
+  const restart = memory(JSON.parse(JSON.stringify(await saved(s))))
+  expect(
+    await changeReminders(
+      restart,
+      owner,
+      state.reminders!,
+      [{ matterId: first, decision: '继续' }],
+      monday + 1,
+    ),
+  ).toBe(false)
+  expect(
+    await changeReminders(s, owner, form, [{ matterId: first, decision: '继续' }], monday + 1),
+  ).toBe(true)
+  expect(await wake(s, owner, monday + 1, ask)).toContain('学术写作')
+})
+
+it('群消息约定换版，旧追问失效且不能借旧选项改提醒', async () => {
+  const store = await setup()
+  const text = '期末论文提醒先停一下。'
+  await receiveByScope(store, say(text), monday, async (_, i) =>
+    JSON.parse(i).约定
+      ? {
+          parts: [
+            {
+              quote: text,
+              voice: '不明',
+              scope: [1, 2],
+              except: [],
+              action: '停止',
+              duration: '不明',
+            },
+          ],
+        }
+      : {
+          items: [
+            { id: 1, effect: '澄清' },
+            { id: 2, effect: '澄清' },
+          ],
+        },
+  )
+  const before = await saved(store)
+  expect(before.facts.reminderQuestions).toHaveLength(2)
+  before.facts.signalRule!.lead = 30
+  const other = memory(before)
+  await feed(other, { ...group, revision: 2 })
+  expect((await saved(other)).facts.reminderQuestions).toEqual([])
+  const seen: string[] = []
+  await receiveByScope(other, say('1', 'reply'), monday + 1, async (_, i) => {
+    seen.push(i)
+    return null
+  })
+  expect(seen).toHaveLength(1)
+  expect(JSON.parse(seen[0]!)).not.toHaveProperty('上次追问')
+})
+
 it.each(['今天暂停', '停止', '澄清', '中断'])(
   '群消息已提示一次，后续临近提醒也要核对本人改口 %s',
   async (mode) => {

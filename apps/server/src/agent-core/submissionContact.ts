@@ -12,10 +12,10 @@ import {
   hasContext,
   reviewStatements,
 } from './intentReview'
-import { matterId } from './submission'
+import { matterId, reminderRevision } from './submission'
 import { createBusinessTimeZone } from '@tm/shared'
 
-export type Target = { matterId: string; title: string; revision: number }
+export type Target = { matterId: string; title: string; revision: number | string }
 export type ReminderChoice = { matterId: string; decision: '继续' | '今天暂停' | '停止' }
 export type ContactReview = Target & {
   confirmedAt?: number
@@ -38,14 +38,14 @@ export function activeReminders(book: Book, at: number, includeStopped = false) 
   const targets = book.facts.matters.flatMap((m) => {
     if (!m.submission || !active(m, at)) return []
     const rule = book.school!.courses.find((c) => c.courseId === m.submission!.courseId)
+    const revision = reminderRevision(book.facts, rule)
     if (
-      !rule ||
-      (!rule.warn && !rule.reminder) ||
+      revision === undefined ||
       (!includeStopped &&
         book.facts.stoppedSubmissions?.some((s) => s.matterId === m.id && s.until === undefined))
     )
       return []
-    return [{ matterId: m.id, title: m.title, revision: rule.revision }]
+    return [{ matterId: m.id, title: m.title, revision }]
   })
   return targets.length ? targets : undefined
 }
