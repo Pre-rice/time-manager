@@ -79,6 +79,10 @@ export type Context = {
 export type OverviewDecision = (
   context: Context,
 ) => Promise<Extract<Part, { kind: 'contact' | 'progress' }>[] | undefined>
+export type ScheduledReview = {
+  overview?: OverviewDecision
+  claimInvitations?(next: State): Promise<boolean>
+}
 export type Decide = (input: Context) => Promise<unknown>
 
 export function initial(owner: string, now: number): State {
@@ -492,7 +496,7 @@ export async function review(
   decide: Decide,
   ask?: Ask,
   exchange?: Exchange,
-  scope: 'all' | 'agreements' | { overview: OverviewDecision } = 'all',
+  scope: 'all' | 'agreements' | ScheduledReview = 'all',
 ) {
   check(state, current, now)
   if (state.pending) throw new Error('先核对上一次待执行的动作')
@@ -553,7 +557,7 @@ export async function review(
     }
   }
   // 单独评估限期工作，不把未展示的邀请误记为模型选择了暂缓。
-  if (typeof scope === 'object') {
+  if (typeof scope === 'object' && scope.overview) {
     const parts = await scope.overview(context)
     if (parts) {
       const [action, ...rest] = parts
@@ -573,6 +577,14 @@ export async function review(
       : { actions: [], checks: [], findings: undefined }
   if (inspection.findings) updated.findings = inspection.findings
   includeInvitations(state, context, inspection.actions)
+  // 到点约定和一般回顾已经优先处理。此处只为实际可选的空档邀请领取一次判断。
+  if (
+    typeof scope === 'object' &&
+    scope.claimInvitations &&
+    context.offers.length &&
+    !(await scope.claimInvitations(updated))
+  )
+    return null
   for (const [index, offer] of context.offers.entries()) {
     const action = inspection.actions[index]
     const key =

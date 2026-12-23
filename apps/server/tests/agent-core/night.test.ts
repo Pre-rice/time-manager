@@ -341,6 +341,22 @@ it('交叉对照分别检查提前、推迟和不邀请，等到第二次一律�
   expect(rows.mock.calls.map(([r]) => r.match)).toEqual([true, true, false, false, false, false])
 })
 
+it('邀请判断进程消失，下一分钟的论文询问仍按原时刻醒来', async () => {
+  const start = at(2, 19)
+  const store = memory(await night(student, start + 1))
+  await arrange(store)
+  await wake(store, student, warning)
+  const interrupted = vi.fn(async () => {
+    const restarted = memory((await store.load(student)).book)
+    expect(await restarted.due(start)).toEqual([])
+    expect(await restarted.due(start + 1)).toEqual([student])
+    expect(await wake(restarted, student, start + 1)).toContain('期末论文')
+    return null
+  })
+  await wake(store, student, start, interrupted)
+  expect(interrupted).toHaveBeenCalledOnce()
+})
+
 it('模型异常不原地重试，也不吞掉稍后到点的询问。过期后不再空转', async () => {
   const start = at(2, 19)
   const store = memory(await night(student, start + 1))

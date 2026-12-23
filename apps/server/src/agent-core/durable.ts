@@ -1296,20 +1296,23 @@ async function runWake(
     mode !== 'due' && enabled(book, now) && !waiting.length && !signal && !due
       ? overviewTurn(store, revision, book, now, ask)
       : undefined
-  let failure: { cause: unknown } | undefined
+  let claimed: number | undefined
   const turn =
     ask && !waiting.length && !check && !signal
       ? await deliberate(ready, facts, now, book.prefs.timeZone, {
           ...(overview && { overview: overview.decide }),
-          invitations: async (input) => {
-            try {
-              return await ask(instruction, JSON.stringify(input))
-            } catch (cause) {
-              // 保住下一次约定的唤醒，再将故障交给调用者。不能原地重试同一次邀请。
-              failure = { cause }
-              return null
-            }
+          // 先保存没有邀请结果时的下次唤醒。崩溃后仍按约定继续，不重花本次判断。
+          async claimInvitations(next) {
+            const claim = { ...book, state: { ...next } }
+            overview?.finish(claim.state, now)
+            schedule(claim, now)
+            if (!(await store.save(owner, revision, claim))) return false
+            const row = await store.load(owner)
+            if (row.revision !== revision + 1 || clock() !== now) return false
+            claimed = row.revision
+            return true
           },
+          invitations: (input) => ask(instruction, JSON.stringify(input)),
         })
       : await review(
           ready,
@@ -1336,8 +1339,7 @@ async function runWake(
   book.state = state
   overview?.finish(state, at, message)
   schedule(book, at)
-  const saved = await store.save(owner, overview?.revision ?? revision, book)
-  if (failure) throw failure.cause
+  const saved = await store.save(owner, claimed ?? overview?.revision ?? revision, book)
   if (saved) return message
   // 在途回顾可能恰在约定起点交卷。只重读一次，重新核对本人此刻的授权和联系记录。
   if (mode === 'due' && retries)

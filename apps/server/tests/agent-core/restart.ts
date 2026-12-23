@@ -63,6 +63,11 @@ async function replay() {
   }
   function model(owner: string): Ask | undefined {
     switch (process.argv[4]) {
+      case 'exitInvitation':
+        return async (_, input) => {
+          if (!JSON.parse(input).选项[0].动作.includes('毕业短片')) throw Error('不是预期的邀请')
+          process.exit(0)
+        }
       case 'overview':
         return async () => {
           reads.push('模拟回顾 ' + owner)

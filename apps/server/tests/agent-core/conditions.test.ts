@@ -28,6 +28,45 @@ function say(store: Store, text: string, follow: unknown, now = monday + 1, focu
   )
 }
 
+it.each([1, 2, 8])('%i 个执行者同时看到毕业短片的空档，只有一个发起判断', async (count) => {
+  const store = memory(await project())
+  await advance(store, owner, monday, evening - 1)
+  const ask = vi.fn(choose)
+  const results = await Promise.all(
+    Array.from({ length: count }, () => wake(store, owner, evening, ask)),
+  )
+  expect(ask).toHaveBeenCalledTimes(1)
+  expect(results.filter(Boolean)).toEqual([expect.stringContaining('毕业短片')])
+  expect((await store.load(owner)).book.state.contacts).toHaveLength(1)
+})
+
+it.each(['调用前', '调用后'])('领取空档后本人改口，%s收到的限制都能阻止旧邀请', async (when) => {
+  const store = memory(await project())
+  await advance(store, owner, monday, evening - 1)
+  const change = () => say(store, deadline, timing('deadline'), evening)
+  const ask = vi.fn(async () => {
+    if (when === '调用后') await change()
+    return choose()
+  })
+  const result = await wake(
+    {
+      ...store,
+      async save(...args) {
+        const saved = await store.save(...args)
+        if (saved && when === '调用前') await change()
+        return saved
+      },
+    },
+    owner,
+    evening,
+    ask,
+  )
+  expect(ask).toHaveBeenCalledTimes(Number(when === '调用后'))
+  expect(result).toBeUndefined()
+  expect((await store.load(owner)).book.state.contacts).toEqual([])
+  expect((await advance(store, owner, evening, late)).map(([t]) => t)).toEqual([late])
+})
+
 it('能确认等哪件事时先保留条件。缺应交时间、只有入口关闭或旧缓存都不能放行', async () => {
   for (const course of [
     paper({ due: null, lock: evening - 10 }),

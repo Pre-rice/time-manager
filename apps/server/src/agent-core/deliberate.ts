@@ -5,7 +5,7 @@ import { remainingWork } from './availability'
 import type { Ask } from './agreements'
 import { blocked, startNotice, margin, type Action, type Snapshot, type State } from './actions'
 import type { Exchange } from './commitments'
-import { review, type Context, type OverviewDecision } from './review'
+import { review, type Context, type ScheduledReview } from './review'
 
 // 模型选择本次回顾内的行动。时间、对象、出处和真实读取范围不接受模型回填。
 const choice = z.strictObject({
@@ -127,7 +127,7 @@ export async function deliberate(
   facts: Snapshot,
   now: number,
   timeZone: string,
-  decide: DecideFromOptions | { invitations: DecideFromOptions; overview?: OverviewDecision },
+  decide: DecideFromOptions | (ScheduledReview & { invitations: DecideFromOptions }),
   checkCitation?: CheckCitation,
   ask?: Ask,
   exchange?: Exchange,
@@ -282,11 +282,7 @@ export async function deliberate(
     },
     ask,
     exchange,
-    typeof decide === 'function'
-      ? 'all'
-      : decide.overview
-        ? { overview: decide.overview }
-        : 'agreements',
+    typeof decide === 'function' ? 'all' : decide,
   )
   if (!turn) return null
   const { context, state: updated } = turn
