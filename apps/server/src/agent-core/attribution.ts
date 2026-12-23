@@ -7,7 +7,7 @@ import type { Matter } from './availability'
 import type { Ask } from './agreements'
 import type { Book, Store, Turn } from './durable'
 import type { Outcome } from './checkIn'
-import { matterId } from './submission'
+import { matterId, submissionContactAt } from './submission'
 
 // 只比较已经收到的材料。允许讨论线索不等于允许读取群聊或查平台。
 export type SignalRule = {
@@ -378,6 +378,12 @@ export function planSignal(state: State, facts: Snapshot, s: Signal, now: number
     if (n.holdUntil) hold = Math.max(hold, Math.min(n.holdUntil, f.until - 1))
   }
   const options = id ? s.options.filter((o) => o.id === id) : s.options
+  // 问题会展示全部候选。有人要求暂停其中一份时，不能拿剩下的选项猜归属。
+  for (const option of options) {
+    const allowedAt = submissionContactAt(facts, option.id)
+    if (allowedAt === undefined || allowedAt >= f.until) return
+    hold = Math.max(hold, allowedAt)
+  }
   // 已交或时间一致的课程仍是可能的答案，不能据此把消息自动判给另一门。
   const last = state.contacts.findLast((c) => c.signal?.key === s.key)
   const informed =

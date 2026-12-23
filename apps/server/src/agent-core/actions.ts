@@ -16,7 +16,7 @@ import {
 } from './commitments'
 import { assess, remainingWork, type Calendar, type Matter, type Period } from './availability'
 import { assigned, noticeAction, quote, type Watch } from './agreements'
-import { describeSubmission, describeAlert } from './submission'
+import { describeSubmission, describeAlert, submissionContactAt } from './submission'
 import { checkInText, verifiedTopic, type CheckIn } from './checkIn'
 import type { PendingTiming } from './references'
 import type { Timing } from './timing'
@@ -561,16 +561,15 @@ function reminderAt(facts: Snapshot, item: Matter) {
 }
 
 export function alertAt(state: State, facts: Snapshot, item: Matter) {
-  if (facts.reminderQuestions?.some((q) => q.matterId === item.id)) return
-  const stop = facts.stoppedSubmissions?.find((s) => s.matterId === item.id)
-  if (stop && stop.until === undefined) return
+  const allowedAt = submissionContactAt(facts, item.id)
+  if (allowedAt === undefined) return
   const alert = item.submission?.alert
   if (!alert) return
   const prior = lastAlert(state, item)
-  if ((alert.advice || alert.previous) && prior?.alert !== alert.key) return stop?.until ?? 0
+  if ((alert.advice || alert.previous) && prior?.alert !== alert.key) return allowedAt
   const at = reminderAt(facts, item)
   if (at === undefined || (prior?.alert === alert.key && prior.at >= at)) return
-  return Math.max(at, stop?.until ?? at)
+  return Math.max(at, allowedAt)
 }
 
 function renderPart(

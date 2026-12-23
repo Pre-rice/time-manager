@@ -1,6 +1,18 @@
 import type { ElearningAssignment } from '@tm/shared/elearning'
 import { createBusinessTimeZone } from '@tm/shared'
 import type { Matter } from './availability'
+import type { Snapshot } from './actions'
+
+// 停的是这份作业的提交提醒和改期警示。换一个消息来源不能绕开同一项约定。
+export function submissionContactAt(facts: Snapshot, id: string) {
+  if (
+    facts.reminderQuestions?.some((q) => q.matterId === id) ||
+    facts.awaitingSubmissions?.includes(id)
+  )
+    return
+  const stop = facts.stoppedSubmissions?.find((s) => s.matterId === id)
+  return stop ? stop.until : 0
+}
 
 export function matterId(t: Pick<Submission, 'courseId' | 'assignmentId'>) {
   return JSON.stringify(['elearning', t.courseId, t.assignmentId])
