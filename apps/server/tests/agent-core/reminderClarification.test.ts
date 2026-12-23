@@ -1,7 +1,7 @@
 import { expect, it, vi } from 'vitest'
 import type { Ask } from '../../src/agent-core/agreements'
 import { receiveByScope, restoreSubmission, resume, wake } from '../../src/agent-core/durable'
-import { changeReminders, inboxStatus } from '../../src/agent-core/handoff'
+import { changeReminders, confirmReminders, inboxStatus } from '../../src/agent-core/handoff'
 import { ModelUnavailable } from '../../src/agent-core/responsibilities'
 import { serviceReady, work } from '../../src/agent-core/worker'
 import { memory, monday } from './direct'
@@ -265,6 +265,151 @@ it('本人接手按事项选择，拒绝重复、错账号、跨日和被后来�
   })
   const fresh = (await inboxStatus(s, owner, monday + 1)).reminders!
   await receiveByScope(s, say('等一下', 'later'), monday + 2, failed)
-  expect((await inboxStatus(s, owner, monday + 2)).reminders).toBeUndefined()
+  expect((await inboxStatus(s, owner, monday + 2)).reminders?.messages).toEqual([
+    { id: 'later', text: '等一下', at: monday + 2 },
+  ])
   expect(await changeReminders(s, owner, fresh, [pick], monday + 2)).toBe(false)
+})
+
+it.each([false, true])('本人先指定设置，再确认原话只涉及提醒。已经重定全部 %s', async (every) => {
+  const s = await threeCourses()
+  const turn = say(all)
+  await receiveByScope(s, turn, monday, failed)
+  const first = await inboxStatus(s, owner, monday)
+  const stop = { matterId: ids[2]!, decision: '停止' } as const
+  const chosen = every ? [pause, keep, stop] : [keep, stop]
+  expect(await changeReminders(s, owner, first.reminders!, chosen, monday)).toBe(true)
+  const state = await inboxStatus(s, owner, monday)
+  const form = state.pending[0]!.remindersOnly!
+  expect(form.targets.map((t) => t.matterId)).toEqual(every ? [] : [ids[0]])
+  expect(state.reminders?.items.map((t) => t.awaiting)).toEqual([every ? [] : [turn.id], [], []])
+  expect(await confirmReminders(s, owner, form, [stop], monday)).toBe(false)
+  expect(
+    await confirmReminders(
+      s,
+      owner,
+      form,
+      every ? [] : [{ matterId: ids[0]!, decision: '停止' }],
+      monday,
+    ),
+  ).toBe(true)
+  const done = await receiveByScope(s, turn, monday, failed)
+  expect(done.reply).toContain('保留你后来选定')
+  expect(done.superseded?.map((t) => t.decision)).toEqual(chosen.map((t) => t.decision))
+  expect(await delivered(s)).toMatchObject({ sent: [2], paused: every ? [1] : [], pending: 0 })
+})
+
+it('本人在线确认只涉及提醒，第一次判断尚未返回也能办完，晚到结果不能覆盖', async () => {
+  const s = await threeCourses()
+  const result = await receiveByScope(s, say(all), monday, async (sys, input) => {
+    const form = (await inboxStatus(s, owner, monday)).pending[0]!.remindersOnly!
+    expect(
+      await confirmReminders(
+        s,
+        owner,
+        form,
+        ids.map((matterId, i) => ({ matterId, decision: i === 1 ? '照旧' : '停止' })),
+        monday,
+      ),
+    ).toBe(true)
+    return stopAll(sys, input)
+  })
+  expect(result).toMatchObject({ confirmedAt: monday })
+  expect(await delivered(s)).toMatchObject({ sent: [2], stopped: [1, 3], pending: 0 })
+})
+
+const stopAll = agree([change(all, '全部')], Array(3).fill('停止'))
+const keep = { matterId: ids[1]!, decision: '继续' } as const
+const pause = { matterId: ids[0]!, decision: '今天暂停' } as const
+
+it('故障期间本人立即改两项。只跨过看过的原话，未选的仍等恢复', async () => {
+  const s = await threeCourses()
+  for (const [i, text] of [all, ambiguous].entries())
+    await receiveByScope(s, say(text, 't' + i), monday, failed)
+  const form = (await inboxStatus(s, owner, monday)).reminders!
+  expect(form.messages.map((m) => m.text)).toEqual([all, ambiguous])
+  expect(
+    await changeReminders(s, owner, { ...form, messages: form.messages.slice(1) }, [keep], monday),
+  ).toBe(false)
+  expect(await changeReminders(s, owner, form, [keep, pause], monday)).toBe(true)
+  const frozen = await saved(s)
+  expect(frozen.receipts).toEqual([])
+  expect(frozen.inbox.map((e) => e.requests)).toEqual([1, 1])
+  const restart = () => memory(JSON.parse(JSON.stringify(frozen)))
+  expect(await delivered(restart())).toMatchObject({
+    sent: [2],
+    paused: [1],
+    pending: 2,
+    onTime: true,
+  })
+  const newer = restart()
+  await receiveByScope(newer, say(all, 'newer'), monday, failed)
+  expect(await delivered(newer)).toMatchObject({ sent: [], pending: 3 })
+  const resumed = restart()
+  await resume(resumed, owner, monday + 1, stopAll)
+  await resume(resumed, owner, monday + 1, guess)
+  const book = await saved(resumed)
+  expect(book.receipts.map((r) => r.turn.id)).toEqual(['t0', 't1'])
+  expect(book.receipts[0]?.reply).not.toContain('生态学')
+  expect(book.receipts[1]?.reply).not.toContain('生态学')
+  expect(await delivered(resumed)).toMatchObject({
+    sent: [2],
+    paused: [1],
+    stopped: [3],
+    waiting: [],
+    pending: 0,
+  })
+})
+
+it('在第二次判断返回前重新选择，晚到的结果只办剩余约定', async () => {
+  const s = await threeCourses()
+  await receiveByScope(s, say(all), monday, async (sys, input) => {
+    if (JSON.parse(input).提醒清单) {
+      const form = (await inboxStatus(s, owner, monday)).reminders!
+      expect(await changeReminders(s, owner, form, [keep], monday)).toBe(true)
+    }
+    return stopAll(sys, input)
+  })
+  expect(await delivered(s)).toMatchObject({ sent: [2], stopped: [1, 3], pending: 0 })
+})
+
+it('本人重新选择没有结清整句话，另一份作业的提交仍要记下', async () => {
+  const s = await threeCourses()
+  await receiveByScope(s, say(mixed), monday, failed)
+  const form = (await inboxStatus(s, owner, monday)).reminders!
+  expect(await changeReminders(s, owner, form, [keep], monday)).toBe(true)
+  await resume(
+    s,
+    owner,
+    monday + 1,
+    agree(
+      [
+        change(mixed.slice(0, -progress.length), [2], '停止', '今天'),
+        { quote: progress, voice: '其他交代' },
+      ],
+      ['无变更', '今天暂停', '无变更'],
+    ),
+  )
+  expect(await delivered(s)).toMatchObject({
+    sent: [1, 2, 3],
+    reports: [1],
+    paused: [],
+    pending: 0,
+  })
+})
+
+it('跨授权不能用之前对积压的选择放行，也不能重用旧表单', async () => {
+  const s = await threeCourses()
+  await receiveByScope(s, say(all), monday, failed)
+  const form = (await inboxStatus(s, owner, monday)).reminders!
+  expect(await changeReminders(s, owner, form, [keep], monday)).toBe(true)
+  await feed(
+    s,
+    { ...coverage, courseId: original[1]!.courseId, revision: 2, read: null },
+    monday + 1,
+  )
+  const next = (await inboxStatus(s, owner, monday + 1)).reminders!
+  expect(next.items.map((t) => t.matterId)).toEqual([ids[0], ids[2]])
+  expect(await changeReminders(s, owner, next, [keep], monday + 1)).toBe(false)
+  expect(await delivered(s)).toMatchObject({ sent: [], pending: 1 })
 })

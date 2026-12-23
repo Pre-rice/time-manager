@@ -16,6 +16,7 @@ import { matterId } from './submission'
 import { createBusinessTimeZone } from '@tm/shared'
 
 export type Target = { matterId: string; title: string; revision: number }
+export type ReminderChoice = { matterId: string; decision: '继续' | '今天暂停' | '停止' }
 export type ContactReview = Target & {
   confirmedAt?: number
   decision: '照旧' | '停止' | '等待' | '今天暂停'
@@ -124,6 +125,11 @@ export function submissionHolds(book: Book, { entry, ids }: Waiting) {
       continue
     }
     if (unchanged.some((c) => c.matterId === m.id)) continue
+    // 本人看过这批原话后重新指定了提醒。停联、暂停和提交进度仍由履约时的事实决定。
+    if (
+      entry.superseded?.some((t) => t.matterId === m.id && current?.some((c) => sameContact(c, t)))
+    )
+      continue
     const verified = entry.alerts?.find((c) => c.matterId === m.id && c.decision === '照旧')
     if (!verified || !current?.some((t) => sameContact(t, verified))) held.add(m.id)
   }

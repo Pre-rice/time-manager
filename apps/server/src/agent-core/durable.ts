@@ -30,6 +30,7 @@ import {
   reminderRemainder,
   stopped,
   type ContactReview,
+  type ReminderChoice,
   type Target,
 } from './submissionContact'
 import { currentReading, skipMandates, isChat, pendingScope, type Reading } from './turnReading'
@@ -86,6 +87,7 @@ type Incoming = {
   progressAtArrival?: ReturnType<typeof namedSubmission>
   targets?: Target[]
   reminderPlan?: ReminderPlan
+  superseded?: (ReminderChoice & Target & { at: number })[]
   unchanged?: (Target & { quote: string })[]
   alerts?: ContactReview[]
   contactsAtArrival?: number
@@ -774,7 +776,8 @@ async function reviewIncoming(
   const review = entry.reminderPlan
     ? await readReminderDecision(turn.text, entry.targets!, entry.reminderPlan, ask)
     : await reviewContacts(before, turn, missing, entry.at, ask)
-  if (!review) return { book: before }
+  // 判断中断时本人可能已经接手。重新读取，不能用请求前的快照答复仍在等待。
+  if (!review) return { book: (await read(store, turn.owner, time())).book }
   for (let attempt = 0; attempt < 3; attempt++) {
     const { revision, book } = await read(store, turn.owner, time())
     const current = book.inbox.find((r) => r.turn.id === turn.id)
@@ -1051,17 +1054,21 @@ export async function handleIncoming(
     const answer = apply(book, outcome, first, now, decision.matterId)
     const changed = controls?.length ? applyControls(book, first, controls) : ''
     const revised = book.facts.version === version + 1
-    const withdrawals = stopped(first.alerts)
+    // 按最新存储中的本人操作筛选。原始判断仍用于分离整句里的其他交代。
+    const superseded = book.inbox[index]!.superseded
+    const alerts = first.alerts?.filter((c) => !superseded?.some((t) => sameContact(c, t)))
+    const withdrawals = stopped(alerts)
     const numbered =
       !!first.reminderPlan &&
       !!turn.conversation?.trim() &&
       !changed &&
       (outcome === unclear || (outcome.kind === 'none' && !answer) || outcome.kind === 'report')
-    const notices = commitContacts(book, turn, now, first.alerts, numbered)
+    const notices = commitContacts(book, turn, now, alerts, numbered)
     const asking = book.facts.reminderQuestions?.filter((q) => q.turn === id)
     const specific = asking?.length && (outcome === unclear || (outcome.kind === 'none' && !answer))
     const receipt: Receipt = {
       ...book.inbox[index]!,
+      ...(superseded && alerts && { alerts }),
       ...(numbered &&
         asking?.length && {
           reminderOptions: asking.map(({ matterId, title, revision }) => ({

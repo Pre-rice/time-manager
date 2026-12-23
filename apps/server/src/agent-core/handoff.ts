@@ -23,6 +23,7 @@ import {
   commitContacts,
   stopped,
   type ContactReview,
+  type ReminderChoice,
   type Target,
 } from './submissionContact'
 
@@ -33,6 +34,7 @@ type ReminderForm = {
   id: string
   text: string
   targets: Target[]
+  superseded?: Pending['superseded']
 }
 type ReminderConfirmation = {
   owner: string
@@ -119,21 +121,31 @@ function describe({ book, revision }: Edition, now: number) {
       }))
     let issue: string | undefined
     const limited = recovery.kind === 'scheduled' && recovery.limited && recovery.at > now
-    if ((recovery.kind === 'blocked' || limited) && now >= e.at) {
+    const blocked = (recovery.kind === 'blocked' || limited) && now >= e.at
+    // 本人明确整句只涉及提醒时，可直接办完。已经重新指定的项只展示，不能用旧话改回去。
+    if (
+      !index &&
+      (blocked || (e.reminderPlan && now >= e.at)) &&
+      e.targets?.length &&
+      !questions.length &&
+      !e.preparations?.length &&
+      !book.preparations?.some((j) => j.step.kind !== 'end')
+    ) {
+      const replaced = (t: Target) => e.superseded?.some((o) => sameContact(t, o))
+      const targets = e.targets.filter((t) => !replaced(t))
+      const remaining = current?.filter((t) => !replaced(t)) ?? []
+      const all = e.superseded && contactTargets(book, e.turn, now, true)
+      if (
+        targets.length === remaining.length &&
+        remaining.every((t) => targets.some((o) => sameContact(t, o))) &&
+        !e.superseded?.some((t) => !all?.some((o) => sameContact(t, o))) &&
+        !stopped(e.alerts).some((t) => !replaced(t))
+      )
+        remindersOnly = { ...base, targets, ...(e.superseded && { superseded: e.superseded }) }
+    }
+    if (blocked) {
       const stop = !index && reading(book, e)
       if (stop) choices.push({ ...base, ...stop })
-      // 整句由本人重新指定，不靠模型替人勾选。不得顺带放行查阅、其他询问或撤回已核实的停联。
-      if (
-        !index &&
-        current?.length &&
-        e.targets?.length === current.length &&
-        current.every((t) => e.targets!.some((o) => sameContact(o, t))) &&
-        !questions.length &&
-        !e.preparations?.length &&
-        !book.preparations?.some((j) => j.step.kind !== 'end') &&
-        !stopped(e.alerts).length
-      )
-        remindersOnly = { ...base, targets: e.targets }
       for (const target of current ?? []) {
         if (
           !e.targets?.some((t) => sameContact(t, target)) ||
@@ -183,7 +195,10 @@ function describe({ book, revision }: Edition, now: number) {
         pausedReadings.length && '相关资料查阅已暂停。',
         stop && '可以直接确认停止查阅「' + stop.title + '」。',
         choices.some((c) => c.kind === 'keepReminder') && '可以先单独保留一项提醒。',
-        remindersOnly && '如果这句话只涉及提交提醒，可以逐项确认保留或停止。',
+        remindersOnly &&
+          (remindersOnly.targets.length
+            ? '如果这句话只涉及提交提醒，可以逐项确认保留或停止。'
+            : '提醒已按你后来的选择处理。可以确认这句话没有其他交代。'),
       ]
         .filter(Boolean)
         .join('\n')
@@ -270,13 +285,16 @@ function describe({ book, revision }: Edition, now: number) {
   }
 }
 
-// 即使模型把撤回当作了闲聊，本人也能看见仍在履行的约定。队列未清时沿用逐句接手，
-// 不让一次设置操作覆盖正在办理的交代。
+// 在途原话完整展示给本人。只允许重定每条收件当时都能核实、至今未换版的约定。
+// 旧入口仍沿用逐句接手。
 function reminderSettings({ book, revision }: Edition, now: number) {
-  if (book.inbox.length) return
-  const { facts } = book
-  const targets = activeReminders(book, now, true)
-  if (!targets) return
+  const { facts, inbox } = book
+  if (inbox.some((e) => !e.reminderPlan || e.at > now)) return
+  const targets = activeReminders(book, now, true)?.filter((t) =>
+    inbox.every((e) => e.targets?.some((o) => sameContact(o, t))),
+  )
+  if (!targets?.length) return
+  const messages = inbox.map(({ turn, at }) => ({ id: turn.id, text: turn.text, at }))
   const zone = createBusinessTimeZone(book.prefs.timeZone)
   const dayEnd =
     zone.businessDayRange(zone.businessDate(new Date(now * 60000))).end.getTime() / 60000
@@ -286,9 +304,12 @@ function reminderSettings({ book, revision }: Edition, now: number) {
       (s) => s.matterId === target.matterId && (s.until ?? Infinity) > now,
     )
     const status = pending ? '待澄清' : !stopped ? '按约定' : stopped.until ? '今天暂停' : '已停止'
-    return { ...target, status }
+    const awaiting = inbox
+      .filter((e) => !e.superseded?.some((t) => sameContact(t, target)))
+      .map((e) => e.turn.id)
+    return { ...target, status, awaiting }
   })
-  return { owner: facts.owner, revision, dayEnd, items }
+  return { owner: facts.owner, revision, dayEnd, items, messages }
 }
 
 // 只接受可信的本人操作。仅更新选中的约定，保留原话和当时实际给出的回执。
@@ -296,7 +317,7 @@ export async function changeReminders(
   store: Store,
   owner: string,
   form: NonNullable<ReturnType<typeof reminderSettings>>,
-  choices: { matterId: string; decision: '继续' | '今天暂停' | '停止' }[],
+  choices: ReminderChoice[],
   now: number,
 ) {
   const edition = await read(store, owner, now)
@@ -325,6 +346,15 @@ export async function changeReminders(
         chosenAt: now,
         ...(decision === '今天暂停' && { until: current.dayEnd }),
       })
+  for (const entry of book.inbox) {
+    entry.superseded = [
+      ...(entry.superseded ?? []).filter((t) => !selected.has(t.matterId)),
+      ...choices.map(({ matterId, decision }) => {
+        const { title, revision } = entry.targets!.find((t) => t.matterId === matterId)!
+        return { matterId, title, revision, decision, at: now }
+      }),
+    ]
+  }
   facts.version++
   schedule(book, now, true)
   return store.save(owner, revision, book)
@@ -398,6 +428,7 @@ function finish(
     version: entry.version,
     ...(entry.requests !== undefined && { requests: entry.requests }),
     ...(entry.recovery && { recovery: entry.recovery }),
+    ...(entry.superseded && { superseded: entry.superseded }),
     ...extra,
     reply,
     outcome: { kind: 'none', reply: '' },
@@ -428,7 +459,10 @@ export async function confirmReminders(
     if (prior?.confirmedAt !== undefined && prior.decision !== decision) return false
     alerts.push({ ...target, decision, quote: current.text, confirmedAt: now })
   }
-  const reply = commitContacts(book, entry.turn, now, alerts).join('\n')
+  const reply = [
+    ...(entry.superseded?.length ? ['已保留你后来选定的提醒设置。'] : []),
+    ...commitContacts(book, entry.turn, now, alerts),
+  ].join('\n')
   finish(book, entry, now, reply, { alerts })
   schedule(book, now, true)
   return store.save(owner, revision, book)
