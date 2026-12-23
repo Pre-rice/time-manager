@@ -33,6 +33,7 @@ import {
   type Target,
 } from './submissionContact'
 import { currentReading, skipMandates, isChat, pendingScope, type Reading } from './turnReading'
+import { readReminderDecision } from './reminderDecisions'
 import {
   conversationBatch,
   independentStatement,
@@ -79,6 +80,7 @@ type Incoming = {
   outage?: { service: string; epoch: number; at: number }
   progressAtArrival?: ReturnType<typeof namedSubmission>
   targets?: Target[]
+  reminderPlan?: { dayEnd: number; rest?: string }
   unchanged?: (Target & { quote: string })[]
   alerts?: ContactReview[]
   contactsAtArrival?: number
@@ -409,7 +411,7 @@ function namedSubmission(facts: Snapshot, turn: Turn) {
 }
 
 // 先收下原话，避免理解期间后台抢先打扰。重试只针对写入竞争，不重复调用模型。
-async function enqueue(store: Store, turn: Turn, now: number) {
+async function enqueue(store: Store, turn: Turn, now: number, byScope: boolean) {
   for (let i = 0; i < 3; i++) {
     const { book, revision } = await read(store, turn.owner, now)
     const receipt = existing(book, turn)
@@ -441,7 +443,8 @@ async function enqueue(store: Store, turn: Turn, now: number) {
         book.facts.matters.some((m) => m.id === j.matterId && m.title === turn.text.trim()),
     )
     const targets = !signal && !titleAnswer && contactTargets(book, turn, now)
-    const unchanged = targets && unchangedReminders(book, turn.text, targets)
+    const unchanged = targets && !byScope && unchangedReminders(book, turn.text, targets)
+    const zone = targets && byScope && createBusinessTimeZone(book.prefs.timeZone)
     const progress = namedSubmission(book.facts, turn)
     const title = !signal && independentTitle(book, turn)
     book.inbox.push({
@@ -453,6 +456,12 @@ async function enqueue(store: Store, turn: Turn, now: number) {
       }),
       ...(progress && { progressAtArrival: structuredClone(progress) }),
       ...(targets && { targets }),
+      ...(zone && {
+        reminderPlan: {
+          dayEnd:
+            zone.businessDayRange(zone.businessDate(new Date(now * 60000))).end.getTime() / 60000,
+        },
+      }),
       ...(unchanged && { unchanged }),
       ...(preparations?.length && { preparations }),
       ...(turn.conversation && { contactsAtArrival: book.state.contacts.length }),
@@ -475,7 +484,9 @@ async function understandTurn(
   ask: Ask,
   reading?: Reading,
 ): Promise<Awaited<ReturnType<typeof interpret>> & { controls?: Control[] }> {
-  const text = reminderRemainder(first.turn.text, first.alerts)
+  const text = first.reminderPlan
+    ? (first.reminderPlan.rest ?? first.turn.text)
+    : reminderRemainder(first.turn.text, first.alerts)
   if (text === undefined) throw Error('无法核对提交提醒的原话')
   const turn = { ...first.turn, text }
   if (!turn.text) return { answer: '', outcome: { kind: 'none', reply: '' } }
@@ -564,7 +575,7 @@ async function understandTurn(
       }
   }
   // 只略去已经核对的简单维持分句。省略主语时保留上文，不能把「我交了」移给另一件事。
-  const kept = first.alerts?.filter((c) => c.restatement)
+  const kept = first.reminderPlan ? undefined : first.alerts?.filter((c) => c.restatement)
   const rest = remainingStatement(request.text, kept)
   const named = first.progressAtArrival?.item
   if (
@@ -710,7 +721,9 @@ async function reviewIncoming(
   const missing = missingContacts(entry)
   if (!missing?.length) return { book: before }
   const { turn } = entry
-  const review = await reviewContacts(before, turn, missing, entry.at, ask)
+  const review = entry.reminderPlan
+    ? await readReminderDecision(turn.text, entry.targets!, entry.reminderPlan.dayEnd, ask)
+    : await reviewContacts(before, turn, missing, entry.at, ask)
   if (!review) return { book: before }
   for (let attempt = 0; attempt < 3; attempt++) {
     const { revision, book } = await read(store, turn.owner, time())
@@ -723,15 +736,21 @@ async function reviewIncoming(
         current.recovery?.attempts !== entry.recovery.attempts)
     )
       return { book }
-    const checks = [...(current.alerts ?? []), ...review.checks]
-    if (reminderRemainder(turn.text, checks) === undefined) return { book }
+    // 本人可能已单独确认了一项。仍按原编号读整句，只写缺项。
+    const additions =
+      'rest' in review
+        ? review.checks.filter((c) => missing.some((t) => sameContact(c, t)))
+        : review.checks
+    const checks = [...(current.alerts ?? []), ...additions]
+    if ('rest' in review) current.reminderPlan!.rest = review.rest
+    else if (reminderRemainder(turn.text, checks) === undefined) return { book }
     if (!current.alerts && 'otherTopic' in review && review.otherTopic)
       current.otherTopic = review.otherTopic
     current.alerts = checks
     if (!missingContacts(current)?.length) delete current.reviewRecovery
     schedule(book, time(), true)
     if (await store.save(turn.owner, revision, book))
-      return entry.alerts ? { book } : { book, draft: review.draft }
+      return entry.alerts || !('draft' in review) ? { book } : { book, draft: review.draft }
   }
   throw Error('记录持续变化，提交提醒仍待核对')
 }
@@ -774,18 +793,18 @@ export async function reviewQueued(
   return !current || !missingContacts(current)?.length
 }
 
-export async function receive(
-  store: Store,
-  input: Turn,
-  now: number,
-  ask: Ask,
-  clock?: () => number,
-) {
-  const turn = structuredClone(input)
-  const { owner, id, text } = turn
-  if (!owner.trim() || !id.trim() || !text.trim()) throw new Error('本人消息无效')
-  const { book, inserted } = await enqueue(store, turn, now)
-  return handleIncoming(store, book, turn, now, ask, inserted ? 'new' : 'retry', clock)
+// 新旧实验共用收件、恢复和履约。协议由入口选定，随收件保存，重试和模型都不能切换。
+export const receive = receiveUsing(false)
+export const receiveByScope = receiveUsing(true)
+
+function receiveUsing(byScope: boolean) {
+  return async function (store: Store, input: Turn, now: number, ask: Ask, clock?: () => number) {
+    const turn = structuredClone(input)
+    const { owner, id, text } = turn
+    if (!owner.trim() || !id.trim() || !text.trim()) throw new Error('本人消息无效')
+    const { book, inserted } = await enqueue(store, turn, now, byScope)
+    return handleIncoming(store, book, turn, now, ask, inserted ? 'new' : 'retry', clock)
+  }
 }
 
 // 仅由收件和已抢到本次恢复机会的后台调用。重发同一条在办的独立交代不多开一次判断。

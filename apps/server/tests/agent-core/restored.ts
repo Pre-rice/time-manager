@@ -44,6 +44,20 @@ const change = monday + 10
 const recovery = { before: change - 1, after: change + 3, expired: update.due + 1, down: Infinity }
 type Timing = keyof typeof recovery
 
+export async function courseStore(index = 0) {
+  const courses = index < 12 ? original : transfer
+  const b = blank(owner)
+  if (index === 11) b.facts.quietUntil = monday + 70
+  const store = memory(b)
+  for (const item of courses) {
+    const { courseId, assignmentId } = item
+    await feed(store, item)
+    await feed(store, { ...sample, courseId, assignmentId })
+    await feed(store, { ...coverage, courseId, read: null })
+  }
+  return { courses, store }
+}
+
 export async function replayOutage(
   index: number,
   timing: Timing,
@@ -52,16 +66,7 @@ export async function replayOutage(
   earlier: string[] = [],
   accept = receive,
 ) {
-  const courses = index < 12 ? original : transfer
-  const b = blank(owner)
-  if (index === 11) b.facts.quietUntil = monday + 70
-  let store = memory(b)
-  for (const item of courses) {
-    const { courseId, assignmentId } = item
-    await feed(store, item)
-    await feed(store, { ...sample, courseId, assignmentId })
-    await feed(store, { ...coverage, courseId, read: null })
-  }
+  let { courses, store } = await courseStore(index)
   let now = monday
   let faults = 0
   const decisions: unknown[] = []

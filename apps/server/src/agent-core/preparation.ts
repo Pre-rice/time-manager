@@ -104,7 +104,9 @@ export async function confirmPreparation(
     typeof notify !== 'boolean' ||
     proposal.original !==
       remainingStatement(
-        remainingStatement(receipt.turn.text, stopped(receipt.alerts)) ?? '',
+        receipt.reminderPlan?.rest ??
+          remainingStatement(receipt.turn.text, stopped(receipt.alerts)) ??
+          '',
         receipt.controls,
       ) ||
     !proposal.original.trim() ||
