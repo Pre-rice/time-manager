@@ -856,6 +856,12 @@ export async function reviewQueued(
         if (result) {
           member.alerts = result.checks
           member.reminderPlan!.rest = result.rest
+          if (
+            'topic' in result &&
+            typeof result.topic === 'string' &&
+            member.turn.text.startsWith(result.topic)
+          )
+            member.otherTopic = result.topic
         }
         // 不完整的行回到单句补核。没有新的中断，不能反复合读。
         delete member.reviewRecovery

@@ -76,6 +76,64 @@ it('跨场景沿用同一错误理解，分数必须暴露误发、误停和漏�
   })
 })
 
+it.each(['吻合', '分歧', '错引', '涉及约定', '有疑问', '不够具体'])(
+  '只复用两次独立核对过的近况，保留原来每句的位置 %s',
+  async (mode) => {
+    const text =
+      mode === '涉及约定'
+        ? '观鸟记录我刚交了。'
+        : mode === '有疑问'
+          ? '图书馆开门了吗？'
+          : '图书馆开门了。'
+    const topic =
+      mode === '涉及约定'
+        ? '观鸟记录'
+        : mode === '错引'
+          ? '开门'
+          : mode === '不够具体'
+            ? '图'
+            : '图书馆'
+    const seen: string[] = []
+    const ask: Ask = async (s, i) => {
+      const data = JSON.parse(i)
+      if (data.本人这次说) seen.push(data.本人这次说)
+      if (!data.消息) return model(s, i)
+      const response = (await model(s, i)) as { rows: Line[] }
+      return {
+        rows: response.rows.map((row) => ({
+          ...row,
+          topic: mode === '分歧' && s.includes('逐一判断') ? '图书' : topic,
+        })),
+      }
+    }
+    const row = await replayOutage(0, 'before', ask, except, [before[0]!, text], receiveByScope)
+    expect(row).toMatchObject({ pending: 0, onTime: true, consistent: true })
+    expect(row.replies).toHaveLength(3)
+    expect(seen).toEqual(mode === '吻合' ? [before[0]] : [before[0], text])
+  },
+)
+
+it('合读后新增的事项与近况同名，原先的话题不能替这句办完对话', async () => {
+  const store = await pending()
+  await work(store, owner, monday, async (s, i) => {
+    const answer = (await model(s, i)) as { rows: Line[] }
+    return { rows: answer.rows.map((row) => ({ ...row, topic: '自习室' })) }
+  })
+  const book = await saved(store)
+  expect(book.inbox[1]?.otherTopic).toBe('自习室')
+  book.facts.matters.push({ id: 'study', title: '自习室', done: false, due: null, remaining: null })
+  book.facts.version++
+  const fresh = memory(book)
+  const seen: string[] = []
+  const ask: Ask = async (s, i) => {
+    if (JSON.parse(i).本人这次说) seen.push(JSON.parse(i).本人这次说)
+    return model(s, i)
+  }
+  for (let i = 0; i < 3; i++) await work(fresh, owner, monday + 1, ask)
+  expect(seen).toEqual(before.slice(0, 2))
+  expect((await saved(fresh)).inbox).toHaveLength(0)
+})
+
 async function pending() {
   const { store } = await courseStore()
   for (const [i, text] of [before[0]!, before[1]!, except].entries()) {

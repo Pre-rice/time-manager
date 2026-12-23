@@ -26,6 +26,14 @@ const answer = z.strictObject({
   ),
 })
 
+function concreteTopic(text: string, topic: string) {
+  return (
+    text.startsWith(topic) &&
+    /^[\p{L}\p{N}]+$/u.test(topic) &&
+    /\p{L}.*\p{L}/u.test(text.slice(topic.length))
+  )
+}
+
 // 这里只缩小可以合读的范围。没有命中任何称呼，仍须逐字核对模型提取的话题和原句。
 function subject(book: Book, entry: Entry) {
   const { turn, targets, alerts } = entry
@@ -37,7 +45,12 @@ function subject(book: Book, entry: Entry) {
     !targets?.length ||
     missingContacts(entry)?.length ||
     !alerts?.every(
-      (a) => a.decision === '等待' && a.quote === text && !a.clarify && a.confirmedAt === undefined,
+      (a) =>
+        a.decision === (entry.reminderPlan ? '照旧' : '等待') &&
+        a.quote === text &&
+        !a.clarify &&
+        !a.restatement &&
+        a.confirmedAt === undefined,
     ) ||
     !turn.conversation?.trim() ||
     entry.quoted ||
@@ -72,6 +85,17 @@ function subject(book: Book, entry: Entry) {
 }
 
 export function independentStatement(book: Book, entry: Entry) {
+  // 合读时两份独立判断都给出了同一话题。轮到这句才按当前所有事项、约定和上文复查。
+  // 只省去重复接话，不改变提醒判断或提前提交回执。
+  if (entry.reminderPlan && entry.otherTopic) {
+    const topic = subject(book, entry)
+    return (
+      !!topic &&
+      entry.reminderPlan.rest === entry.turn.text &&
+      !entry.reminderPlan.question &&
+      concreteTopic(entry.turn.text, topic)
+    )
+  }
   return (
     entry.narrative?.version === book.facts.version &&
     entry.narrative.topic === subject(book, entry)
@@ -85,6 +109,7 @@ export function conversationBatch(book: Book, limit: number) {
   if (last?.matterId && last.turn.conversation === head.turn.conversation) return
   for (const entry of book.inbox.slice(0, 8)) {
     if (
+      entry.reminderPlan ||
       entry.narrative !== undefined ||
       (entry.requests ?? 0) + 1 >= limit ||
       entry.turn.owner !== book.facts.owner ||
@@ -156,9 +181,7 @@ export async function readMessages(entries: Entry[], ask: Ask) {
       kind !== '独立近况' ||
       !topic ||
       topic !== entries[i]!.otherTopic ||
-      !quote.startsWith(topic) ||
-      !/^[\p{L}\p{N}]+$/u.test(topic) ||
-      !/\p{L}.*\p{L}/u.test(quote.slice(topic.length))
+      !concreteTopic(quote, topic)
     )
       return
     return topic

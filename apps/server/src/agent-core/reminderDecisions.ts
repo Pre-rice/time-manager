@@ -267,9 +267,17 @@ export async function readReminderDecision(
 }
 
 // 恢复时共用传输和提醒名单。两轮都要能用编号和完整原文定位，不能串到相邻的消息。
-const batchInstruction = `\n这次有多条原话，独立判断每条，不用其他行补全指代。按行号输出 {"rows":[{"index":原行号,"text":"逐字原文","result":该行的完整判断对象}]}。不要省略行。`
+const batchInstruction = `\n这次有多条原话，独立判断每条，不用其他行补全指代。按行号输出 {"rows":[{"index":原行号,"text":"逐字原文","result":该行的完整判断对象}]}。不要省略行。
+仅当整句独立陈述一件无关近况时，可在该行与 result 并列给出 topic，逐字摘出开头的具体事物名称，不含动作。涉及任何要求、安排、日期、进度、转述、问句、承接或话题不具体时省略。`
 const batch = z.strictObject({
-  rows: z.array(z.strictObject({ index: z.number().int(), text: z.string(), result: z.unknown() })),
+  rows: z.array(
+    z.strictObject({
+      index: z.number().int(),
+      text: z.string(),
+      result: z.unknown(),
+      topic: z.unknown().optional(),
+    }),
+  ),
 })
 export async function readReminderBatch(
   texts: string[],
@@ -290,7 +298,7 @@ export async function readReminderBatch(
       result.some((r, i) => r.index !== i + 1 || r.text !== texts[i])
     )
       return
-    return result.map((r) => r.result)
+    return result
   }
   const results = await ask(
     [instruction + batchInstruction, checkInstruction + batchInstruction],
@@ -301,7 +309,19 @@ export async function readReminderBatch(
   const second = rows(results[1])
   if (!first || !second) return
   return texts.map((text, i) => {
-    const reading = parse(text, targets.length, first[i])
-    return reading && reconcile(targets, plan, reading, second[i])
+    const reading = parse(text, targets.length, first[i]!.result)
+    if (!reading) return
+    const review = reconcile(targets, plan, reading, second[i]!.result)
+    if (!review) return
+    const topic = first[i]!.topic
+    if (
+      typeof topic === 'string' &&
+      topic === second[i]!.topic &&
+      reading.parts.length === 1 &&
+      reading.parts[0]!.voice === '陈述' &&
+      review.checks.every((c) => c.decision === '照旧' && !c.restatement)
+    )
+      return { ...review, topic }
+    return review
   })
 }

@@ -6,8 +6,9 @@ import { beforeAll, afterAll, it, expect, vi, describe } from 'vitest'
 import { generateDrizzleJson, generateMigration } from 'drizzle-kit/api'
 import { confirmPreparation } from '../../src/agent-core/preparation'
 import { startWorker } from '../../src/agent-core/continuous'
-import { inboxStatus, retrySignal } from '../../src/agent-core/handoff'
-import { receive, wake } from '../../src/agent-core/durable'
+import { changeReminders, inboxStatus, retrySignal } from '../../src/agent-core/handoff'
+import { receive, receiveByScope, wake } from '../../src/agent-core/durable'
+import { ambiguous, ids, threeCourses } from './reminderClarification'
 import { serviceReady, work } from '../../src/agent-core/worker'
 import { ModelUnavailable, recoveriesPerMinute } from '../../src/agent-core/responsibilities'
 import { accept, message, fresh, monday, evening } from './direct'
@@ -905,5 +906,70 @@ describe.skipIf(!local)('隔离库的约定、唤醒与回执', () => {
     expect(book.state.contacts).toHaveLength(2)
     expect(book.state.contacts[0]?.alert).toBeTruthy()
     expect(book.preparations![0]!.step).toMatchObject({ reason: '已模拟联系' })
+  }, 30000)
+
+  it('同名作业追问跨连接，编号作答与本人更正持久化，两个新进程只发该发的一份', async () => {
+    const owner = 'reminder-clarification'
+    const { store } = db
+    const { book: seed } = await (await threeCourses()).load('student')
+    seed.facts.owner = seed.state.owner = owner
+    await db.seed(seed)
+    const turn = { owner, conversation: 'main', id: 'ask', text: ambiguous }
+    await receiveByScope(store, turn, monday, async (_, input) =>
+      JSON.parse(input).约定
+        ? {
+            parts: [
+              {
+                quote: ambiguous,
+                voice: '本人要求',
+                action: '停止',
+                scope: [2],
+                except: [],
+                duration: '持续',
+              },
+            ],
+          }
+        : { items: ['无变更', '停止', '无变更'].map((effect, i) => ({ id: i + 1, effect })) },
+    )
+    const next = checkpoint(name)
+    try {
+      const response = await receiveByScope(
+        next.store,
+        { ...turn, id: 'keep', text: '2' },
+        monday + 1,
+        async () => {
+          throw Error('不应调用模型')
+        },
+      )
+      expect(response.reply).toContain('动物学 · 观鸟记录')
+      const status = await inboxStatus(next.store, owner, monday + 1)
+      expect(status.reminders?.items.map((t) => t.status)).toEqual(['按约定', '待澄清', '按约定'])
+      const stop = ids.slice(0, 2).map((matterId) => ({ matterId, decision: '停止' as const }))
+      const race = await Promise.all(
+        [store, next.store].map((s) =>
+          changeReminders(s, owner, status.reminders!, stop, monday + 1),
+        ),
+      )
+      expect(race.filter(Boolean)).toHaveLength(1)
+    } finally {
+      await next.pool.end()
+    }
+    const now = monday + 10
+    const { book } = await store.load(owner)
+    for (const { courseId, assignmentId } of book.school!.tasks)
+      await feed(
+        store,
+        { ...sample, courseId, assignmentId, checked: now, due: at(2, 18), revision: 2 },
+        now,
+        owner,
+      )
+    const contacts = (await Promise.all([restart(now), restart(now)]))
+      .flat()
+      .filter((t) => t.includes('观鸟记录'))
+    expect(contacts).toHaveLength(1)
+    expect(contacts[0]).toContain('动物学')
+    expect(
+      (await store.load(owner)).book.state.contacts.flatMap((c) => c.subjects.map((s) => s.id)),
+    ).toEqual([ids[2]])
   }, 30000)
 })
