@@ -1,7 +1,12 @@
 import { expect, it } from 'vitest'
 import type { Ask } from '../../src/agent-core/agreements'
 import { receiveByScope } from '../../src/agent-core/durable'
-import { ModelUnavailable } from '../../src/agent-core/responsibilities'
+import {
+  ModelUnavailable,
+  recoveriesPerMinute,
+  recoveriesPerDay,
+  recoveryFor,
+} from '../../src/agent-core/responsibilities'
 import { serviceReady, work } from '../../src/agent-core/worker'
 import { memory, monday } from './direct'
 import { owner } from './mixedWeek'
@@ -140,4 +145,68 @@ it('第二轮服务再次中断，所有参与的收件都记住新故障，恢�
   await serviceReady(fresh, owner, 'flash', 2, monday + 1)
   await work(fresh, owner, monday + 1, model)
   expect((await saved(fresh)).inbox[2]!.alerts?.[0]?.decision).toBe('停止')
+})
+
+it('同批两个判断同时等待，均已登记额度。一个先返回也不能释放任何一项', async () => {
+  const store = await pending()
+  let release!: () => void
+  const gate = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  let starts = 0
+  const result = work(store, owner, monday, async (s, i) => {
+    starts++
+    if (!s.includes('逐一判断')) await gate
+    return model(s, i)
+  })
+  await new Promise((resolve) => setImmediate(resolve))
+  const before = await saved(store)
+  release()
+  expect(starts).toBe(2)
+  expect(before.retryMinutes).toEqual([monday, monday])
+  expect(before.inbox.map((e) => e.requests)).toEqual([1, 3, 3])
+  expect(before.inbox.every((e) => !e.alerts)).toBe(true)
+  await result
+  expect((await saved(store)).inbox[2]?.alerts?.[0]?.decision).toBe('停止')
+})
+
+it.each(['分钟', '全天'])('仅剩一次%s额度时不成对启动，也不占用同伴的额度', async (period) => {
+  const book = await saved(await pending())
+  book.retryMinutes =
+    period === '分钟'
+      ? Array(recoveriesPerMinute - 1).fill(monday)
+      : Array.from(
+          { length: recoveriesPerDay - 1 },
+          (_, i) => monday - 100 + Math.floor(i / recoveriesPerMinute),
+        )
+  const store = memory(book)
+  let starts = 0
+  await work(store, owner, monday, async (s, i) => {
+    starts++
+    expect(JSON.parse(i).消息).toBeUndefined()
+    return model(s, i)
+  })
+  const after = await saved(store)
+  expect(starts).toBe(1)
+  expect(after.inbox.map((e) => e.requests)).toEqual([1, 2, 1])
+  expect(after.retryMinutes?.length).toBe(book.retryMinutes.length + 1)
+  expect(after.inbox.every((e) => !e.alerts)).toBe(true)
+  expect(after.inbox[2]?.outage?.epoch).toBe(1)
+})
+
+it('两个故障倒序返回，整批只认最近一次，旧信号不能恢复', async () => {
+  const store = await pending()
+  await work(store, owner, monday, async (s) => {
+    if (s.includes('逐一判断')) throw new ModelUnavailable('flash', 3)
+    await new Promise((resolve) => setImmediate(resolve))
+    throw new ModelUnavailable('flash', 2)
+  })
+  const after = await saved(store)
+  expect(after.inbox.map((e) => e.outage?.epoch)).toEqual([1, 3, 3])
+  await serviceReady(store, owner, 'flash', 2, monday + 1)
+  const stale = await saved(store)
+  expect([1, 2].map((i) => recoveryFor(stale, i).kind)).toEqual(['blocked', 'blocked'])
+  await serviceReady(store, owner, 'flash', 3, monday + 1)
+  await work(store, owner, monday + 1, model)
+  expect((await saved(store)).inbox[2]?.alerts?.[0]?.decision).toBe('停止')
 })

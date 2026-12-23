@@ -10,10 +10,10 @@ export const requestLimit = 12
 export const recoveriesPerMinute = requestLimit
 export const recoveriesPerDay = 8 * requestLimit
 
-export function retryAt(book: Book) {
+export function retryAt(book: Book, requests: 1 | 2 = 1) {
   const times = book.retryMinutes ?? []
-  const minute = times.at(-recoveriesPerMinute)
-  const day = times.at(-recoveriesPerDay)
+  const minute = times.at(requests - 1 - recoveriesPerMinute)
+  const day = times.at(requests - 1 - recoveriesPerDay)
   return Math.max(
     minute === undefined ? -Infinity : minute + 1,
     day === undefined ? -Infinity : day + 1440,

@@ -275,15 +275,15 @@ export async function readReminderBatch(
   texts: string[],
   targets: Target[],
   plan: ReminderPlan,
-  ask: Ask,
+  ask: (systems: [string, string], input: string) => Promise<unknown>,
 ) {
   if (plan.question) return
   const input = JSON.stringify({
     约定: numbered(targets),
     消息: texts.map((text, i) => ({ index: i + 1, text })),
   })
-  async function rows(system: string) {
-    const result = batch.safeParse(await ask(system + batchInstruction, input)).data?.rows
+  function rows(value: unknown) {
+    const result = batch.safeParse(value).data?.rows
     if (
       !result ||
       result.length !== texts.length ||
@@ -292,10 +292,16 @@ export async function readReminderBatch(
       return
     return result.map((r) => r.result)
   }
-  const first = await rows(instruction)
-  if (!first) return
-  const readings = texts.map((text, i) => parse(text, targets.length, first[i]))
-  if (!readings.some(Boolean)) return
-  const second = await rows(checkInstruction)
-  return second && readings.map((r, i) => r && reconcile(targets, plan, r, second[i]))
+  const results = await ask(
+    [instruction + batchInstruction, checkInstruction + batchInstruction],
+    input,
+  )
+  if (!Array.isArray(results)) return
+  const first = rows(results[0])
+  const second = rows(results[1])
+  if (!first || !second) return
+  return texts.map((text, i) => {
+    const reading = parse(text, targets.length, first[i])
+    return reading && reconcile(targets, plan, reading, second[i])
+  })
 }

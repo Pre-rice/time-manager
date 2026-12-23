@@ -3,7 +3,7 @@ import type { Ask } from './agreements'
 import type { Lookup } from './inquiry'
 import type { ReadPublic } from './preparation'
 import { handleIncoming, read, reviewQueued, wake, wakeAt, type Store, type Book } from './durable'
-import { recoveryFor, requestLimit } from './responsibilities'
+import { recoveryFor, requestLimit, retryAt } from './responsibilities'
 import { inboxStatus } from './handoff'
 
 // 只由可信的服务监测端写入该账号已恢复到的故障序号。更新索引，不直接执行任何交代。
@@ -58,6 +58,7 @@ function companions(book: Book, first: Book['inbox'][number], now: number) {
   if (
     !first.reminderPlan ||
     first.reminderPlan.question ||
+    retryAt(book, 2) > now ||
     first.alerts ||
     !first.targets ||
     first.targets.length > 4 ||

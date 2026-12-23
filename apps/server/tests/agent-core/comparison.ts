@@ -297,6 +297,7 @@ export async function compare(
     },
   })
   let receipt: object | undefined
+  const receipts: object[] = []
   async function ask(system: string, prompt: string) {
     const start = performance.now()
     const result = await generateText({
@@ -315,22 +316,14 @@ export async function compare(
       usage: result.usage,
       finish: result.finishReason,
     }
+    if (isScenario(experiment)) receipts.push(receipt)
     return decodeJudgment(result.text, result.finishReason)
   }
   if (isScenario(experiment)) {
-    let receipts: object[] = []
     const run = scenarios[experiment]
-    return run(
-      async (system, input) => {
-        const output = await ask(system, input)
-        receipts.push(receipt!)
-        return output
-      },
-      (row) => {
-        record({ ...row, starts, receipts })
-        receipts = []
-      },
-    ).catch((error) => {
+    return run(ask, (row) => {
+      record({ ...row, starts, receipts: receipts.splice(0) })
+    }).catch((error) => {
       // 中断也要能核对最后一段已经返回的用量。不要输出请求、凭据或异常正文。
       if (receipts.length) record({ interrupted: true, starts, receipts })
       throw error

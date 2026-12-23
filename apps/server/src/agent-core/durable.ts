@@ -639,7 +639,26 @@ function processingTime(start: number, clock?: () => number) {
   }
 }
 
-// 每次调用前先占额度。崩溃可能多占一次，但重发、后台与单独补核不能重复使用最后一次。
+// 同一批的两个问题互不依赖。都返回后才交还处理权，慢失败不能在新一轮开始后改写状态。
+async function pair(ask: Ask, systems: [string, string], input: string) {
+  const answers = await Promise.allSettled(systems.map(async (s) => ask(s, input)))
+  const values: unknown[] = []
+  let failure: PromiseRejectedResult | undefined
+  for (const answer of answers) {
+    if (answer.status === 'fulfilled') values.push(answer.value)
+    else if (
+      !failure ||
+      (answer.reason instanceof ModelUnavailable &&
+        (!(failure.reason instanceof ModelUnavailable) ||
+          answer.reason.epoch > failure.reason.epoch))
+    )
+      failure = answer
+  }
+  if (failure) throw failure.reason
+  return values
+}
+
+// 每次调用前先占额度。成对请求一起登记，重发、后台与单独补核不能重复使用最后一次。
 type Attempt = 'new' | 'retry' | 'recovery'
 function metered(
   store: Store,
@@ -649,17 +668,18 @@ function metered(
   mode: Attempt | 'reviewRecovery' | 'contacts',
   claim?: Incoming['recovery'],
   peers: Incoming[] = [],
-): (system: string, input: string, batch?: Incoming[]) => Promise<unknown> {
+): (system: string | [string, string], input: string, batch?: Incoming[]) => Promise<unknown> {
   let disconnected = false
   const key = mode === 'recovery' || mode === 'reviewRecovery' ? mode : undefined
   return async (system, input, batch) => {
     if (disconnected) return null
+    const count = typeof system === 'string' ? 1 : 2
     for (let n = 0; n < 3; n++) {
       const minute = time()
       const { revision, book } = await read(store, turn.owner, minute)
       if (existing(book, turn)) return null
       const entry = book.inbox.find((e) => e.turn.id === turn.id)
-      if (!entry || (entry.requests ?? 0) >= requestLimit) return null
+      if (!entry || (entry.requests ?? 0) + count > requestLimit) return null
       if (
         key !== 'reviewRecovery' &&
         (entry.reviewRecovery?.reclaimAt ?? -Infinity) > minute &&
@@ -668,7 +688,7 @@ function metered(
         return null
       if (mode !== 'new') {
         if (key && !isDeepStrictEqual(entry[key], claim)) return null
-        const next = retryAt(book)
+        const next = retryAt(book, count)
         if (next > minute) {
           // 另一进程抢到最后一份额度，或同一句补核时刚好用尽。保留已领取的恢复机会。
           if (key && entry[key] && !entry.outage) {
@@ -677,7 +697,7 @@ function metered(
           }
           return null
         }
-        book.retryMinutes = [...(book.retryMinutes ?? []), minute]
+        book.retryMinutes = [...(book.retryMinutes ?? []), ...Array<number>(count).fill(minute)]
           .sort((a, b) => a - b)
           .slice(-recoveriesPerDay)
         if (key && entry[key]) delete entry[key].limitedUntil
@@ -697,18 +717,20 @@ function metered(
           !member ||
           !isDeepStrictEqual(member.reviewRecovery, claim) ||
           member.alerts ||
-          (member.requests ?? 0) >= requestLimit
+          (member.requests ?? 0) + count > requestLimit
         )
           return null
-        member.requests = (member.requests ?? 0) + 1
+        member.requests = (member.requests ?? 0) + count
       }
-      const request = (entry.requests ?? 0) + 1
+      const request = (entry.requests ?? 0) + count
       entry.requests = request
       // 手动单独补核不能替整句消费服务恢复机会。
       if (mode !== 'contacts') delete entry.outage
       if (!(await store.save(turn.owner, revision, book))) continue
       try {
-        return await ask(system, input)
+        return typeof system === 'string'
+          ? await ask(system, input)
+          : await pair(ask, system, input)
       } catch (error) {
         if (!(error instanceof ModelUnavailable)) throw error
         disconnected = true
