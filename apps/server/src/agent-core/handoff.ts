@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from 'node:util'
 import { createBusinessTimeZone } from '@tm/shared'
 import { alertAt } from './actions'
+import { submissionRecord } from './submission'
 import { unresolvedSignals } from './attribution'
 import {
   read,
@@ -76,6 +77,11 @@ function describe({ book, revision }: Edition, now: number) {
   const title = (id: string) => facts.matters.find((m) => m.id === id)?.title
   const zone = createBusinessTimeZone(book.prefs.timeZone)
   const local = (minute: number) => zone.format(new Date(minute * 60000)).slice(0, 16)
+  const records = new Map<string, ReturnType<typeof submissionRecord>>()
+  function record(m: (typeof facts.matters)[number]) {
+    if (!records.has(m.id)) records.set(m.id, submissionRecord(m, local))
+    return records.get(m.id)!
+  }
   const reminders = activeReminders(book, now) ?? []
   const active = new Set(reminders.map((t) => t.matterId))
   const pausedReadings = book.inbox.length
@@ -115,7 +121,7 @@ function describe({ book, revision }: Edition, now: number) {
         matterId: m.id,
         title: m.title,
         due: m.due,
-        deadline: m.submission!.lock === m.due && m.due !== m.submission!.due ? '入口关闭' : '应交',
+        ...record(m),
         expired: m.due !== null && m.due <= now,
         alertAt: alertAt(state, facts, m),
       }))
@@ -181,13 +187,14 @@ function describe({ book, revision }: Edition, now: number) {
               s.deadline +
               '时间 ' +
               local(s.due) +
-              '，不会补发过期提醒。'
+              '，不会补发过期提醒。' +
+              s.detail
             : '「' +
               s.title +
               '」的提交提醒和改期警示暂缓' +
               (s.alertAt !== undefined && s.alertAt <= now ? '，已有提醒到点' : '') +
-              (s.due !== null ? '，当前' + s.deadline + '时间为 ' + local(s.due) : '') +
-              '。',
+              '。' +
+              s.detail,
         ),
         ...unchanged.map(
           (t) => '「' + t.title + '」按原话“' + t.quote + '”保留原提醒，仍须核对其他约定。',
@@ -222,11 +229,15 @@ function describe({ book, revision }: Edition, now: number) {
     text: r.turn.text,
     reply: r.reply,
   }))
-  const questions = (facts.reminderQuestions ?? []).map((q) => ({
-    ...q,
-    text: book.receipts.find((r) => r.turn.id === q.turn)?.turn.text,
-    due: facts.matters.find((m) => m.id === q.matterId)?.due,
-  }))
+  const questions = (facts.reminderQuestions ?? []).map((q) => {
+    const item = facts.matters.find((m) => m.id === q.matterId)
+    return {
+      ...q,
+      text: book.receipts.find((r) => r.turn.id === q.turn)?.turn.text,
+      due: item?.due,
+      ...(item?.submission && record(item)),
+    }
+  })
   const signals = unresolvedSignals(book, revision, now)
   const preparations = (book.preparations ?? []).flatMap((job) => {
     if (job.step.kind !== 'end') return []

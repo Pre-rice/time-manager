@@ -136,6 +136,49 @@ export function describeSubmission(item: Matter, time: (minute: number) => strin
   return `「${item.title}」${parts.join('，')}。`
 }
 
+function describeChange(s: Submission, time: (minute: number) => string) {
+  const previous = s.alert?.previous
+  if (!previous) return ''
+  const changed = []
+  for (const [key, name] of [
+    ['due', '应交'],
+    ['lock', '入口关闭'],
+  ] as const) {
+    const old = previous[key]
+    if (old === s[key]) continue
+    changed.push(old === null ? '原先未列' + name + '时间' : '原定' + name + '时间为 ' + time(old))
+    if (key === 'lock' && s.lock === null) changed.push('现在未列入口关闭时间')
+  }
+  return changed.length ? '提交要求有变，' + changed.join('，') + '。' : ''
+}
+
+// 本人回看受阻的约定时，分开给出实际受限的时间、两项来源事实和核实时间。
+// 没有查新时只展示旧记录，不把上次改期说成刚刚发现的变化。
+export function submissionRecord(item: Matter, time: (minute: number) => string) {
+  const s = item.submission!
+  const { checked, unavailable, due, lock, assessment } = s
+  const deadline = lock !== null && lock === item.due && lock !== due ? '入口关闭' : '应交'
+  const evidence = {
+    source: 'eLearning',
+    checked,
+    unavailable,
+    due,
+    lock,
+    assessment,
+    ...(s.alert?.previous && { previous: s.alert.previous }),
+  }
+  if (unavailable || checked === null)
+    return { deadline, evidence, detail: describeSubmission(item, time) }
+  const details = ['eLearning（' + time(checked) + ' 核实）']
+  if (deadline === '入口关闭') details.push('当前入口关闭时间为 ' + time(lock!))
+  details.push(
+    due === null ? '未列应交时间' : (deadline === '应交' ? '当前' : '') + '应交时间为 ' + time(due),
+  )
+  if (lock !== null && deadline !== '入口关闭') details.push('入口关闭时间为 ' + time(lock))
+  if (assessment !== null) details.push('教务考核时间为 ' + time(assessment))
+  return { deadline, evidence, detail: details.join('，') + '。' + describeChange(s, time) }
+}
+
 export function describeAlert(
   item: Matter,
   { fresh, included, remind }: { fresh: boolean; included: boolean; remind: boolean },
@@ -143,22 +186,9 @@ export function describeAlert(
   const alert = item.submission!.alert!
   const zone = createBusinessTimeZone(alert.timeZone)
   const time = (t: number) => zone.format(new Date(t * 60000)).slice(0, 16)
-  const changed = []
-  if (fresh && alert.previous) {
-    for (const [key, name] of [
-      ['due', '应交'],
-      ['lock', '入口关闭'],
-    ] as const) {
-      const old = alert.previous[key]
-      if (old !== item.submission![key])
-        changed.push(
-          old === null ? '原先未列' + name + '时间' : '原定' + name + '时间为 ' + time(old),
-        )
-    }
-  }
   return (
     (included ? '「' + item.title + '」' : describeSubmission(item, time)) +
-    (changed.length ? '提交要求有变，' + changed.join('，') + '。' : '') +
+    (fresh ? describeChange(item.submission!, time) : '') +
     (fresh ? alert.advice : '') +
     (remind ? '快到提交时限了，记得留出上传的时间。' : '')
   )

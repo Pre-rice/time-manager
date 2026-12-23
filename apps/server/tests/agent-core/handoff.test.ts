@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest'
 import { confirmReminders, inboxStatus, takeOver } from '../../src/agent-core/handoff'
-import { receive, wake, type Store } from '../../src/agent-core/durable'
+import { receive, receiveByScope, wake, type Store } from '../../src/agent-core/durable'
 import { work, workAt } from '../../src/agent-core/worker'
 import { memory, monday, evening, message, accept } from './direct'
 import { scene, stalled, stop, tape, request } from './independent'
@@ -9,7 +9,7 @@ import { say } from './openConversation'
 import { owner, update } from './mixedWeek'
 import { matterId } from '../../src/agent-core/evidence'
 import { lab } from './campus'
-import { feed, task, coverage } from './evidence'
+import { feed, task, coverage, sample, assessment } from './evidence'
 import { dayInputs } from './acceptance'
 
 const at = monday + 7
@@ -223,6 +223,54 @@ async function blockedReminders() {
   expect(p.remindersOnly?.targets).toHaveLength(2)
   return { store, form: p.remindersOnly!, choices: p.choices }
 }
+it('判断服务中断后本人能看清提交依据和变化，不将回看计作主动联系', async () => {
+  const store = await twoCourses()
+  await receiveByScope(store, say(later), monday, async () => null)
+  await exhaust(store)
+  const event = { ...update, checked: at, lock: update.due - 120 }
+  await feed(store, event, at)
+  const restarted = memory(JSON.parse(JSON.stringify(await saved(store))))
+  const read = async (now: number) => (await inboxStatus(restarted, owner, now)).pending[0]!
+  const before = await saved(restarted)
+  const status = await read(at)
+  expect(status.submissions[0]).toMatchObject({
+    due: event.lock,
+    deadline: '入口关闭',
+    evidence: {
+      source: 'eLearning',
+      checked: at,
+      unavailable: false,
+      due: event.due,
+      lock: event.lock,
+      previous: { due: sample.due, lock: sample.lock },
+      assessment: assessment.at,
+    },
+  })
+  expect(status.issue).toContain('当前入口关闭时间为 2026-12-15 16:00')
+  expect(status.issue).toContain('应交时间为 2026-12-15 18:00')
+  expect(status.issue).toContain('原定入口关闭时间为 2026-12-19 18:00')
+  expect(status.issue).toContain('原定应交时间为 2026-12-17 18:00')
+  expect(status.issue).toContain('教务考核时间为 2026-12-18 18:00')
+  expect(status.issue).toContain('2026-12-14 15:07')
+  expect(await saved(restarted)).toEqual(before)
+  expect(await wake(restarted, owner, at)).toBeUndefined()
+  expect((await saved(restarted)).state.contacts).toEqual([])
+
+  await feed(restarted, { ...task, revision: 3 }, at + 1)
+  const stale = await read(at + 1)
+  expect(stale.submissions[0]?.evidence).toMatchObject({ unavailable: true, checked: at })
+  expect(stale.issue).toContain('暂时无法查新')
+  expect(stale.issue).not.toContain('当前入口关闭')
+  expect(stale.issue).not.toContain('原定入口关闭')
+  await feed(restarted, { ...event, checked: at + 2, revision: 3, lock: null }, at + 2)
+  const next = await read(at + 2)
+  expect(next.issue).toContain('当前应交时间为 2026-12-15 18:00')
+  expect(next.issue).toContain('未列入口关闭时间')
+  expect(next.issue).toContain('原定入口关闭时间为 2026-12-15 16:00')
+  expect(next.issue).not.toContain('原定应交时间')
+  expect(next.requestsLeft).toBe(status.requestsLeft)
+})
+
 it.each(['应交', '入口关闭'])(
   '跨天受阻后仍能看到已过的%s时间，不补发、不复用旧操作',
   async (kind) => {

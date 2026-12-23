@@ -110,6 +110,25 @@ it.each([true, false])(
   },
 )
 
+it('原消息已办完，待澄清的同名作业仍能逐项回看改期依据', async () => {
+  const s = await asking()
+  const { courseId, assignmentId } = original[1]!
+  await feed(s, { ...update, checked: monday + 1, courseId, assignmentId }, monday + 1)
+  const view = await inboxStatus(s, owner, monday + 1)
+  expect(view.pending).toEqual([])
+  expect(view.questions).toMatchObject([
+    {
+      matterId: ids[1],
+      text: ambiguous,
+      evidence: { checked: monday + 1, due: update.due },
+      detail: expect.stringContaining('原定应交时间为'),
+    },
+    { matterId: ids[2], text: ambiguous, evidence: { checked: monday } },
+  ])
+  expect(view.questions[1]?.detail).not.toContain('原定')
+  expect(await wake(s, owner, monday + 1)).toBeUndefined()
+})
+
 it('刚看到的纯编号不用模型。部分选择保留另一项疑问，再按新问题接续', async () => {
   const store = await asking()
   const ask = vi.fn(failed)
