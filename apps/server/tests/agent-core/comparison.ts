@@ -42,6 +42,7 @@ import { acceptance } from './acceptance'
 import { outages } from './restored'
 import { intentReview } from './intentReview'
 import { reminderExperiments } from './reminderCases'
+import { reminderClarification } from './reminderClarification'
 import { independentChecks, questionJourneys, questionTransfer } from './independent'
 
 const openGroup =
@@ -49,6 +50,7 @@ const openGroup =
     openConversation(ask, record, group)
 const scenarios = {
   ...reminderExperiments,
+  reminderClarification,
   intentReview,
   ...outages,
   independentChecks,
