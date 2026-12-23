@@ -61,14 +61,15 @@ function companions(book: Book, first: Book['inbox'][number], now: number) {
     retryAt(book, 2) > now ||
     first.alerts ||
     !first.targets ||
-    first.targets.length > 4 ||
     first.reviewRecovery ||
     first.turn.text.length > 96 ||
     (first.requests ?? 0) + 2 > requestLimit
   )
     return peers
+  // 长名单按这一批需要逐项复核的总数收缩行数，超过六十项时逐句办理。
+  const size = Math.min(6, Math.floor(120 / first.targets.length))
   const start = book.inbox.indexOf(first)
-  for (let i = start + 1; i < Math.min(book.inbox.length, start + 6); i++) {
+  for (let i = start + 1; i < Math.min(book.inbox.length, start + size); i++) {
     const e = book.inbox[i]!
     const plan = recoveryFor(book, i)
     if (

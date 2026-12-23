@@ -42,6 +42,7 @@ import { acceptance } from './acceptance'
 import { outages } from './restored'
 import { intentReview } from './intentReview'
 import { reminderExperiments } from './reminderCases'
+import { reminderRoster } from './reminderRoster'
 import { reminderClarification } from './reminderClarification'
 import { independentChecks, questionJourneys, questionTransfer } from './independent'
 
@@ -51,6 +52,7 @@ const openGroup =
 const scenarios = {
   ...reminderExperiments,
   reminderClarification,
+  reminderRoster,
   intentReview,
   ...outages,
   independentChecks,
@@ -274,6 +276,7 @@ export async function compare(
     Object.hasOwn(outages, experiment) ||
     Object.hasOwn(reminderExperiments, experiment) ||
     experiment === 'reminderClarification' ||
+    experiment === 'reminderRoster' ||
     experiment === 'intentReview' ||
     experiment.startsWith('recovery') ||
     experiment.startsWith('campus') ||
