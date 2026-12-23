@@ -30,6 +30,8 @@ export type Signal = {
   options: Option[]
   timeZone: string
   finding?: Finding
+  attemptedAt?: number
+  requestedAgain?: true
   choice?: { turn: string; id: string | null }
 }
 function materials(book: Book) {
@@ -227,6 +229,46 @@ export function pendingSignal(book: Book) {
   return book.facts.signals?.find((s) => !s.finding && allowed(book.facts, s))
 }
 
+// 仅回读当前仍获准的材料。时刻只是原文的一部分，未判明前不能当作提交期限。
+export function unresolvedSignals(book: Book, revision: number, now: number) {
+  const { facts } = book
+  if (!book.prefs.allowed || !facts.signals?.length) return []
+  const unanswered = facts.signals.filter(
+    (s) =>
+      (s.finding?.kind === 'interrupted' || s.finding?.kind === 'invalid') && allowed(facts, s),
+  )
+  if (!unanswered.length) return []
+  return candidates(book).flatMap(({ signal, material }) => {
+    const current = unanswered.find((s) => s.batch === signal.batch)
+    if (!current) return []
+    const waiting = current.finding?.kind === 'interrupted'
+    const relevant = (material.assessment ?? now) > now || signal.mentioned?.some((t) => t > now)
+    // 未回来的请求可能还在执行。只允许本人对整条未返回的材料再核一次，不能重做已部分确认的结果。
+    const retry =
+      waiting &&
+      current.key === signal.batch &&
+      !current.requestedAgain &&
+      current.attemptedAt !== undefined &&
+      now >= current.attemptedAt + 5 &&
+      relevant &&
+      !book.inbox.length
+        ? { owner: facts.owner, revision, batch: signal.batch }
+        : undefined
+    return [
+      {
+        source: material.source,
+        text: material.text,
+        publishedAt: material.publishedAt,
+        assessment: material.assessment,
+        retry,
+        issue: waiting
+          ? '还没有核对结果，请留意原文中的时间。'
+          : '有些要求没能核实，请对照原文确认。',
+      },
+    ]
+  })
+}
+
 // 判断前占用一次机会。两个进程只能有一个提交认领，失联不自动重发模型请求。
 export async function understand(
   store: Store,
@@ -241,6 +283,7 @@ export async function understand(
   if (!source) return false
   const owner = book.facts.owner
   signal.finding = { kind: 'interrupted' }
+  signal.attemptedAt = now
   book.facts.version++
   if (!(await store.save(owner, revision, book))) return false
   const claimed = (latest: Book) => {
@@ -250,6 +293,8 @@ export async function understand(
       latest.state.owner === owner &&
       latest.prefs.allowed &&
       current?.finding?.kind === 'interrupted' &&
+      current.attemptedAt === signal.attemptedAt &&
+      current.requestedAgain === signal.requestedAgain &&
       allowed(latest.facts, current) &&
       candidates(latest).some((c) => c.signal.key === current.key)
     )
@@ -263,7 +308,7 @@ export async function understand(
     const row = await store.load(owner)
     const current = claimed(row.book)
     if (!current) return false
-    // 一条来源只认领一次。所有要求一起提交，此后独立问答、改口和提醒。
+    // 一次认领只接受一份结果。所有要求一起提交，此后独立问答、改口和提醒。
     const signals = row.book.facts.signals!
     delete current.holdUntil
     delete current.mentioned

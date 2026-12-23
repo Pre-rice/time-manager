@@ -1,5 +1,6 @@
 import { expect, it, vi } from 'vitest'
 import { blocked } from '../../src/agent-core/actions'
+import { inboxStatus } from '../../src/agent-core/handoff'
 import { receive, wake, wakeAt, type Book, type Store } from '../../src/agent-core/durable'
 import type { Ask } from '../../src/agent-core/agreements'
 import type { ReadPublic } from '../../src/agent-core/preparation'
@@ -339,6 +340,16 @@ it('来源故障、超时和没有适配器都不会在原地重试或假装查�
     expect(wakeAt(book)).toBeNull()
     expect(book.state.readings).toHaveLength(reason === '无' ? 0 : 1)
     expect(job(book).evidence).toEqual([])
+    expect((await inboxStatus(memory(book), owner, time)).preparations).toEqual([
+      {
+        title: '冬令营',
+        edition: '2027年',
+        decisions: 1,
+        reads: reason === '无' ? 0 : 1,
+        reason:
+          reason === '失败' ? '读取失败' : reason === '慢' ? '结果已过期' : '未配置公开资料适配器',
+      },
+    ])
   }
 })
 

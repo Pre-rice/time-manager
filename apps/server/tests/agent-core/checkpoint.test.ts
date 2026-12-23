@@ -6,6 +6,7 @@ import { beforeAll, afterAll, it, expect, vi, describe } from 'vitest'
 import { generateDrizzleJson, generateMigration } from 'drizzle-kit/api'
 import { confirmPreparation } from '../../src/agent-core/preparation'
 import { startWorker } from '../../src/agent-core/continuous'
+import { inboxStatus, retrySignal } from '../../src/agent-core/handoff'
 import { receive, wake } from '../../src/agent-core/durable'
 import { serviceReady, work } from '../../src/agent-core/worker'
 import { ModelUnavailable, recoveriesPerMinute } from '../../src/agent-core/responsibilities'
@@ -691,6 +692,28 @@ describe.skipIf(!local)('隔离库的约定、唤醒与回执', () => {
     expect(book.state.contacts[2]?.subjects).toMatchObject([{ id: matterId(literature) }])
     expect(book.school!.attempts).toEqual([])
   }, 30000)
+  it('来源判断中断，重启不再判断。本人确认后两个进程只重核一次', async () => {
+    const owner = 'again'
+    const { store } = db
+    await db.seed(listening(owner))
+    await prepare(store, owner)
+    await feed(store, bulletin, monday, owner)
+    await expect(
+      wake(store, owner, monday, async () => {
+        throw Error('中断')
+      }),
+    ).rejects.toThrow('中断')
+    const later = monday + 5
+    expect(await restart(later, 'signal')).not.toContain('模拟判断 ' + owner)
+    const retry = (await inboxStatus(store, owner, later)).signals[0]!.retry!
+    expect(await retrySignal(store, owner, retry, later)).toBe(true)
+    const results = (await Promise.all([restart(later, 'signal'), restart(later, 'signal')])).flat()
+    expect(results.filter((m) => m === '模拟判断 ' + owner)).toHaveLength(1)
+    expect((await store.load(owner)).book.state.contacts).toMatchObject([
+      { signal: { phase: 'question' } },
+    ])
+    expect((await inboxStatus(store, owner, later)).signals).toEqual([])
+  }, 20000)
   it('没有专项提醒，首次扫描找到账号，重启争用一次，数日后从记录接着核对进度', async () => {
     const owner = 'overview'
     const { store } = db

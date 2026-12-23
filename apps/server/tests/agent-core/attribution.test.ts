@@ -2,6 +2,7 @@ import { expect, it, vi } from 'vitest'
 import { receive, wake, resume } from '../../src/agent-core/durable'
 import { matterId } from '../../src/agent-core/evidence'
 import { observe } from '../../src/agent-core/inquiry'
+import { inboxStatus, retrySignal } from '../../src/agent-core/handoff'
 import { initial, review, settle } from '../../src/agent-core/review'
 import { at } from './week'
 import { monday, memory } from './direct'
@@ -227,6 +228,72 @@ it('模型中断不循环重试，不挡已有的临期提醒', async () => {
   expect((await load(store)).facts.signals![0]!.finding).toEqual({ kind: 'interrupted' })
   expect(await wake(store, owner, monday, noModel)).toBeUndefined()
   expect(await wake(store, owner, sample.due - 60, noModel)).toContain('学术写作')
+})
+
+it('群消息判断中断，重连可看原文。本人明确要求后只再核一次，竞争不重复花费', async () => {
+  const s = await setup()
+  await expect(wake(s, owner, monday, noModel)).rejects.toThrow()
+  const store = memory(await load(s))
+  const status = async (at: number) => (await inboxStatus(store, owner, at)).signals
+  expect(await status(monday + 1)).toMatchObject([
+    { source: group.source, text: group.text, retry: undefined },
+  ])
+  const at = monday + 5
+  const retry = (await status(at))[0]!.retry!
+  expect(retry).toBeDefined()
+  expect(await retrySignal(store, owner, { ...retry, owner: 'other' }, at)).toBe(false)
+  const approvals = await Promise.all([1, 2].map(() => retrySignal(store, owner, retry, at)))
+  expect(approvals.filter(Boolean)).toHaveLength(1)
+  const ask = vi.fn(recognize)
+  const replies = await Promise.all([1, 2].map(() => wake(store, owner, at, ask)))
+  expect(ask).toHaveBeenCalledOnce()
+  expect(replies.filter(Boolean)).toEqual([expect.stringContaining('哪门课')])
+  expect(await status(at)).toEqual([])
+  expect(await retrySignal(store, owner, retry, at)).toBe(false)
+})
+
+it('重新核对也失败，旧请求迟到不能覆盖，不能再试第三次', async () => {
+  const store = await setup()
+  const later = monday + 5
+  const first = vi.fn(async () => {
+    const retry = (await inboxStatus(store, owner, later)).signals[0]!.retry!
+    expect(await retrySignal(store, owner, retry, later)).toBe(true)
+    await expect(wake(store, owner, later, noModel)).rejects.toThrow()
+    return recognize()
+  })
+  expect(await wake(store, owner, monday, first)).toBeUndefined()
+  expect(first).toHaveBeenCalledOnce()
+  expect((await inboxStatus(store, owner, later + 5)).signals).toMatchObject([{ retry: undefined }])
+  expect((await load(store)).state.contacts).toEqual([])
+})
+
+it.each(['过期', '换版', '撤权'])('%s后不能沿用重核确认，撤权后不再返回原文', async (change) => {
+  const store = await setup()
+  await expect(wake(store, owner, monday, noModel)).rejects.toThrow()
+  const now = monday + 5
+  const retry = (await inboxStatus(store, owner, now)).signals[0]!.retry!
+  const later = change === '过期' ? at(1, 21) : now
+  if (change === '换版')
+    await feed(store, { ...group, revision: 2, text: '改到明天 17:00 交期末论文。' }, now)
+  if (change === '撤权') {
+    const { book, revision } = await store.load(owner)
+    delete book.facts.signalRule
+    book.facts.version++
+    await store.save(owner, revision, book)
+  }
+  expect(await retrySignal(store, owner, retry, later)).toBe(false)
+  const status = await inboxStatus(store, owner, later)
+  if (change === '过期') expect(status.signals).toMatchObject([{ retry: undefined }])
+  else expect(status.signals).toEqual([])
+})
+
+it('一份原文的部分要求已经核实，不用整份重试来覆盖本人已经收到的问题', async () => {
+  const store = await setup()
+  const question = await wake(store, owner, monday, async () => judgment(risk, {}))
+  expect(question).toContain('哪门课')
+  expect((await inboxStatus(store, owner, monday + 5)).signals).toMatchObject([
+    { text: group.text, issue: expect.stringContaining('没能核实'), retry: undefined },
+  ])
 })
 
 it('已核实提交后不再用同名猜测，主动联系前重新核对原来的约定', async () => {

@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from 'node:util'
 import { createBusinessTimeZone } from '@tm/shared'
 import { alertAt } from './actions'
+import { unresolvedSignals } from './attribution'
 import {
   read,
   applyControls,
@@ -202,11 +203,49 @@ function describe({ book, revision }: Edition, now: number) {
     text: book.receipts.find((r) => r.turn.id === q.turn)?.turn.text,
     due: facts.matters.find((m) => m.id === q.matterId)?.due,
   }))
-  return { pending, completed, pausedReadings, questions }
+  const signals = unresolvedSignals(book, revision, now)
+  const preparations = (book.preparations ?? []).flatMap((job) => {
+    if (job.step.kind !== 'end') return []
+    return [
+      {
+        title: title(job.matterId),
+        edition: job.edition,
+        reason: job.step.reason,
+        decisions: job.decisions,
+        reads: state.readings.filter((r) => r.grant === job.grant && r.purpose === 'preparation')
+          .length,
+      },
+    ]
+  })
+  return { pending, completed, pausedReadings, questions, signals, preparations }
 }
 
 export async function inboxStatus(store: Store, owner: string, now: number) {
   return describe(await read(store, owner, now), now)
+}
+
+// 本人确认只重新核对这版已收到的原文。仍经共同调度领取，不查新，也不延长旧线索的暂缓。
+export async function retrySignal(
+  store: Store,
+  owner: string,
+  confirmation: { owner: string; revision: number; batch: string },
+  now: number,
+) {
+  if (confirmation.owner !== owner || !Number.isSafeInteger(now)) return false
+  const { book, revision } = await read(store, owner, now)
+  const signal = book.facts.signals?.find((s) => s.key === confirmation.batch)
+  if (
+    !signal ||
+    confirmation.revision !== revision ||
+    !unresolvedSignals(book, revision, now).some(
+      (s) => s.retry && isDeepStrictEqual(s.retry, confirmation),
+    )
+  )
+    return false
+  delete signal.finding
+  signal.requestedAgain = true
+  book.facts.version++
+  return store.save(owner, revision, book)
 }
 
 function finish(
