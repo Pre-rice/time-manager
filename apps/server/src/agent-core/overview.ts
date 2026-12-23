@@ -1,9 +1,9 @@
 import { createHash } from 'node:crypto'
 import { createBusinessTimeZone } from '@tm/shared'
 import { z } from 'zod'
-import { blocked, margin, startNotice, type Action, type State } from './actions'
+import { blocked, margin, planningCapacity, startNotice, type Action, type State } from './actions'
 import { conflicts, riskKeys } from './conflicts'
-import { assess, remainingWork } from './availability'
+import { remainingWork } from './availability'
 import type { Context } from './review'
 import type { Book, Store } from './durable'
 import type { Ask } from './agreements'
@@ -288,7 +288,7 @@ export function overviewTurn(
     state.pending.expires = Math.min(state.pending.expires, rule.until)
     if (at === now || at >= state.pending.expires) return
     // 跨分钟后重新试排。只要有一段已失去依据，就丢弃整条提议。
-    const current = discover(book, at, assess(book.facts, at)).candidates
+    const current = discover(book, at, planningCapacity(book.facts, at)).candidates
     if (
       selected.some((c) => !current.some((o) => c.key === o.key && c.action.text === o.action.text))
     )

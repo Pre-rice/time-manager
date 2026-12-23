@@ -26,6 +26,7 @@ import {
   followUp,
   margin,
   personal,
+  planningCapacity,
   proposal,
   relayLimit,
   startNotice,
@@ -97,7 +98,11 @@ export function initial(owner: string, now: number): State {
   }
 }
 
-function nextReview(state: State, { now, facts, capacity }: Context) {
+function nextReview(
+  state: State,
+  { now, facts, capacity }: Context,
+  plan: Context['capacity']['plan'],
+) {
   let wake = { next: now + facts.cadence, reason: '定期回顾' }
   function consider(next: number, reason: string) {
     if (next > now && next <= wake.next) wake = { next, reason }
@@ -165,7 +170,6 @@ function nextReview(state: State, { now, facts, capacity }: Context) {
     if (later) consider(later.at, '约定跟进')
     if (item.due !== null) consider(item.due, '事项到期')
   }
-  const plan = capacity.plan
   if (plan.kind === 'feasible') {
     consider(plan.latestStart - facts.lead - margin, '达到提前量')
     consider(plan.latestStart + 1, '可行起点已过')
@@ -645,13 +649,18 @@ export async function review(
         ),
     ),
   }
-  const updated: State = { ...state, version: facts.version, ...nextReview(state, context) }
+  const planning = { ...context, capacity: planningCapacity(facts, now, context.capacity) }
+  const updated: State = {
+    ...state,
+    version: facts.version,
+    ...nextReview(state, context, planning.capacity.plan),
+  }
   if (exchange) {
     // 插入对话不消费、不顺延原本的后台检查。若事实改变，另行唤醒。
     updated.next = state.version !== facts.version ? now : state.next
     updated.reason = state.version !== facts.version ? '事实变化' : state.reason
   }
-  const agreed = !exchange && scheduled(state, context, updated.next)
+  const agreed = !exchange && scheduled(state, planning, updated.next)
   if (agreed) {
     // 只兑现已约事项时，本轮已一次收齐。普通回顾还需要继续看尚未判断的事情。
     updated.pending = { ...agreed, resume: scope === 'all' }
@@ -674,7 +683,7 @@ export async function review(
   }
   // 单独评估限期工作，不把未展示的邀请误记为模型选择了暂缓。
   if (typeof scope === 'object' && scope.overview) {
-    const parts = await scope.overview(context)
+    const parts = await scope.overview(planning)
     if (parts) {
       const [action, ...rest] = parts
       if (action) updated.pending = { action, rest, expires: updated.next }
@@ -721,7 +730,8 @@ export async function review(
   }
   // 名单与准备材料只供约定的用途，不作为其他提议的通用资料。
   const ordinary = async () => {
-    const input = structuredClone(context)
+    // 一般提议沿用可联系事项的排期。仅判断邀请时仍须保住全部工作所需的时间。
+    const input = structuredClone(scope === 'all' ? planning : context)
     input.readings = input.readings.filter((r) => !r.purpose)
     input.facts.grants = input.facts.grants.filter(
       (g) => !g.preparationOnly && !facts.watches?.some((w) => w.lookup?.grant === g.id),

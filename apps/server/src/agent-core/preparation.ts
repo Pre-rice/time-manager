@@ -256,7 +256,13 @@ function share(book: Book, p: Preparation, proof: number[], now: number) {
     '我查了「' + item.title + '」' + p.edition + '的公开说明，找到了你关心的要求。',
     ...quotes.map((q) => q.source + '「' + q.text + '」'),
   ].join('\n')
-  const action = { kind: 'contact' as const, matters: [p.matterId], text }
+  const action = {
+    kind: 'share' as const,
+    matterId: p.matterId,
+    grant: p.grant,
+    text,
+    ...(p.confirmation && { confirmation: p.confirmation }),
+  }
   return blocked(state, facts, action, now) ? undefined : action
 }
 

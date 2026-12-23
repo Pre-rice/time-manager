@@ -89,6 +89,7 @@ export type Action =
   | Exclude<Proposal, { kind: 'quiet' }>
   | { kind: 'checkIn'; id: string; matterId: string }
   | { kind: 'submission'; matterId: string; key: string }
+  | { kind: 'share'; matterId: string; grant: string; confirmation?: string; text: string }
   | { kind: 'progress'; matters: string[]; text: string }
   | Conflict
   | SignalAction
@@ -99,6 +100,7 @@ export type Contact = {
   invitation?: string
   checkIn?: string
   alert?: string
+  share?: { grant: string; confirmation?: string }
   signal?: { key: string; conversation: string; phase: SignalAction['phase'] }
   startBy?: number
   progress?: true
@@ -331,8 +333,19 @@ function subjects(facts: Snapshot, ids: string[]) {
     })
 }
 
+function canDiscussDeadline(facts: Snapshot, id: string, now: number) {
+  return (submissionContactAt(facts, id) ?? Infinity) <= now
+}
+
+// 只为主动谈论的工作计算时限。停联不释放已占用的日历，也不改变邀请前对全部工作的试排。
+export function planningCapacity(facts: Snapshot, now: number, full?: ReturnType<typeof assess>) {
+  const matters = facts.matters.filter((m) => canDiscussDeadline(facts, m.id, now))
+  if (full && matters.length === facts.matters.length) return full
+  return assess({ ...facts, matters }, now)
+}
+
 function eligible(facts: Snapshot, ids: string[], now: number, startBy?: number, conflict = false) {
-  const plan = startBy === undefined ? undefined : assess(facts, now).plan
+  const plan = startBy === undefined ? undefined : planningCapacity(facts, now).plan
   if (
     plan &&
     (plan.kind !== 'feasible' ||
@@ -477,7 +490,32 @@ export function blocked(
       return null
     }
     if (facts.watches?.some((w) => ids.includes(w.matterId))) return '此事项需先判断本人责任'
+    // 只有准备流程核实过的原文才能生成转达。按委托去重，不能用一次排期联系抵账。
+    if (action.kind === 'share') {
+      if (
+        !facts.grants.some(
+          (g) =>
+            g.id === action.grant &&
+            g.matterId === action.matterId &&
+            g.preparationOnly &&
+            g.until > now,
+        )
+      )
+        return '资料准备授权已失效'
+      if (
+        state.contacts.some(
+          (c) =>
+            c.share?.grant === action.grant &&
+            c.share.confirmation === action.confirmation &&
+            c.subjects.some((s) => s.id === action.matterId),
+        )
+      )
+        return '已转达这次查阅结果'
+      return null
+    }
     if (facts.invitations?.some((i) => ids.includes(i.matterId))) return '请核对具体邀请'
+    // 一般建议、进度追问和排期警示都可能再次带出提交时限。单独约好的询问和转达另行核对。
+    if (ids.some((id) => !canDiscussDeadline(facts, id, now))) return '提交提醒已停止或暂缓'
     if (action.kind === 'progress') {
       if (
         subjects(facts, ids).every((t) =>
@@ -514,6 +552,7 @@ export function blocked(
           (c) =>
             !c.notice &&
             !c.alert &&
+            !c.share &&
             !c.signal &&
             !c.checkIn &&
             (action.startBy === undefined || c.startBy === action.startBy) &&
@@ -648,6 +687,15 @@ function renderPart(
       text: lead + quote(watch, now),
     }
   }
+  if (action.kind === 'share') {
+    const { grant, confirmation, matterId, text } = action
+    return {
+      at: now,
+      text,
+      subjects: subjects(facts, [matterId]),
+      share: { grant, ...(confirmation && { confirmation }) },
+    }
+  }
   if (action.kind === 'conflict')
     return {
       at: now,
@@ -695,7 +743,7 @@ export function settle(
   const capacity = batch.some(
     (p) => p.kind === 'conflict' || (p.kind === 'contact' && p.startBy !== undefined),
   )
-    ? assess(facts, now)
+    ? planningCapacity(facts, now)
     : undefined
   let proofs: Conflict[] | undefined
   // 有 rest（包括空数组）表示已一次选完本轮内容。单选策略仍需回到剩余选项。
