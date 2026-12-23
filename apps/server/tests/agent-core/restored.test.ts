@@ -66,6 +66,33 @@ it.each(['down', 'before', 'after', 'expired'] as const)(
     for (const [index, alerts] of answers.entries()) {
       const r = await replayOutage(index, timing, async (_, input) => {
         const data = JSON.parse(input)
+        if (data.消息) {
+          expect(data.消息[0].text).toBe(statements[2])
+          return {
+            messages: [
+              {
+                id: 1,
+                parts: [
+                  {
+                    quote: stop.quote + '，',
+                    voice: '本人要求',
+                    effect: '停止',
+                    ids: [1],
+                    previous: false,
+                  },
+                  {
+                    quote: keep.quote + '，',
+                    voice: '本人要求',
+                    effect: '维持',
+                    ids: [2],
+                    previous: false,
+                  },
+                  { quote: '谢谢。', voice: '陈述', effect: '无变更', ids: [], previous: false },
+                ],
+              },
+            ],
+          }
+        }
         if (!data.提交提醒) return none
         if (data.本人这次说 === '观鸟记录也算了。')
           return { alerts: [{ ...keep, decision: '停止', quote: '观鸟记录也算了' }] }

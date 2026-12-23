@@ -4,6 +4,7 @@ import type { Book, Turn } from './durable'
 import { active } from './actions'
 import { boundary, clauseAt, matchingTerms, remainingStatement } from './openMandates'
 import { namesIn, possibleChange, readMessage, simpleControl } from './turnReading'
+import { clauseBody, actionEvidence, corroborated, restates, hasContext } from './intentReview'
 import { matterId } from './submission'
 import { createBusinessTimeZone } from '@tm/shared'
 
@@ -47,8 +48,6 @@ export function sameContact(a: Target, b: Target) {
 export function missingContacts(entry: Book['inbox'][number]) {
   return entry.targets?.filter((t) => !entry.alerts?.some((c) => sameContact(c, t)))
 }
-
-const restates = /^(照旧|照常(?:提醒)?|不变)$/
 
 // 与整句办理分开。所有分句都须完整对应不同的已有约定，仅保留明确重申的那一项。
 // 不用模型猜简称，不从只字未提推断无关，不能凭此设置停联、结清收件或产生新的主动联系许可。
@@ -369,8 +368,11 @@ export async function reviewContacts(
     return { checks: unresolved, draft: { context: reading.context, dialogue: result.dialogue } }
   if (repeated) return
   const checks: ContactReview[] = []
+  const proposals: ContactReview[] = []
+  let needsReview = false
   const joined = joinedControls(book, turn.text, targets, result.alerts)
   const evidence = withdrawalEvidence(turn.text)
+  const titles = new Map(book.school?.tasks.map((task) => [matterId(task), task.title]))
   // 模型可能只返回本句谈到的那一项。只有引文覆盖整句、对象明确时，
   // 其余未提到的提醒才可暂记等待。遗漏另一项改口时不能靠这份判断放行。
   const single = result.alerts.length === 1 ? result.alerts[0] : undefined
@@ -415,7 +417,7 @@ export async function reviewContacts(
       decision === '今天暂停'
         ? entry.quote.replace(/[，,。；;]\s*明天起?(?:照旧|照常|恢复)[。！!]?$/, '')
         : entry.quote
-    const clauseText = quote.replace(/[，,。！？!?；;]+$/, '').trim()
+    const clauseText = clauseBody(quote)
     const mentioned = name && name.length >= 2 && clauseText.includes(name) && name !== clauseText
     const other =
       mentioned &&
@@ -482,14 +484,32 @@ export async function reviewContacts(
       !Array.from(target.title).some(
         (_, n) => n && turn.text.includes(target.title.slice(n - 1, n + 1)),
       )
-    checks.push({
+    const check: ContactReview = {
       ...target,
       quote,
       ...(until && { until }),
       ...(restatement && { restatement: true as const }),
       ...(clarify && { clarify: true as const }),
       decision: until ? '今天暂停' : stop ? '停止' : keep || independent ? '照旧' : '等待',
-    })
+    }
+    // 即使模型说“无关”，也不能在办完整句后把点名的撤回一并清掉。
+    // 只有整句就是一项可核对的短指令，才可以单独留下这一项重读。
+    if (
+      !check.clarify &&
+      (check.decision === '照旧' || check.decision === '等待') &&
+      evidence.contact
+    ) {
+      const title = titles.get(target.matterId)
+      const effect = title ? actionEvidence(clauseBody(turn.text), title, target.title) : undefined
+      if (effect?.decision === '停止' || effect?.decision === '今天暂停') continue
+    }
+    if ((keep || stop || today) && name) {
+      const effect = actionEvidence(clauseText, name, target.title)
+      if (effect?.decision !== decision) return
+      proposals.push(check)
+      if (effect.review) needsReview = true
+    }
+    checks.push(check)
   }
   if (!checks.length || reminderRemainder(turn.text, checks) === undefined) return
   // 同一句中，前面的决定不能绕过后面没有解释的改口。只扩大等待范围，不据此执行撤回。
@@ -512,6 +532,14 @@ export async function reviewContacts(
       }
     }
   }
+  const pending = proposals.filter((c) => c.decision !== '等待')
+  if (pending.length && /[？?]/.test(turn.text)) return
+  if (
+    pending.length &&
+    (needsReview || (!joined && hasContext(turn.text, checks, names))) &&
+    !(await corroborated(turn.text, targets, pending, ask))
+  )
+    return
   // 用整条原话保留话题线索。即使另有明确话题，也不能据此提前联系或跳过对话核实。
   const topic = reading.sparse && !result.alerts.length ? result.otherTopic : result.alerts[0]?.name
   const otherTopic =

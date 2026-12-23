@@ -146,16 +146,16 @@ const compare =
     for (let i = start; i < start + 6; i++) record(await replayOutage(i, timing, ask))
   }
 
+export const before = [
+  '陶艺社今天开了第二窑。',
+  '自习室窗台长出了小蘑菇。',
+  '羽毛球馆终于装上空调了。',
+  '夜市那家面包店今天开门了。',
+]
 // 共用原恢复时间线。分别测应提醒和后到撤回，分开记录合读请求和逐句接话的次数。
 const messages = (withdraw: boolean) => async (ask: Ask, record: (row: object) => void) => {
   let batches = 0
   let separate = 0
-  const before = [
-    '陶艺社今天开了第二窑。',
-    '自习室窗台长出了小蘑菇。',
-    '羽毛球馆终于装上空调了。',
-    '夜市那家面包店今天开门了。',
-  ]
   const result = await replayOutage(
     withdraw ? 10 : 3,
     'before',
