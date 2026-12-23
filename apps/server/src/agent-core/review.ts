@@ -294,7 +294,7 @@ async function inspectNotices(state: State, context: Context, ask?: Ask) {
   return { actions, checks, findings }
 }
 
-function includeInvitations(state: State, context: Context, actions: Action[]) {
+function availableInvitations(state: State, context: Context) {
   const { facts, now, capacity, exchange } = context
   const candidates = []
   for (const i of facts.invitations ?? []) {
@@ -307,23 +307,7 @@ function includeInvitations(state: State, context: Context, actions: Action[]) {
     const title = facts.matters.find((m) => m.id === i.matterId)!.title
     const nextSlot = opportunity(facts, now, capacity, i, true)?.start
     const evidence = invitationCondition(facts, i, now).evidence
-    // 日历余量随时间递减。用空档结束和最晚起点识别同一次机会，避免每次醒来都问。
-    candidates.push([
-      i.id,
-      i.matterId,
-      title,
-      i.step,
-      i.minutes,
-      i.until,
-      i.timeZone,
-      timing?.turn,
-      evidence,
-      slot.start + slot.freeMinutes,
-      nextSlot,
-      slot.minutesToLatestStart === undefined ? null : slot.end + slot.minutesToLatestStart,
-    ])
-    actions.push(action)
-    context.offers.push({
+    const offer = {
       matterId: i.matterId,
       invitation: {
         freeMinutes: slot.freeMinutes,
@@ -335,6 +319,27 @@ function includeInvitations(state: State, context: Context, actions: Action[]) {
       // 已核实的条件只传结果。把当初协商的问句再交给模型，会让它重新裁决已生效的约定。
       agreement: i.when === 'free' ? '已同意有合适空档时主动提一次' : '仅在本人来聊时提一次',
       description: invitationText(i, slot.start, title),
+    }
+    candidates.push({
+      action,
+      offer,
+      terms: [
+        i.id,
+        i.matterId,
+        title,
+        i.step,
+        i.minutes,
+        i.until,
+        i.timeZone,
+        timing?.turn,
+        evidence,
+      ],
+      // 剩余时间自然递减，比较空档结束和最晚起点。
+      times: [
+        slot.start + slot.freeMinutes,
+        nextSlot,
+        slot.minutesToLatestStart === undefined ? null : slot.end + slot.minutesToLatestStart,
+      ],
     })
   }
   return candidates
@@ -371,21 +376,64 @@ export function invitationHistory({ facts, contacts, now }: Context) {
   return { recent, overdue }
 }
 
-function invitationAttempt(context: Context, candidates: ReturnType<typeof includeInvitations>) {
-  const { facts, capacity } = context
+function digest(fields: unknown[]) {
+  return createHash('sha256').update(JSON.stringify(fields)).digest('hex')
+}
+
+// 试验上限只覆盖后台可选邀请。一次请求可能比较多个目标，按账号扣一次，分别记下展示的依据。
+const invitationsPerDay = 12
+function reserveInvitations(
+  updated: State,
+  context: Context,
+  candidates: ReturnType<typeof availableInvitations>,
+) {
+  const { facts, capacity, now } = context
   const { recent, overdue } = invitationHistory(context)
-  return createHash('sha256')
-    .update(
-      JSON.stringify([
-        candidates,
-        facts.wishes,
-        capacity.jobs.map((j) => [j.matterId, j.id, j.minutes, j.due]),
-        capacity.plan.kind === 'feasible' ? capacity.plan.latestStart : null,
-        recent.map((c) => [c.at, c.startBy, c.risks, c.subjects.map((s) => [s.id, s.due])]),
-        overdue,
-      ]),
+  const jobs = capacity.jobs.map((j) => [j.matterId, j.id, j.minutes, j.due])
+  const latest = capacity.plan.kind === 'feasible' ? capacity.plan.latestStart : null
+  const contacts = recent.map((c) => [
+    c.at,
+    c.startBy,
+    c.risks,
+    c.subjects.map((s) => [s.id, s.due]),
+  ])
+  const shared = digest([facts.wishes, jobs, contacts, overdue])
+  const attempts = updated.invitationAttempts ?? []
+  if (updated.lastInvitationAttempt) {
+    // 旧记录只有整批摘要，首次换用逐项记录时再移除。
+    const all = candidates.map(({ terms, times }) => [...terms, ...times])
+    if (
+      digest([all, facts.wishes, jobs, latest, contacts, overdue]) === updated.lastInvitationAttempt
     )
-    .digest('hex')
+      return '相同空档已尝试判断'
+    delete updated.lastInvitationAttempt
+  }
+  // 日历可能只返回从此刻起的空闲时间。原空档尚未结束且中间没有日程，仍算同一次机会。
+  const previous = attempts
+    .filter((a) => a.end > now && !facts.bookings.some((b) => b.start < now && b.end > a.at))
+    .flatMap((a) => a.options)
+  const options: { basis: string; calendar: string }[] = []
+  const selected = candidates.filter(({ terms, times }) => {
+    const basis = digest([shared, terms])
+    const calendar = digest([latest, times])
+    const seen = previous.filter((o) => o.basis === basis)
+    if (seen.some((o) => o.calendar === calendar) || seen.length >= 2) return false
+    options.push({ basis, calendar })
+    return true
+  })
+  if (!options.length) return '本段空档无需再次判断'
+  const oldest = attempts.at(-invitationsPerDay)
+  if (oldest && oldest.at + 1440 > now) {
+    const next = oldest.at + 1440
+    if (next < updated.next) {
+      updated.next = next
+      updated.reason = '可选邀请额度恢复'
+    }
+    return '可选邀请额度已用完'
+  }
+  const end = now + selected[0]!.offer.invitation.freeMinutes
+  updated.invitationAttempts = [...attempts, { at: now, end, options }].slice(-invitationsPerDay)
+  return selected
 }
 
 // 只对实际交给模型且经有效选择留到以后的事项记账。停用、完成和换版从有效事实重新推导。
@@ -642,22 +690,20 @@ export async function review(
   const inspection =
     scope === 'all'
       ? await inspectNotices(state, context, ask)
-      : { actions: [], checks: [], findings: undefined }
+      : { actions: [] as Action[], checks: [], findings: undefined }
   if (inspection.findings) updated.findings = inspection.findings
-  const candidates = includeInvitations(state, context, inspection.actions)
-  // 到点约定和一般回顾已经优先处理。此处只为实际可选的空档邀请领取一次判断。
+  let candidates = availableInvitations(state, context)
   if (typeof scope === 'object' && scope.claimInvitations && candidates.length) {
-    const key = invitationAttempt(context, candidates)
-    if (key === state.lastInvitationAttempt)
-      return {
-        context,
-        output: undefined,
-        checks: undefined,
-        state: updated,
-        result: '相同空档已尝试判断',
-      }
-    updated.lastInvitationAttempt = key
+    const result = reserveInvitations(updated, context, candidates)
+    if (typeof result === 'string')
+      return { context, output: undefined, checks: undefined, state: updated, result }
+    candidates = result
     if (!(await scope.claimInvitations(updated))) return null
+  }
+  // 先筛选再编号，跳过的目标不能算模型选择了暂缓。
+  for (const { action, offer } of candidates) {
+    inspection.actions.push(action)
+    context.offers.push(offer)
   }
   for (const [index, offer] of context.offers.entries()) {
     const action = inspection.actions[index]

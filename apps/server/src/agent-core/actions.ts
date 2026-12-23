@@ -128,6 +128,7 @@ export type State = {
   readings: Reading[]
   findings?: { key: string; audience?: string; duty: z.infer<typeof noticeAction>['duty'] }[]
   waiting?: Wait[]
+  invitationAttempts?: { at: number; end: number; options: { basis: string; calendar: string }[] }[]
   lastInvitationAttempt?: string
   pending: {
     action: Action
