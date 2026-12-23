@@ -33,6 +33,12 @@ import {
   type Target,
 } from './submissionContact'
 import { currentReading, skipMandates, isChat, pendingScope, type Reading } from './turnReading'
+import {
+  conversationBatch,
+  independentStatement,
+  readMessages,
+  rememberTopics,
+} from './messageEvidence'
 import { conditions, restrict, suspendForRevision } from './mandate'
 import {
   readyShares,
@@ -65,6 +71,8 @@ export type Turn = Exchange & {
 type Recovery = { at: number; attempts: number; limitedUntil?: number; reclaimAt?: number }
 type Incoming = {
   requests?: number
+  otherTopic?: string
+  narrative?: { version: number; topic: string } | null
   independent?: { position: number; title: string; deferred?: boolean }
   recovery?: Recovery
   reviewRecovery?: Recovery
@@ -503,6 +511,8 @@ async function understandTurn(
   const resolution = pending && resolveReference(before.facts, possible, turn, now, pending)
   if (first.signal) return resolveSignal(before, { ...turn, replyToSignal: first.signal }, now, ask)
   if (resolution) return { answer: '', ...resolution }
+  if (!pending && !previous && independentStatement(before, first))
+    return { answer: '', outcome: { kind: 'none', reply: '' } }
   let controls: Control[] | undefined
   const request = statement({ ...first, turn })
   const draft =
@@ -619,10 +629,10 @@ function metered(
   ask: Ask,
   mode: Attempt | 'reviewRecovery' | 'contacts',
   claim?: Incoming['recovery'],
-): Ask {
+): (system: string, input: string, batch?: Incoming[]) => Promise<unknown> {
   let disconnected = false
   const key = mode === 'recovery' || mode === 'reviewRecovery' ? mode : undefined
-  return async (system, input) => {
+  return async (system, input, batch) => {
     if (disconnected) return null
     for (let n = 0; n < 3; n++) {
       const minute = time()
@@ -651,6 +661,14 @@ function metered(
           .sort((a, b) => a - b)
           .slice(-recoveriesPerDay)
         if (key && entry[key]) delete entry[key].limitedUntil
+      }
+      // 同一请求只占一次账号额度。逐句登记尝试，退出或结果损坏后逐句恢复，不再合读。
+      if (batch) {
+        if (!isDeepStrictEqual(conversationBatch(book, requestLimit), batch)) return null
+        for (const member of book.inbox.slice(0, batch.length)) {
+          member.narrative = null
+          if (member !== entry) member.requests = (member.requests ?? 0) + 1
+        }
       }
       const request = (entry.requests ?? 0) + 1
       entry.requests = request
@@ -707,6 +725,8 @@ async function reviewIncoming(
       return { book }
     const checks = [...(current.alerts ?? []), ...review.checks]
     if (reminderRemainder(turn.text, checks) === undefined) return { book }
+    if (!current.alerts && 'otherTopic' in review && review.otherTopic)
+      current.otherTopic = review.otherTopic
     current.alerts = checks
     if (!missingContacts(current)?.length) delete current.reviewRecovery
     schedule(book, time(), true)
@@ -783,7 +803,8 @@ export async function handleIncoming(
   if (prior) return prior
   const entry = queued.inbox.find((r) => r.turn.id === id)!
   const time = processingTime(start, clock)
-  ask = metered(store, turn, time, ask, mode, entry.recovery)
+  const request = metered(store, turn, time, ask, mode, entry.recovery)
+  ask = request
   let { book: before, draft } = await reviewIncoming(store, queued, entry, time, ask)
   const head = before.inbox[0]
   if (
@@ -810,6 +831,9 @@ export async function handleIncoming(
     const reply = '还没核对清楚这句话对提交提醒的影响。未核实的提醒暂缓，可能错过原时段。'
     return { ...first, outcome: { kind: 'invalid' as const, reply }, reply, matterId: undefined }
   }
+  const batch = mode === 'recovery' && !early ? conversationBatch(before, requestLimit) : undefined
+  const topics = batch && (await readMessages(batch, (s, i) => request(s, i, batch)))
+  if (topics && topics[0]) first.narrative = { version: before.facts.version, topic: topics[0] }
   // 资料更新期间只复用完全相同的模型输入，指向、权限和最终动作仍从最新记录重新计算。
   const answers = new Map<string, unknown>()
   const decision: Awaited<ReturnType<typeof understandTurn>> = early
@@ -942,10 +966,13 @@ export async function handleIncoming(
     )
       receipt.proposalVersion = book.facts.version
     delete receipt.preparations
+    delete receipt.narrative
+    delete receipt.otherTopic
     delete receipt.progressAtArrival
     delete receipt.targets
     delete receipt.unchanged
     delete receipt.contactsAtArrival
+    if (batch) rememberTopics(before, book, batch, topics)
     completeTurn(book, index, receipt)
     schedule(book, now, true)
     if (await store.save(owner, revision, book)) return receipt

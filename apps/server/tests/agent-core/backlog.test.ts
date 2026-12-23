@@ -69,14 +69,20 @@ async function setup(full = false) {
 }
 
 // 与手动提前补核的对照使用同一批原话。这里只按保存的下一次工作时间推进。
-async function replay(messages: Turn[], withdraw: boolean, full = false, due = update.due) {
+async function replay(
+  messages: Turn[],
+  withdraw: boolean,
+  full = false,
+  due = update.due,
+  model = review,
+) {
   let s = await setup(full)
   let now = monday
   let calls = 0
   const ask: Ask = async (system, input) => {
     if (now < ready) return down()
     calls++
-    return review(system, input)
+    return model(system, input)
   }
   for (const msg of messages) await receive(s, msg, now, ask)
   async function advance(to: number) {
@@ -310,33 +316,86 @@ it('队尾没有服务信号时等满一分钟再补核，不挡队首，也不�
   expect(ask).toHaveBeenCalledTimes(2)
 })
 
-// 保留漏报反例。此处检验受阻可见、接手和过期保护，不能把人工接手算作自动按时。
-it.each(['等恢复', '本人保留', '另有撤回'])('陌生话题积压 60 条，当天改期，%s', async (mode) => {
-  const messages = Array.from({ length: 60 }, (_, i) =>
+function dance(count: number) {
+  const messages = Array.from({ length: count }, (_, i) =>
     say('街舞排练今天试了第' + (i + 1) + '段。', 'dance-' + i),
   )
   messages.push(urgent)
-  const due = monday + 120
-  const { s, b, now, advance } = await replay(messages, mode === '另有撤回', false, due)
-  expect(b.state.contacts).toEqual([])
-  const view = await inboxStatus(s, owner, now)
-  const held = view.blockedReminders.find((r) => r.matterId === bird)!
-  expect(held.due).toBe(due)
-  if (mode === '另有撤回') expect(held.keep).toBeUndefined()
-  else {
-    expect(held.messages).toHaveLength(27)
-    if (mode === '本人保留')
-      expect(await confirmReminderAcrossMessages(s, owner, held.keep!, now)).toBe(true)
+  return messages
+}
+
+const narrative: Ask = async (sys, input) => {
+  const rows: { id: number; text: string }[] = JSON.parse(input).原话
+  if (!rows) return review(sys, input)
+  return {
+    messages: rows.map(({ id, text }) => ({
+      id,
+      quote: text,
+      topic: '街舞排练',
+      kind: '独立近况',
+    })),
   }
-  await advance(due)
-  const expected = mode === '本人保留' ? [[now, bird]] : []
-  const contacts = async () =>
-    (await saved(s)).state.contacts.map((c) => [c.at, ...c.subjects.map((t) => t.id)])
-  expect(await contacts()).toEqual(expected)
-  await advance(monday + 1440 + 30)
-  expect(await contacts()).toEqual(expected)
-  expect((await saved(s)).inbox).toEqual([])
-})
+}
+
+for (const count of [0, 8, 12, 47, 60])
+  it.each([false, true])(
+    `陌生话题积压 ${count} 条，逐句核对后合读普通对话，当天截止，撤回 %s`,
+    async (withdraw) => {
+      const messages = dance(count)
+      const { b, calls } = await replay(messages, withdraw, false, monday + 120, narrative)
+      expect(b.state.contacts.map((c) => [c.at, ...c.subjects.map((t) => t.id)])).toEqual(
+        withdraw ? [] : [[expect.any(Number), bird]],
+      )
+      for (const c of b.state.contacts) {
+        expect(c.at).toBeGreaterThanOrEqual(change)
+        expect(c.at).toBeLessThanOrEqual(change + (count <= 12 ? 0 : 5))
+      }
+      expect(b.inbox).toHaveLength(0)
+      expect(b.receipts.map((r) => r.turn.id)).toEqual(messages.map((t) => t.id))
+      expect(b.retryMinutes).toHaveLength(calls + 2)
+      expect(calls).toBeLessThanOrEqual(messages.length + Math.ceil(count / 8) + 2)
+    },
+  )
+
+// 保留相同输入下两种退化。没有逐句话题和整批输出损坏都可能漏报，人工接手单列。
+it.each(['等恢复', '本人保留', '另有撤回', '批读损坏'])(
+  '陌生话题积压 60 条，当天改期，%s',
+  async (mode) => {
+    const messages = dance(60)
+    const due = monday + 120
+    const noTopic: Ask = async (sys, input) => {
+      const data = JSON.parse(input)
+      if (data.提交提醒 && data.本人这次说.startsWith('街舞排练'))
+        return { alerts: [1, 2].map((id) => ({ id, quote: data.本人这次说, decision: '无关' })) }
+      return review(sys, input)
+    }
+    const { s, b, now, advance } = await replay(
+      messages,
+      mode === '另有撤回',
+      false,
+      due,
+      mode === '批读损坏' ? review : noTopic,
+    )
+    expect(b.state.contacts).toEqual([])
+    const view = await inboxStatus(s, owner, now)
+    const held = view.blockedReminders.find((r) => r.matterId === bird)!
+    expect(held.due).toBe(due)
+    if (mode === '另有撤回') expect(held.keep).toBeUndefined()
+    else {
+      expect(held.messages).toHaveLength(mode === '批读损坏' ? 28 : 27)
+      if (mode === '本人保留')
+        expect(await confirmReminderAcrossMessages(s, owner, held.keep!, now)).toBe(true)
+    }
+    await advance(due)
+    const expected = mode === '本人保留' ? [[now, bird]] : []
+    const contacts = async () =>
+      (await saved(s)).state.contacts.map((c) => [c.at, ...c.subjects.map((t) => t.id)])
+    expect(await contacts()).toEqual(expected)
+    await advance(monday + 1440 + 30)
+    expect(await contacts()).toEqual(expected)
+    expect((await saved(s)).inbox).toEqual([])
+  },
+)
 
 // 主对话没有指定事项。每一条都须先证实与提醒无关，还要按序办理各自的交代。
 for (const [count, delay] of [

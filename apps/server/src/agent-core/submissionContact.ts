@@ -222,6 +222,7 @@ export function reminderRemainder(text: string, checks?: ContactReview[]) {
 
 const assessment = z.object({
   dialogue: z.unknown().optional(),
+  otherTopic: z.unknown().optional(),
   alerts: z.array(
     z.strictObject({
       id: z.number().int().positive(),
@@ -511,7 +512,16 @@ export async function reviewContacts(
       }
     }
   }
-  return { checks, draft: { context: reading.context, dialogue: result.dialogue } }
+  // 用整条原话保留话题线索。即使另有明确话题，也不能据此提前联系或跳过对话核实。
+  const topic = reading.sparse && !result.alerts.length ? result.otherTopic : result.alerts[0]?.name
+  const otherTopic =
+    typeof topic === 'string' &&
+    topic.length >= 2 &&
+    turn.text.startsWith(topic) &&
+    result.alerts.every((a) => a.decision === '无关' && a.name === topic && a.quote === turn.text)
+      ? topic
+      : undefined
+  return { checks, otherTopic, draft: { context: reading.context, dialogue: result.dialogue } }
 }
 
 export function stopped(checks?: ContactReview[]) {

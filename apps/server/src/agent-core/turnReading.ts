@@ -111,7 +111,8 @@ export async function readMessage(
   const result = await ask(
     [
       instruction,
-      sparse && '仅列出本句涉及的作业，没点名任何作业时 alerts 用空数组，未列出的作业一律等待。',
+      sparse &&
+        '仅列出本句涉及的作业，没点名任何作业时 alerts 用空数组，未列出的作业一律等待。仅在 alerts 为空且整句独立讲述另一件事时，顶层另填 otherTopic，逐字摘录句首的具体话题名称。没有明确话题或涉及安排时不填。',
       !view.mentionsJob && routing,
     ]
       .filter(Boolean)
