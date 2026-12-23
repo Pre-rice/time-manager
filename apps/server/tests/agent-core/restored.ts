@@ -50,6 +50,7 @@ export async function replayOutage(
   ask: Ask,
   text = statements[index]!,
   earlier: string[] = [],
+  accept = receive,
 ) {
   const courses = index < 12 ? original : transfer
   const b = blank(owner)
@@ -94,13 +95,13 @@ export async function replayOutage(
     await advance(now)
   }
   for (const [i, message] of earlier.entries())
-    await receive(store, say(message, 'prior-' + i), now, model)
-  await receive(store, say(text), now, model)
+    await accept(store, say(message, 'prior-' + i), now, model)
+  await accept(store, say(text), now, model)
   await advance(monday + 6)
   store = memory(JSON.parse(JSON.stringify(await saved(store))))
   if (index === 10) {
     await advance(monday + 7)
-    await receive(store, say('观鸟记录也算了。', 'cancel'), now, model)
+    await accept(store, say('观鸟记录也算了。', 'cancel'), now, model)
   }
   if (timing === 'before') await restore()
   await advance(change)
@@ -128,6 +129,14 @@ export async function replayOutage(
     faults,
     decisions,
     onTime,
+    deliveries: contacts.map((c) => ({
+      minute: c.at - change,
+      alert: !!c.alert,
+      subjects: c.subjects.map((s) => s.id),
+      updated: c.text.includes('12-15 18:00'),
+    })),
+    changes: book.facts.stoppedSubmissions ?? [],
+    waiting: book.facts.reminderQuestions?.map((q) => q.matterId) ?? [],
     contact: contacts.map((c) => [c.at - change, c.text]),
     expired: calls.filter((c) => c.at >= update.due).length,
     reads: book.state.readings.length,
