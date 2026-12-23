@@ -1,5 +1,6 @@
 import type { Ask } from '../../src/agent-core/agreements'
-import { receive, type Turn } from '../../src/agent-core/durable'
+import { receive, type Store, type Turn } from '../../src/agent-core/durable'
+import type { Runtime } from '../../src/agent-core/scanner'
 import { workAt, work, recoveryPlan, serviceReady } from '../../src/agent-core/worker'
 import { ModelUnavailable } from '../../src/agent-core/responsibilities'
 import { confirmReminders, inboxStatus, takeOver } from '../../src/agent-core/handoff'
@@ -28,7 +29,15 @@ export const dayInputs = {
 
 type Variant =
   '正常' | '有空' | '中断' | '持续失败' | '待澄清' | '本人接手' | '本人逐项确认' | '服务恢复'
-export async function runDays(variant: Variant, ask: Ask) {
+type Drive = (input: {
+  store: Store
+  from: number
+  to: number
+  model: Ask
+  time(at: number): void
+  result: Runtime['result']
+}) => Promise<void>
+export async function runDays(variant: Variant, ask: Ask, drive?: Drive) {
   const spare = variant === '有空'
   const unclear = variant === '待澄清'
   const restored = variant === '服务恢复'
@@ -66,8 +75,26 @@ export async function runDays(variant: Variant, ask: Ask) {
     decisions.push(result)
     return result
   }
-  // 只跑核心自己登记的唤醒。不为中断安排特殊恢复，也不在漏掉下一次唤醒时补调。
+  function result(sent: Parameters<Runtime['result']>[0]) {
+    if (sent.kind === 'contact') returned.push(sent.text)
+    if (sent.kind === 'blocked') blocked.push({ id: sent.id, at: now - change, text: sent.text })
+  }
+  // 两种驱动共用输入、故障和判分。持续运行只知道当前时间与外部事件，不读取下次计划。
   async function advance(to: number) {
+    if (drive) {
+      await drive({
+        store,
+        from: now,
+        to,
+        model,
+        result,
+        time(at) {
+          now = at
+        },
+      })
+      now = to
+      return
+    }
     for (let n = 0; n < 64; n++) {
       const next = workAt(await load())
       if (next === null || next > to) {
@@ -77,8 +104,7 @@ export async function runDays(variant: Variant, ask: Ask) {
       now = Math.max(now, next)
       times.push(now - start)
       const sent = await work(store, owner, now, model)
-      if (sent?.kind === 'contact') returned.push(sent.text)
-      if (sent?.kind === 'blocked') blocked.push({ id: sent.id, at: now - change, text: sent.text })
+      if (sent) result(sent)
     }
     throw Error('三天内后台唤醒超过上限')
   }
@@ -135,6 +161,7 @@ export async function runDays(variant: Variant, ask: Ask) {
     store = memory(JSON.parse(JSON.stringify(await load())))
   }
   const beforeChange = await load()
+  if (drive) await advance(change)
   now = change
   for (const { courseId, assignmentId } of [task, lab]) {
     await feed(

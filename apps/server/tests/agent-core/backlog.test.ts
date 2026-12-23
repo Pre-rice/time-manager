@@ -1,4 +1,5 @@
 import { expect, it, vi } from 'vitest'
+import { startWorker } from '../../src/agent-core/continuous'
 import type { Ask } from '../../src/agent-core/agreements'
 import { receive, resume, resumeContacts, wake, type Turn } from '../../src/agent-core/durable'
 import { matterId } from '../../src/agent-core/evidence'
@@ -145,6 +146,85 @@ for (const full of [false, true])
 const head = { ...art, id: 'previous' }
 const urgent = say(statements[3]!, 'urgent')
 const fail = async () => null
+
+// 从服务恢复到观察结束连续运行 21 分钟。用上轮每秒扫描的时间作上限，
+// 不能通过跳过撤回、额外查阅、占用更多恢复请求来追回时间。
+for (const [seconds, count, latest] of [
+  [2, 10, 0],
+  [2, 23, 0],
+  [2, 60, 4],
+  [6, 10, 0],
+  [6, 23, 1],
+  [6, 60, 5],
+] as const)
+  it.each([false, true])(
+    `连续运行，单次判断 ${seconds} 秒，积压 ${count} 条，撤回 %s`,
+    async (withdraw) => {
+      const s = await setup()
+      const messages = Array.from({ length: count }, (_, i) =>
+        say('插画练习今天画了第' + (i + 1) + '张。', 'art-' + i),
+      )
+      messages.push(urgent)
+      for (const msg of messages) await receive(s, msg, monday, down)
+      for (const at of [monday + 1, monday + 5]) {
+        await wake(s, owner, at)
+        await work(s, owner, at, down)
+      }
+      if (withdraw) {
+        messages.push(cancel)
+        await receive(s, cancel, ready - 1, down)
+      }
+      await serviceReady(s, owner, 'flash', 1, ready)
+      const ask = vi.fn<Ask>(async (system, input) => {
+        await new Promise((resolve) => setTimeout(resolve, seconds * 1000))
+        return review(system, input)
+      })
+      const scans = vi.fn(s.due)
+      const failed = vi.fn()
+      const returned: string[] = []
+      vi.useFakeTimers({ now: ready * 60000, toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+      try {
+        const worker = startWorker(
+          { ...s, due: scans },
+          {
+            services: () => ({ ask }),
+            concurrency: 1,
+            timeoutMs: 30000,
+            scanFailed: failed,
+            failed,
+            result: (r) => {
+              if (r.kind === 'contact') returned.push(r.text)
+            },
+          },
+        )
+        await vi.advanceTimersByTimeAsync(60000)
+        for (const { courseId, assignmentId } of original)
+          await feed(s, { ...update, courseId, assignmentId, checked: change }, change)
+        worker.notify()
+        await vi.advanceTimersByTimeAsync(20 * 60000)
+        await worker.stop()
+        expect(vi.getTimerCount()).toBe(0)
+      } finally {
+        vi.useRealTimers()
+      }
+      const b = await saved(s)
+      const rounds = scans.mock.calls.length / 2
+      expect(rounds).toBeLessThanOrEqual(400)
+      expect(failed.mock.calls).toEqual([])
+      expect(b.state.readings).toEqual([])
+      expect(returned).toEqual(b.state.contacts.map((c) => c.text))
+      expect(b.state.contacts.map((c) => c.subjects.map((t) => t.id))).toEqual(
+        withdraw ? [] : [[bird]],
+      )
+      for (const c of b.state.contacts) {
+        expect(c.at).toBeGreaterThanOrEqual(change)
+        expect(c.at).toBeLessThanOrEqual(change + latest)
+      }
+      expect(ask).toHaveBeenCalledTimes(Math.min(count + messages.length, recoveriesPerDay - 2))
+      expect(b.inbox.length).toBe(count === 60 ? (withdraw ? 30 : 28) : 0)
+      expect([...b.receipts, ...b.inbox].map((e) => e.turn.id)).toEqual(messages.map((m) => m.id))
+    },
+  )
 
 it('队尾没有服务信号时等满一分钟再补核，不挡队首，也不反复重试损坏回答', async () => {
   const s = await setup()

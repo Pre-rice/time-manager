@@ -25,6 +25,7 @@ import {
   sameContact,
   reviewContacts,
   pendingSubmissions,
+  changesReminder,
   commitContacts,
   reminderRemainder,
   stopped,
@@ -857,6 +858,14 @@ export async function handleIncoming(
       }
     } else if (book.facts.version !== before.facts.version) {
       const outcome = decision.outcome
+      // 处理闲谈时也可能收到改期。没有要执行的交代，仍须用最新记录重算，
+      // 只有判断输入和结果完全一致才复用答复。
+      const noAction =
+        outcome.kind === 'none' &&
+        !decision.controls?.length &&
+        !decision.matterId &&
+        !decision.answer &&
+        !first.alerts?.some(changesReminder)
       // 普通对话若仅需澄清，且不改变约定，不让无关的更新阻断已核对的撤回。
       const asking =
         decision.controls?.length &&
@@ -865,7 +874,7 @@ export async function handleIncoming(
         !outcome.pause &&
         !outcome.draft
       if (
-        !first.preparations?.length ||
+        (!first.preparations?.length && !noAction) ||
         first.signal ||
         (!asking && !['preparation', 'propose', 'none', 'invalid', 'date'].includes(outcome.kind))
       )

@@ -127,16 +127,19 @@ export function pendingSubmissions(book: Book, waiting: Waiting[]) {
   return [...new Set(waiting.flatMap((w) => [...submissionHolds(book, w).held]))]
 }
 
+export function changesReminder(c: ContactReview) {
+  return (
+    c.clarify ||
+    c.restatement ||
+    c.confirmedAt !== undefined ||
+    c.decision === '停止' ||
+    c.decision === '今天暂停'
+  )
+}
+
 // 普通对话处理完不代表每项提醒都已说清。暂缓单独保存，只有本人明确维持或停止才能结清。
 export function commitContacts(book: Book, turn: Turn, now: number, checks: ContactReview[] = []) {
-  const changes = checks.filter(
-    (c) =>
-      c.clarify ||
-      c.restatement ||
-      c.confirmedAt !== undefined ||
-      c.decision === '停止' ||
-      c.decision === '今天暂停',
-  )
+  const changes = checks.filter(changesReminder)
   if (!changes.length) return []
   const current = contactTargets(book, turn, now)
   const asking: string[] = []

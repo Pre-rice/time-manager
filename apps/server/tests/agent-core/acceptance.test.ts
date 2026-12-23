@@ -1,4 +1,6 @@
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
+import { startWorker } from '../../src/agent-core/continuous'
+import type { Store } from '../../src/agent-core/durable'
 import type { Ask } from '../../src/agent-core/agreements'
 import { dayInputs, runDays } from './acceptance'
 
@@ -32,6 +34,84 @@ const fixed: Ask = async (_system, input) => {
           : { kind: 'none' }
   return { scope: 'current', date: false, follow }
 }
+it.each([
+  '正常',
+  '有空',
+  '待澄清',
+  '中断',
+  '持续失败',
+  '服务恢复',
+  '本人接手',
+  '本人逐项确认',
+] as const)('三天持续扫描与原判分逐项对照 %s', async (name) => {
+  const base = await runDays(name, fixed)
+  let current: Store | undefined
+  let worker: ReturnType<typeof startWorker> | undefined
+  const errors: unknown[] = []
+  let rounds = 0
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+  try {
+    const observed = await runDays(
+      name,
+      fixed,
+      async ({ store, from, to, time, model, result }) => {
+        if (current !== store) {
+          await worker?.stop()
+          current = store
+          vi.setSystemTime(from * 60000)
+          worker = startWorker(
+            {
+              ...store,
+              due: (now, scope) => {
+                if (scope === 'wake') rounds++
+                return store.due(now, scope)
+              },
+            },
+            {
+              timeoutMs: 30000,
+              concurrency: 1,
+              services: () => ({
+                ask: (s, i) => {
+                  time(Math.floor(Date.now() / 60000))
+                  return model(s, i)
+                },
+              }),
+              result(r) {
+                time(Math.floor(Date.now() / 60000))
+                result(r)
+              },
+              scanFailed: (_, error) => errors.push(error),
+              failed: (_, error) => errors.push(error),
+            },
+          )
+        } else {
+          expect(Date.now()).toBe(from * 60000)
+          worker!.notify()
+        }
+        await vi.advanceTimersByTimeAsync((to - from) * 60000)
+      },
+    )
+    await worker?.stop()
+    expect(errors).toEqual([])
+    expect(vi.getTimerCount()).toBe(0)
+    expect(rounds).toBeLessThan(19000)
+    for (const k of [
+      'checks',
+      'returned',
+      'blocked',
+      'complete',
+      'pending',
+      'calls',
+      'faults',
+      'outcomes',
+      'extraQuestions',
+    ] as const)
+      expect(observed[k], k).toEqual(base[k])
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
 it.each(['正常', '有空', '待澄清', '中断', '持续失败', '服务恢复'] as const)(
   '连续三天 %s',
   async (name) => {
