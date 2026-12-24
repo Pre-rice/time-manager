@@ -135,7 +135,7 @@ it.each([
   expect(r.reply).toContain('提交')
 })
 
-it.each(['交了。', '我刚提交了！', '已经交了', '已提交', '生态学 · 观鸟记录我交完了。'])(
+it.each(['交了。', '我刚提交了！', '已经交了', '已提交', '交过了', '生态学 · 观鸟记录我交完了。'])(
   '本人直接报已交，不额外追问 %s',
   async (text) => {
     const { r, b, store } = await asSubmitted(text)

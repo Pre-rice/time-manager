@@ -209,10 +209,10 @@ function confirmsProgress(text: string, title: string, status: 'finished' | 'sub
     .trimEnd()
   const rest = statement.startsWith(title) ? statement.slice(title.length).trimStart() : statement
   const claim = rest.replace(/^(?:这份|这篇)?我?/, '')
-  if (status === 'submitted')
-    return /^(?:(?:刚刚?|刚才|已经|已)(?:提|上)?交(?:完|好|成功)?[了啦]?|(?:提|上)?交(?:(?:完|好)?[了啦]|成功了?))$/.test(
-      claim,
-    )
+  if (status === 'submitted') {
+    const submitted = /^(刚刚?|刚才|已经|已)?(?:提|上)?交(完|好|成功|过)?([了啦])?$/.exec(claim)
+    return !!submitted && !!(submitted[1] || submitted[2] === '成功' || submitted[3])
+  }
   const work = claim.replace(
     /[，,]?\s*(?:但|但是)?(?:还没(?:有)?|没(?:有)?|尚未|未)(?:提|上)?交$/,
     '',
