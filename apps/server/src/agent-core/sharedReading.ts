@@ -22,22 +22,27 @@ export type SharedReading = {
     | { kind: 'none' }
 }
 
+// 停联和已交的作业仍能被点名。只保留本句出现的其他称呼，不把它们加进提醒名单。
+export function otherCourseNames(book: Book, text: string, title: string) {
+  const names = new Set<string>()
+  for (const task of book.school?.tasks ?? [])
+    for (const term of [task.course, task.title])
+      if (term && text.includes(term) && !title.includes(term)) names.add(term)
+  return [...names].sort()
+}
+
 // 进度追问可以补足自报的对象，不能靠紧邻关系猜测本人要撤回哪一项提醒。
 export function sharedSubject(book: Book, entry: Book['inbox'][number]): Subject | undefined {
   const { turn, at, reminderPlan, quoted, progressAtArrival } = entry
   if (!reminderPlan || entry.signal || turn.replyToTiming || entry.preparations?.length) return
   if (quoted && progressAtArrival) {
-    // 停联和已交的作业仍能被点名。只保留本句出现的其他称呼，不把它们加进提醒名单。
     const title = progressAtArrival.item.title
-    const otherNames = new Set<string>()
-    for (const task of book.school?.tasks ?? [])
-      for (const term of [task.course, task.title])
-        if (term && turn.text.includes(term) && !title.includes(term)) otherNames.add(term)
+    const otherNames = otherCourseNames(book, turn.text, title)
     const subject = {
       kind: 'progress' as const,
       title,
       question: quoted.text,
-      ...(otherNames.size && { otherNames: [...otherNames].sort() }),
+      ...(otherNames.length && { otherNames }),
     }
     if (reminderPlan.focus) return subject
     if (turn.replyToCheckIn === undefined) {

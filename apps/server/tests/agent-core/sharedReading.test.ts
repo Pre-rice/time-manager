@@ -64,8 +64,20 @@ it('分段和复核都看到同一条完整原话与真实询问，后者没有�
   expect(receipt.reminderPlan).not.toHaveProperty('shared')
 })
 
-async function disputed() {
+async function disputed(remind = false) {
   const s = await checkedIn()
+  if (remind)
+    await feed(
+      s,
+      {
+        ...coverage,
+        courseId: courses[1]!.courseId,
+        revision: 2,
+        read: null,
+        reminder: { original: '提前两小时提醒我提交', lead: 120 },
+      },
+      now,
+    )
   const r = await receiveTogether(s, reply(mixed), now, async (system, input) => {
     const value = await answer(system, input)
     return JSON.parse(input).提醒清单
@@ -86,7 +98,7 @@ it('两次只在做完还是已交上有分歧，独立确认的撤回仍然生�
 it.each(['交了。', '做完了，还没提交。'])(
   '重启后直接回答进度追问，区分提交和完工 %s',
   async (text) => {
-    const s = await disputed()
+    const s = await disputed(true)
     const ask = vi.fn(answer)
     const r = await receiveTogether(s, say(text, 'fix'), now + 1, ask)
     const submitted = text === '交了。'
@@ -104,17 +116,6 @@ it.each(['交了。', '做完了，还没提交。'])(
     ])
     expect(b.facts.stoppedSubmissions).toMatchObject([{ matterId: ids[0] }])
     // 已交不再催上传，有新的改期仍须告知。
-    await feed(
-      s,
-      {
-        ...coverage,
-        courseId: courses[1]!.courseId,
-        revision: 2,
-        read: null,
-        reminder: { original: '提前两小时提醒我提交', lead: 120 },
-      },
-      now + 1,
-    )
     expect(await reschedule(s)).toEqual([2])
     const message = await wake(s, owner, at(3, 16))
     if (submitted) expect(message).toBeUndefined()
@@ -228,6 +229,50 @@ it.each([1, 2])('答复追问后中断，收件后第 %i 门观鸟课改期', as
     index === 1 ? [] : [{ matterId: ids[1], status: 'submitted' }],
   )
 })
+
+it.each(['另一课', '同一课', '换会话', '点名其他课', '要求恢复询问'])(
+  '交了又改口，重启后核对原自报和实际催交 %s',
+  async (mode) => {
+    const s = await disputed(true)
+    await receiveTogether(s, say('交了。', 'fix'), now + 1, answer)
+    const restore = mode === '要求恢复询问'
+    const turn = {
+      ...say(
+        restore
+          ? '说错了，还没提交。按原约定再问。'
+          : mode === '点名其他课'
+            ? '刚才说错了，建筑史还没提交。'
+            : '刚才说错了，还没提交。',
+        'correction',
+      ),
+      conversation: mode === '换会话' ? 'other' : 'main',
+    }
+    await receiveTogether(s, turn, now + 2, outage)
+    await move(s, now + 3, [mode === '同一课' ? 1 : 2])
+    const store = memory(JSON.parse(JSON.stringify(await saved(s))))
+    const r = await resume(store, owner, now + 4, async (system, input) =>
+      JSON.parse(input).本人这次说
+        ? { scope: 'current', date: false, follow: { kind: 'retract', restore } }
+        : answer(system, input),
+    )
+    const b = await saved(store)
+    expect(b.inbox).toHaveLength(0)
+    expect(b.facts.stoppedSubmissions).toMatchObject([{ matterId: ids[0] }])
+    expect(b.facts.checkIns ?? []).toEqual([])
+    if (mode !== '另一课') {
+      expect(r?.outcome.kind).toBe('clarify')
+      expect(b.facts.progress).toMatchObject([{ matterId: ids[1], status: 'submitted' }])
+      return
+    }
+    expect(r?.outcome.kind).toBe('retract')
+    expect(b.facts.progress).toEqual([])
+    expect(await wake(store, owner, now + 4)).toContain('动物学')
+    const message = await wake(store, owner, at(4, 16))
+    expect(message).toContain('生态学')
+    expect(message).toContain('留出上传')
+    expect(await wake(store, owner, at(4, 16))).toBeUndefined()
+  },
+)
 
 it('提醒复核发现漏掉的后半句时，不能在自报后自动恢复该项', async () => {
   const s = await checkedIn()

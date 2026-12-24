@@ -15,7 +15,7 @@ import { outstanding, type Exchange } from './commitments'
 import { active, check, contactLimit, alertAt, type Snapshot, type State } from './actions'
 import { interpret, unclear, type CheckIn, type Outcome, type Preferences } from './checkIn'
 import { candidates, references, resolveReference, timingChoice } from './references'
-import { sharedSubject } from './sharedReading'
+import { otherCourseNames, sharedSubject } from './sharedReading'
 import { review, settle } from './review'
 import { enabled, overviewTurn, type Overview } from './overview'
 import { openMandates, remainingStatement, type Control } from './openMandates'
@@ -95,6 +95,7 @@ type Incoming = {
   reviewRecovery?: Recovery
   outage?: { service: string; epoch: number; at: number }
   progressAtArrival?: ReturnType<typeof progressSubject>
+  adjacentReport?: string
   targets?: Target[]
   reminderPlan?: ReminderPlan
   superseded?: (ReminderChoice & Target & { at: number })[]
@@ -168,25 +169,42 @@ function existing(book: Book, turn: Turn) {
   return receipt
 }
 
+// 只认本人收件时已经看得到的同日上文。恢复期间的联系不能倒过来改变指向。
+function adjacentReceipt(book: Book, turn: Turn, now: number) {
+  const last = book.receipts.at(-1)
+  if (
+    last &&
+    turn.conversation?.trim() &&
+    last.turn.conversation === turn.conversation &&
+    !book.inbox.length &&
+    !book.ahead?.length &&
+    !turn.focus &&
+    !turn.replyToCheckIn &&
+    !turn.replyToSignal &&
+    !turn.replyToTiming &&
+    !book.preparations?.some((p) => p.step.kind !== 'end') &&
+    last.contactCount === book.state.contacts.length &&
+    last.at <= now &&
+    now < (last.reminderPlan?.dayEnd ?? 0)
+  )
+    return last
+  return undefined
+}
+
 // 明确回复哪次询问由站内记录核对，不能由客户端提供引文或模型猜测。
-function quotedQuestion(book: Book, turn: Turn, now: number, together: boolean) {
+function quotedQuestion(
+  book: Book,
+  turn: Turn,
+  now: number,
+  together: boolean,
+  adjacent?: Receipt,
+) {
   const id = turn.replyToCheckIn
-  const origin = id === undefined ? book.receipts.at(-1) : receiptFor(book, id)
+  const origin = id === undefined ? adjacent : receiptFor(book, id)
   const question = origin?.progressQuestion
   if (together && question && origin.outcome.kind === 'clarify') {
     const quote = { matterId: question.subject.item.id, text: origin.outcome.reply }
-    // 直接接话只认收件前紧邻的同日追问。明确引用可以跨过插话，不能跨过作业变化。
-    const adjacent =
-      !book.inbox.length &&
-      !book.ahead?.length &&
-      !turn.focus &&
-      !turn.replyToSignal &&
-      !turn.replyToTiming &&
-      !book.preparations?.some((p) => p.step.kind !== 'end') &&
-      origin.contactCount === book.state.contacts.length &&
-      now < (origin.reminderPlan?.dayEnd ?? 0)
     if (
-      (id !== undefined || adjacent) &&
       turn.conversation?.trim() &&
       turn.conversation === origin.turn.conversation &&
       question.at <= now &&
@@ -437,7 +455,7 @@ function apply(book: Book, outcome: Outcome, first: Incoming, now: number, matte
 }
 
 // 直接点名或明确回复已发询问时，只核对这份进度所依赖的事实。还有在办询问时仍按整版核对。
-function progressSubject(facts: Snapshot, turn: Turn, quoted?: Incoming['quoted']) {
+function progressSubject(facts: Snapshot, turn: Turn, quoted?: { matterId: string }) {
   if (!quoted && (turn.focus || turn.replyToCheckIn || turn.replyToSignal || turn.replyToTiming))
     return
   const named = quoted
@@ -478,7 +496,8 @@ async function enqueue(store: Store, turn: Turn, now: number, protocol: Protocol
         !timing)
     )
       throw new Error('无法核对所回复的邀请问题')
-    const quoted = quotedQuestion(book, turn, now, protocol === 'together')
+    const adjacent = protocol === 'together' ? adjacentReceipt(book, turn, now) : undefined
+    const quoted = quotedQuestion(book, turn, now, protocol === 'together', adjacent)
     const signal = turn.replyToSignal ?? adjacentSignal(book, turn, now)
     const preparations = book.preparations
       ?.filter((p) => p.step.kind !== 'end')
@@ -503,7 +522,10 @@ async function enqueue(store: Store, turn: Turn, now: number, protocol: Protocol
       : !signal && !quoted && !timing && !turn.focus && !titleAnswer && activeReminders(book, now)
     const unchanged = targets && !byScope && unchangedReminders(book, turn.text, targets)
     const zone = targets && byScope && createBusinessTimeZone(book.prefs.timeZone)
-    const progress = progressSubject(book.facts, turn, byScope ? quoted : undefined)
+    const prior = adjacent?.outcome.kind === 'report' && adjacent.matterId
+    const progress =
+      progressSubject(book.facts, turn, byScope ? quoted : undefined) ??
+      (prior ? progressSubject(book.facts, turn, { matterId: prior }) : undefined)
     // 指定事项中的提醒可能还点名了别的作业。整句按序提交，不能只办理其中的进度询问。
     const title = !signal && !targets && independentTitle(book, turn)
     const entry: Incoming = {
@@ -514,6 +536,8 @@ async function enqueue(store: Store, turn: Turn, now: number, protocol: Protocol
         },
       }),
       ...(progress && { progressAtArrival: structuredClone(progress) }),
+      ...(prior &&
+        progress?.reports[0]?.turn === adjacent.turn.id && { adjacentReport: adjacent.turn.id }),
       ...(zone && targets
         ? planReminders(
             book,
@@ -1226,6 +1250,7 @@ export async function handleIncoming(
     delete receipt.narrative
     delete receipt.otherTopic
     delete receipt.progressAtArrival
+    delete receipt.adjacentReport
     delete receipt.targets
     if (receipt.reminderPlan) {
       delete receipt.reminderPlan.names
@@ -1282,15 +1307,31 @@ function applicable(
       ))
   )
     return { kind: 'clarify', reply: '这期间记录变了，还没记下进度。现在做到哪一步了？' }
-  // 两句一起等恢复时，第一句自报会改变版本。只允许后一句撤回紧邻的那份自报。
+  // 只撤回紧邻的自报。收件时已办完的须逐项相同，两句都在排队时只允许多出第一句自报。
   if (outcome.kind === 'retract' && !outcome.restore && first.progressAtArrival) {
     const prior = book.receipts.at(-1)
-    const current = progressSubject(book.facts, first.turn, first.quoted)
+    const recorded = first.adjacentReport === outcome.turn
     if (
-      !first.progressAtArrival.reports.length &&
-      current?.reports.length === 1 &&
-      current.reports[0]!.turn === outcome.turn &&
-      isDeepStrictEqual(current.item, first.progressAtArrival.item) &&
+      recorded &&
+      otherCourseNames(
+        book,
+        first.reminderPlan?.rest ?? first.turn.text,
+        first.progressAtArrival.item.title,
+      ).length
+    )
+      return unclear
+    const current = progressSubject(
+      book.facts,
+      first.turn,
+      recorded && matterId ? { matterId } : first.quoted,
+    )
+    if (
+      current?.reports[0]?.turn === outcome.turn &&
+      (recorded
+        ? isDeepStrictEqual(current, first.progressAtArrival)
+        : !first.progressAtArrival.reports.length &&
+          current.reports.length === 1 &&
+          isDeepStrictEqual(current.item, first.progressAtArrival.item)) &&
       prior?.turn.id === outcome.turn &&
       prior.outcome.kind === 'report' &&
       prior.matterId === matterId &&
