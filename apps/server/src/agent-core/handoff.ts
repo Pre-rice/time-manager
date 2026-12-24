@@ -52,13 +52,25 @@ function describe({ book, revision }: Edition, now: number) {
   const title = (id: string) => facts.matters.find((m) => m.id === id)?.title
   const zone = createBusinessTimeZone(book.prefs.timeZone)
   const local = (minute: number) => zone.format(new Date(minute * 60000)).slice(0, 16)
-  const records = new Map<string, ReturnType<typeof submissionRecord>>()
-  function record(m: (typeof facts.matters)[number]) {
-    if (!records.has(m.id)) records.set(m.id, submissionRecord(m, local))
-    return records.get(m.id)!
-  }
   const reminders = activeReminders(book, now) ?? []
   const active = new Set(reminders.map((t) => t.matterId))
+  // 时限和来源属于事项。只从同一版事实计算一次，再逐句核对哪些原话仍挡住它。
+  const submissionsAtRisk = facts.matters
+    .filter((m) => m.submission && !m.done && book.inbox.length)
+    .map((m) => ({
+      matterId: m.id,
+      title: m.title,
+      due: m.due,
+      ...submissionRecord(m, local),
+      expired: m.due !== null && m.due <= now,
+      alertAt: alertAt(state, facts, m),
+    }))
+  const holdsById = new Map<string, number[]>()
+  const questionNotice = (q: { title: string | undefined; expired: boolean; end: number }) =>
+    '「' +
+    (q.title ?? '原事项') +
+    '」' +
+    (q.expired ? '已错过询问时段。' : '的询问暂停，原时段到 ' + local(q.end) + '。')
   const pausedReadings = pausedTitles(book)
   const pending = waitingFor(book).map(({ ids, entry: e }, index) => {
     const { id, text, owner } = e.turn
@@ -69,7 +81,8 @@ function describe({ book, revision }: Edition, now: number) {
     let remindersOnly: ReminderForm | undefined
     const questions = (facts.checkIns ?? [])
       .filter((q) => q.awaiting && !q.needsTime && (!ids.size || ids.has(q.matterId)))
-      .map(({ matterId, start, end }) => ({
+      .map(({ id, matterId, start, end }) => ({
+        id,
         matterId,
         title: title(matterId),
         start,
@@ -79,25 +92,19 @@ function describe({ book, revision }: Edition, now: number) {
     const holds = submissionHolds(book, { ids, entry: e })
     const { held } = holds
     const unchanged = holds.unchanged.filter((t) => active.has(t.matterId))
-    const submissions = facts.matters
-      .filter(
-        (m) =>
-          held.has(m.id) &&
-          (active.has(m.id) ||
-            (!m.done &&
-              m.due !== null &&
-              m.due <= now &&
-              e.targets?.some((t) => t.matterId === m.id))),
-      )
-      .map((m) => ({
-        matterId: m.id,
-        title: m.title,
-        due: m.due,
-        ...record(m),
-        expired: m.due !== null && m.due <= now,
-        alertAt: alertAt(state, facts, m),
-      }))
-    let issue: string | undefined
+    const submissions = submissionsAtRisk.filter(
+      (s) =>
+        held.has(s.matterId) &&
+        (active.has(s.matterId) ||
+          (s.expired && e.targets?.some((t) => t.matterId === s.matterId))),
+    )
+    for (const s of submissions) {
+      const indices = holdsById.get(s.matterId)
+      if (indices) indices.push(index)
+      else holdsById.set(s.matterId, [index])
+    }
+    let issue: (() => string) | undefined
+    let reason: string | undefined
     const limited = recovery.kind === 'scheduled' && recovery.limited && recovery.at > now
     const blocked = (recovery.kind === 'blocked' || limited) && now >= e.at
     // 本人明确整句只涉及提醒时，可直接办完。已经重新指定的项只展示，不能用旧话改回去。
@@ -135,59 +142,58 @@ function describe({ book, revision }: Edition, now: number) {
           choices.push({ ...base, kind: 'keepReminder', target })
       }
       // 只更新本人原消息的处理状态，不把风险说明当作主动联系、成功回执或送达。
-      issue = [
-        recovery.contactsOnly ? '这句话还在等前文，提交提醒尚未核对完。' : '这句话还没处理完。',
-        limited
-          ? '恢复请求已达上限，最早在 ' + local(recovery.at) + ' 继续。'
-          : e.outage && (e.requests ?? 0) < requestLimit
-            ? '判断服务暂时不可用，恢复后我会再试。'
-            : recovery.contactsOnly
-              ? '单独核对已停止。'
-              : '自动重试已停止。',
-        ...questions.map(
-          (q) =>
-            '「' +
-            q.title +
-            '」' +
-            (q.expired ? '已错过询问时段。' : '的询问暂停，原时段到 ' + local(q.end) + '。'),
-        ),
-        ...submissions.map((s) =>
-          s.expired && s.due !== null
-            ? '「' +
-              s.title +
-              '」已过记录中的' +
-              s.deadline +
-              '时间 ' +
-              local(s.due) +
-              '，不会补发过期提醒。' +
-              s.detail
-            : '「' +
-              s.title +
-              '」的提交提醒和改期警示暂缓' +
-              (s.alertAt !== undefined && s.alertAt <= now ? '，已有提醒到点' : '') +
-              '。' +
-              s.detail,
-        ),
-        ...unchanged.map(
-          (t) => '「' + t.title + '」按原话“' + t.quote + '”保留原提醒，仍须核对其他约定。',
-        ),
-        ...pausedReadings.map(pauseNotice),
-        stop && '可以直接确认停止查阅「' + stop.title + '」。',
-        choices.some((c) => c.kind === 'keepReminder') && '可以先单独保留一项提醒。',
-        remindersOnly &&
-          (remindersOnly.targets.length
-            ? '如果这句话只涉及提交提醒，可以逐项确认保留或停止。'
-            : '提醒已按你后来的选择处理。可以确认这句话没有其他交代。'),
-      ]
-        .filter(Boolean)
-        .join('\n')
+      reason = limited
+        ? '恢复请求已达上限，最早在 ' + local(recovery.at) + ' 继续。'
+        : e.outage && (e.requests ?? 0) < requestLimit
+          ? '判断服务暂时不可用，恢复后我会再试。'
+          : recovery.contactsOnly
+            ? '单独核对已停止。'
+            : '自动重试已停止。'
+      issue = () =>
+        [
+          recovery.contactsOnly ? '这句话还在等前文，提交提醒尚未核对完。' : '这句话还没处理完。',
+          reason,
+          ...questions.map(questionNotice),
+          ...submissions.map((s) =>
+            s.expired && s.due !== null
+              ? '「' +
+                s.title +
+                '」已过记录中的' +
+                s.deadline +
+                '时间 ' +
+                local(s.due) +
+                '，不会补发过期提醒。' +
+                s.detail
+              : '「' +
+                s.title +
+                '」的提交提醒和改期警示暂缓' +
+                (s.alertAt !== undefined && s.alertAt <= now ? '，已有提醒到点' : '') +
+                '。' +
+                s.detail,
+          ),
+          ...unchanged.map(
+            (t) => '「' + t.title + '」按原话“' + t.quote + '”保留原提醒，仍须核对其他约定。',
+          ),
+          ...pausedReadings.map(pauseNotice),
+          stop && '可以直接确认停止查阅「' + stop.title + '」。',
+          choices.some((c) => c.kind === 'keepReminder') && '可以先单独保留一项提醒。',
+          remindersOnly &&
+            (remindersOnly.targets.length
+              ? '如果这句话只涉及提交提醒，可以逐项确认保留或停止。'
+              : '提醒已按你后来的选择处理。可以确认这句话没有其他交代。'),
+        ]
+          .filter(Boolean)
+          .join('\n')
     }
     return {
       id,
       text,
       at: e.at,
       recovery,
-      issue,
+      reason,
+      get issue() {
+        return issue?.()
+      },
       requestsLeft: requestLimit - (e.requests ?? 0),
       questions,
       submissions,
@@ -207,7 +213,7 @@ function describe({ book, revision }: Edition, now: number) {
       ...q,
       text: book.receipts.find((r) => r.turn.id === q.turn)?.turn.text,
       due: item?.due,
-      ...(item?.submission && record(item)),
+      ...(item?.submission && submissionRecord(item, local)),
     }
   })
   const signals = unresolvedSignals(book, revision, now)
@@ -225,37 +231,48 @@ function describe({ book, revision }: Edition, now: number) {
     ]
   })
   // 一项提醒可能同时被多句话挡住。按事项展示完整范围，包括排队中还没有单独报错的原话。
-  const blockedReminders = pending.some((p) => p.issue)
-    ? reminders.flatMap((target) => {
-        const { matterId } = target
-        const holds = pending.flatMap((p, index) => {
-          const submission = p.submissions.find((s) => s.matterId === matterId)
-          return submission ? [{ p, entry: book.inbox[index]!, submission }] : []
-        })
-        const submission = holds[0]?.submission
-        if (!submission || holds.length < 2) return []
-        const messages = holds.map(({ p: { id, at, text } }) => ({ id, at, text }))
-        // 只合并已经逐句核过、仍在等待的判断。未读、明确停止、需要澄清和约定换版都不能越过。
-        const allowed =
-          !facts.reminderQuestions?.some((q) => q.matterId === matterId) &&
-          !facts.stoppedSubmissions?.some(
-            (s) => s.matterId === matterId && (s.until ?? Infinity) > now,
-          ) &&
-          holds.every(({ p, entry }) => {
-            const prior = entry.alerts?.find((a) => sameContact(a, target))
-            return (
-              (p.issue || p.recovery.kind === 'ordered') &&
-              p.at <= now &&
-              !missingContacts(entry)?.length &&
-              entry.targets?.some((t) => sameContact(t, target)) &&
-              prior?.decision === '等待' &&
-              !prior.clarify
-            )
-          })
-        const keep = allowed ? { owner: facts.owner, revision, target, messages } : undefined
-        return [{ ...submission, messages, keep }]
+  const settings = reminderSettings({ book, revision }, now)
+  const blocked = pending.some((p) => p.reason)
+  const blockedReminders = submissionsAtRisk.flatMap((submission) => {
+    const { matterId } = submission
+    const target = reminders.find((t) => t.matterId === matterId)
+    const holds = holdsById.get(matterId)
+    if (!holds) return []
+    const messages = holds.map((i) => {
+      const { id, at, text } = pending[i]!
+      return { id, at, text }
+    })
+    // 只合并已经逐句核过、仍在等待的判断。未读、明确停止、需要澄清和约定换版都不能越过。
+    const allowed =
+      blocked &&
+      target &&
+      holds.length > 1 &&
+      !facts.reminderQuestions?.some((q) => q.matterId === matterId) &&
+      !facts.stoppedSubmissions?.some(
+        (s) => s.matterId === matterId && (s.until ?? Infinity) > now,
+      ) &&
+      holds.every((i) => {
+        const p = pending[i]!
+        const entry = book.inbox[i]!
+        const prior = entry.alerts?.find((a) => sameContact(a, target))
+        return (
+          (p.reason || p.recovery.kind === 'ordered') &&
+          p.at <= now &&
+          !missingContacts(entry)?.length &&
+          entry.targets?.some((t) => sameContact(t, target)) &&
+          prior?.decision === '等待' &&
+          !prior.clarify
+        )
       })
-    : []
+    const keep = allowed && target ? { owner: facts.owner, revision, target, messages } : undefined
+    const single =
+      holds.length === 1
+        ? pending[holds[0]!]!.choices.find(
+            (c) => c.kind === 'keepReminder' && c.target.matterId === matterId,
+          )
+        : undefined
+    return [{ ...submission, messages, keep, single }]
+  })
   return {
     pending,
     completed,
@@ -264,7 +281,49 @@ function describe({ book, revision }: Edition, now: number) {
     signals,
     preparations,
     blockedReminders,
-    reminders: reminderSettings({ book, revision }, now),
+    reminders: settings,
+    get summary() {
+      const items = blockedReminders
+        .map((s) => ({
+          matterId: s.matterId,
+          title: s.title,
+          due: s.due,
+          deadline: s.deadline,
+          stale: s.evidence.unavailable || s.evidence.checked === null,
+          changed: !!s.evidence.previous && !s.evidence.unavailable && s.evidence.checked !== null,
+          expired: s.expired,
+          dueNow: !s.expired && s.alertAt !== undefined && s.alertAt <= now,
+          messages: s.messages.length,
+          canChange: !!settings?.items.some((t) => t.matterId === s.matterId),
+          canKeep: !!(s.keep || s.single),
+        }))
+        .sort(
+          (a, b) =>
+            Number(a.expired) - Number(b.expired) || (a.due ?? Infinity) - (b.due ?? Infinity),
+        )
+      const count = pending.length
+      const waiting = new Map(pending.flatMap((p) => p.questions.map((q) => [q.id, q] as const)))
+      const text = [
+        count && count + ' 条消息待处理。',
+        ...new Set(pending.map((p) => p.reason)),
+        items.length && '以下提交提醒和改期警示暂缓。',
+        ...items.map(
+          (s) =>
+            '「' +
+            s.title +
+            '」' +
+            (s.stale ? '未能查新，' : s.changed ? '时间有变，' : '') +
+            (s.due === null ? '时限待核实' : local(s.due) + ' ' + s.deadline) +
+            (s.expired ? '，已过期，不补发。' : s.dueNow ? '，提醒已到点。' : '。'),
+        ),
+        items.some((s) => s.canChange || s.canKeep) && '核对原话后，可以单独调整提醒。',
+        ...[...waiting.values()].map(questionNotice),
+        ...pausedReadings.map(pauseNotice),
+      ]
+        .filter(Boolean)
+        .join('\n')
+      return { count, items, text }
+    },
   }
 }
 
@@ -346,6 +405,11 @@ export async function changeReminders(
 
 export async function inboxStatus(store: Store, owner: string, now: number) {
   return describe(await read(store, owner, now), now)
+}
+
+// 概览不带原话、来源细节和操作凭据。本人展开后再从最新版本获取完整选项。
+export async function inboxSummary(store: Store, owner: string, now: number) {
+  return (await inboxStatus(store, owner, now)).summary
 }
 
 function keepReminder(entry: Pending, target: Target, now: number) {

@@ -188,6 +188,8 @@ export async function work(
     }
   }
   const status = await inboxStatus(store, owner, clock?.() ?? now)
-  const issue = status.pending.find((p) => p.id === id)?.issue
+  const pending = status.pending.find((p) => p.id === id)
+  if (!pending?.reason) return
+  const issue = status.blockedReminders.length ? status.summary.text : pending.issue
   return issue ? { kind: 'blocked' as const, owner, id, text: issue } : undefined
 }

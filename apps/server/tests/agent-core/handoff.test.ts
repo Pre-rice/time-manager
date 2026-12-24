@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest'
-import { confirmReminders, inboxStatus, takeOver } from '../../src/agent-core/handoff'
+import { confirmReminders, inboxStatus, inboxSummary, takeOver } from '../../src/agent-core/handoff'
 import { receive, receiveByScope, wake, type Store } from '../../src/agent-core/durable'
 import { work, workAt } from '../../src/agent-core/worker'
 import { memory, monday, evening, message, accept } from './direct'
@@ -262,6 +262,9 @@ it('判断服务中断后本人能看清提交依据和变化，不将回看计�
   expect(stale.issue).toContain('暂时无法查新')
   expect(stale.issue).not.toContain('当前入口关闭')
   expect(stale.issue).not.toContain('原定入口关闭')
+  const summary = await inboxSummary(restarted, owner, at + 1)
+  expect(summary.items[0]).toMatchObject({ stale: true, changed: false, deadline: '入口关闭' })
+  expect(summary.text).toContain('未能查新，2026-12-15 16:00 入口关闭')
   await feed(restarted, { ...event, checked: at + 2, revision: 3, lock: null }, at + 2)
   const next = await read(at + 2)
   expect(next.issue).toContain('当前应交时间为 2026-12-15 18:00')
@@ -285,9 +288,23 @@ it.each(['应交', '入口关闭'])(
       (c) => c.kind === 'keepReminder' && c.target.matterId === stopPaper.matterId,
     )!
     expect(keep).toBeDefined()
+    const first = await inboxStatus(store, owner, limit - 1)
+    expect(first.blockedReminders.find((r) => r.matterId === stopPaper.matterId)?.single).toEqual(
+      keep,
+    )
+    expect(first.summary.items[0]).toMatchObject({ deadline: kind, due: limit, canKeep: true })
     const restarted = memory(JSON.parse(JSON.stringify(await saved(store))))
     const after = await status(restarted, limit)
     expect(after.issue).toContain('期末论文」已过记录中的' + kind + '时间')
+    const missed = await inboxSummary(restarted, owner, limit)
+    expect(missed.items.at(-1)).toMatchObject({
+      matterId: stopPaper.matterId,
+      expired: true,
+      dueNow: false,
+      canKeep: false,
+      canChange: false,
+    })
+    expect(missed.text).toContain(kind + '，已过期，不补发')
     expect(after.submissions).toMatchObject([{ expired: true, due: limit }, { expired: false }])
     expect(after.requestsLeft).toBe(before.requestsLeft)
     expect(after.choices).toMatchObject([
@@ -305,6 +322,14 @@ it.each(['应交', '入口关闭'])(
     const reopened = await status(restarted, limit + 1)
     expect(reopened.submissions[0]).toMatchObject({ expired: false, due: limit + 240 })
     expect(reopened.issue).not.toContain('已过')
+    const latest = await inboxSummary(restarted, owner, limit + 1)
+    expect(latest.items[0]).toMatchObject({
+      matterId: stopPaper.matterId,
+      due: limit + 240,
+      expired: false,
+      canKeep: true,
+    })
+    expect(latest.text).not.toContain('已过期')
     expect(await takeOver(restarted, owner, keep, limit + 1)).toBe(false)
     expect(await wake(restarted, owner, limit + 1)).toBeUndefined()
   },
