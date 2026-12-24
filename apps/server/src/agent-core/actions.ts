@@ -16,7 +16,13 @@ import {
 } from './commitments'
 import { assess, remainingWork, type Calendar, type Matter, type Period } from './availability'
 import { assigned, noticeAction, quote, type Watch } from './agreements'
-import { describeSubmission, describeAlert, submissionContactAt } from './submission'
+import {
+  describeSubmission,
+  describeAlert,
+  submissionContactAt,
+  submissionMismatch,
+  type Mismatch,
+} from './submission'
 import { checkInText, verifiedTopic, type CheckIn } from './checkIn'
 import type { PendingTiming } from './references'
 import { currentTiming, type Timing } from './timing'
@@ -90,7 +96,7 @@ export type Action =
   | { kind: 'checkIn'; id: string; matterId: string }
   | { kind: 'submission'; matterId: string; key: string }
   | { kind: 'share'; matterId: string; grant: string; confirmation?: string; text: string }
-  | { kind: 'progress'; matters: string[]; text: string }
+  | { kind: 'progress'; matters: string[]; text: string; mismatch?: Mismatch }
   | Conflict
   | SignalAction
 export type Part = Exclude<Action, { kind: 'read' }>
@@ -104,6 +110,7 @@ export type Contact = {
   signal?: { key: string; conversation: string; phase: SignalAction['phase'] }
   startBy?: number
   progress?: true
+  mismatch?: string
   risks?: string[]
   notice?: {
     source: string
@@ -402,6 +409,13 @@ export function contactLimit(
   return null
 }
 
+// 回顾与原本要发的提交警示共用同一份证据。一次本人自报只提示一次矛盾。
+export function unseenMismatch(state: State, facts: Snapshot, item: Matter) {
+  const record = submissionMismatch(facts, item)
+  if (record && !state.contacts.some((c) => c.mismatch === record.turn)) return record
+  return
+}
+
 export function blocked(
   state: State,
   facts: Snapshot,
@@ -524,10 +538,24 @@ export function blocked(
     // 一般建议、进度追问和排期警示都可能再次带出提交时限。单独约好的询问和转达另行核对。
     if (ids.some((id) => !canDiscussDeadline(facts, id, now))) return '提交提醒已停止或暂缓'
     if (action.kind === 'progress') {
+      if (action.mismatch) {
+        const item = ids.length === 1 && facts.matters.find((m) => m.id === ids[0])
+        const current = item && unseenMismatch(state, facts, item)
+        if (
+          !current ||
+          current.turn !== action.mismatch.turn ||
+          current.checked !== action.mismatch.checked ||
+          current.reported !== action.mismatch.reported ||
+          current.checked > now
+        )
+          return '提交记录已变化'
+        return null
+      }
       if (
         subjects(facts, ids).every((t) =>
           state.contacts.some(
-            (c) => c.progress && c.subjects.some((s) => s.id === t.id && s.due === t.due),
+            (c) =>
+              c.progress && !c.mismatch && c.subjects.some((s) => s.id === t.id && s.due === t.due),
           ),
         )
       )
@@ -643,11 +671,14 @@ function renderPart(
         p.matters.includes(item.id),
     )
     const remind = (reminderAt(facts, item) ?? Infinity) <= now
+    const record = unseenMismatch(state, facts, item)
+    const mismatch = record && record.checked <= now ? record : undefined
     return {
       at: now,
       alert: action.key,
       subjects: subjects(facts, [item.id]),
-      text: describeAlert(item, { fresh, included, remind }),
+      ...(mismatch && { mismatch: mismatch.turn }),
+      text: describeAlert(item, { fresh, included, remind }, mismatch),
     }
   }
   if (action.kind === 'checkIn') {
@@ -711,7 +742,13 @@ function renderPart(
       subjects: subjects(facts, action.matters),
     }
   if (action.kind === 'progress')
-    return { at: now, text: action.text, progress: true, subjects: subjects(facts, action.matters) }
+    return {
+      at: now,
+      text: action.text,
+      progress: true,
+      ...(action.mismatch && { mismatch: action.mismatch.turn }),
+      subjects: subjects(facts, action.matters),
+    }
   const plan = capacity?.plan
   return {
     at: now,

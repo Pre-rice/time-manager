@@ -4,6 +4,9 @@ import { advance } from './conditions'
 import { memory, monday } from './direct'
 import { at, examples, period } from './week'
 import { ordinary } from './overview'
+import { coverage, feed, sample, task } from './evidence'
+import { changeReminders, inboxStatus } from '../../src/agent-core/handoff'
+import { matterId } from '../../src/agent-core/submission'
 
 const owner = 'student'
 const first = at(1, 18, 25)
@@ -18,6 +21,144 @@ async function change(store: Store, update: (b: Book) => void) {
   book.facts.version++
   expect(await store.save(owner, revision, book)).toBe(true)
 }
+
+const paperId = matterId(task)
+const later = monday + 11
+
+it.each(['仅回顾', '合并改期', '本人停联'])('临近提交，问过进度后又看到矛盾 %s', async (mode) => {
+  const stopped = mode === '本人停联'
+  const store = await reported()
+  if (mode !== '仅回顾') await feed(store, { ...coverage, read: null }, later)
+  await feed(store, { ...sample, checked: later, revision: 2, due: later + 20 }, later)
+  await change(store, (b) => {
+    b.state.contacts.push({
+      at: monday,
+      progress: true,
+      subjects: [{ id: paperId, due: later + 20 }],
+      text: '进展如何？',
+    })
+  })
+  if (stopped) {
+    const form = (await inboxStatus(store, owner, later)).reminders!
+    expect(
+      await changeReminders(store, owner, form, [{ matterId: paperId, decision: '停止' }], later),
+    ).toBe(true)
+  }
+  const ask = vi.fn(choose)
+  const messages = await advance(store, owner, later, later + 20, ask)
+  expect(messages).toHaveLength(stopped ? 0 : 1)
+  if (!stopped) expect(messages[0]![1]).toContain('未提交')
+  if (mode === '合并改期') expect(messages[0]![1]).toContain('提交要求有变')
+  expect(ask).toHaveBeenCalledTimes(mode === '仅回顾' ? 1 : 0)
+  expect((await load(store)).state.contacts.filter((c) => c.mismatch)).toHaveLength(stopped ? 0 : 1)
+})
+
+async function reported() {
+  const b = ordinary()
+  b.facts.matters = []
+  const s = memory(b)
+  await feed(s, task)
+  await feed(s, sample)
+  const r = await receive(
+    s,
+    { owner, id: 'mine', focus: paperId, text: '交了。' },
+    monday + 1,
+    async () => ({
+      date: false,
+      scope: 'current',
+      follow: { kind: 'report', status: 'submitted' },
+    }),
+  )
+  expect(r.outcome.kind).toBe('report')
+  return s
+}
+
+it('自报后平台仍显示未提交，单靠回顾发现矛盾。重启、重查也只提一次', async () => {
+  const s = await reported()
+  expect(wakeAt(await load(s))).toBeNull()
+  await feed(s, { ...sample, revision: 2, checked: later }, later)
+  const store = memory(JSON.parse(JSON.stringify(await load(s))))
+  const ask = vi.fn(async (_: string, input: string) => {
+    const options = JSON.parse(input).选项
+    expect(options).toHaveLength(1)
+    expect(options[0].提议).toContain('未提交')
+    expect(input).not.toContain('mine')
+    return yes
+  })
+  const messages = await advance(store, owner, later, later, ask)
+  expect(messages).toHaveLength(1)
+  const text = messages[0]![1]
+  expect(text).toContain('学术写作 · 期末论文')
+  expect(text).toContain('15:01')
+  expect(text).toContain('15:11')
+  expect(text).toContain('eLearning')
+  expect(text).toContain('未提交')
+  expect(text).not.toMatch(/提交失败|催交|留出上传/)
+  await feed(store, { ...sample, revision: 3, checked: later + 1 }, later + 1)
+  await change(store, (b) => b.facts.wishes.push('重要的事情早点说。'))
+  const restarted = memory(JSON.parse(JSON.stringify(await load(store))))
+  expect(await advance(restarted, owner, later + 1, later + 120, ask)).toEqual([])
+  expect(ask).toHaveBeenCalledOnce()
+  const b = await load(restarted)
+  expect(b.facts.progress).toMatchObject([{ turn: 'mine', status: 'submitted' }])
+  expect(b.facts.matters[0]?.submission?.submitted).toBe(false)
+  expect(b.school?.attempts).toEqual([])
+})
+
+it.each([
+  '更早',
+  '同一分钟',
+  '平台确认',
+  '无法查新',
+  '仅观察',
+  '没开回顾',
+  '停止提醒',
+  '用完预算',
+  '总开关关闭',
+  '安静时段',
+  '超期',
+])('自报和来源核验要区分时间、可靠性与授权 %s', async (mode) => {
+  const store = await reported()
+  const checked = mode === '更早' ? monday : mode === '同一分钟' ? monday + 1 : later
+  await feed(store, { ...sample, checked, revision: 2, submitted: mode === '平台确认' }, later)
+  if (mode === '无法查新') await feed(store, { ...task, revision: 3 }, later)
+  await change(store, (b) => {
+    if (mode === '仅观察') b.overview!.mode = 'observe'
+    if (mode === '没开回顾') delete b.overview
+    if (mode === '用完预算') b.overview!.limit = 0
+    if (mode === '总开关关闭') b.prefs.allowed = false
+    if (mode === '安静时段') b.facts.quietUntil = later + 30
+    if (mode === '停止提醒') b.facts.stoppedSubmissions = [{ matterId: paperId, turn: 'stop' }]
+  })
+  const ask = vi.fn(choose)
+  const now = mode === '超期' ? sample.due : later
+  expect(await advance(store, owner, now, now, ask)).toEqual([])
+  expect(ask).not.toHaveBeenCalled()
+  if (mode === '仅观察')
+    expect((await load(store)).overview?.last?.findings).toMatchObject([
+      { kind: '提交记录不符', matters: [paperId] },
+    ])
+})
+
+it.each(['平台已交', '本人停联', '模型静默'])('矛盾判断期间%s，不能留下过时提醒', async (mode) => {
+  const store = await reported()
+  await feed(store, { ...sample, checked: later, revision: 2 }, later)
+  const ask = vi.fn(async () => {
+    if (mode === '模型静默') return { picks: [], reason: '核对可能有延迟' }
+    if (mode === '平台已交')
+      await feed(store, { ...sample, checked: later, revision: 3, submitted: true }, later)
+    else
+      await change(store, (b) => {
+        b.facts.stoppedSubmissions = [{ matterId: paperId, turn: 'stop' }]
+      })
+    return yes
+  })
+  expect(await wake(store, owner, later, ask)).toBeUndefined()
+  expect(ask).toHaveBeenCalledOnce()
+  expect(await advance(store, owner, later + 1, later + 61, ask)).toEqual([])
+  expect(ask).toHaveBeenCalledOnce()
+  expect((await load(store)).state.contacts).toEqual([])
+})
 
 it('原话本身没有授权。只观察时主动醒来并发现最晚起点，不调用模型或联系', async () => {
   const b = ordinary()

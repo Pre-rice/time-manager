@@ -50,6 +50,27 @@ export function matterId(t: Pick<Submission, 'courseId' | 'assignmentId'>) {
   return JSON.stringify(['elearning', t.courseId, t.assignmentId])
 }
 
+// 同一分钟内无法确定先后。来源晚于自报也只代表记录不一致，不能据此撤回自报。
+export type Mismatch = { turn: string; reported: number; checked: number }
+export function submissionMismatch(facts: Snapshot, item: Matter): Mismatch | undefined {
+  const s = item.submission
+  if (!s || s.unavailable || s.submitted || s.checked === null) return
+  const report = facts.progress?.find((p) => p.matterId === item.id)
+  if (report?.status === 'submitted' && report.at < s.checked)
+    return { turn: report.turn, reported: report.at, checked: s.checked }
+  return
+}
+
+export function describeMismatch(mismatch: Mismatch, time: (minute: number) => string) {
+  return (
+    '你在 ' +
+    time(mismatch.reported) +
+    ' 说已经交了，' +
+    time(mismatch.checked) +
+    ' 核对时 eLearning 仍显示未提交。可能是同步有延迟，建议确认一下提交回执。'
+  )
+}
+
 // 已由调用方按账号、课程、任务标识关联。业务时钟精度为分钟，试排向前取整。
 export type Submission = {
   courseId: string
@@ -152,12 +173,17 @@ function describeChange(s: Submission, time: (minute: number) => string) {
   return changed.length ? '提交要求有变，' + changed.join('，') + '。' : ''
 }
 
+export function submissionDeadline(item: Matter) {
+  const { lock, due } = item.submission!
+  return lock !== null && lock === item.due && lock !== due ? '入口关闭' : '应交'
+}
+
 // 本人回看受阻的约定时，分开给出实际受限的时间、两项来源事实和核实时间。
 // 没有查新时只展示旧记录，不把上次改期说成刚刚发现的变化。
 export function submissionRecord(item: Matter, time: (minute: number) => string) {
   const s = item.submission!
   const { checked, unavailable, due, lock, assessment } = s
-  const deadline = lock !== null && lock === item.due && lock !== due ? '入口关闭' : '应交'
+  const deadline = submissionDeadline(item)
   const evidence = {
     source: 'eLearning',
     checked,
@@ -182,6 +208,7 @@ export function submissionRecord(item: Matter, time: (minute: number) => string)
 export function describeAlert(
   item: Matter,
   { fresh, included, remind }: { fresh: boolean; included: boolean; remind: boolean },
+  mismatch?: Mismatch,
 ) {
   const alert = item.submission!.alert!
   const zone = createBusinessTimeZone(alert.timeZone)
@@ -190,6 +217,7 @@ export function describeAlert(
     (included ? '「' + item.title + '」' : describeSubmission(item, time)) +
     (fresh ? describeChange(item.submission!, time) : '') +
     (fresh ? alert.advice : '') +
+    (mismatch ? describeMismatch(mismatch, time) : '') +
     (remind ? '快到提交时限了，记得留出上传的时间。' : '')
   )
 }

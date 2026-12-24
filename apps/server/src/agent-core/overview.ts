@@ -1,16 +1,25 @@
 import { createHash } from 'node:crypto'
 import { createBusinessTimeZone } from '@tm/shared'
 import { z } from 'zod'
-import { blocked, margin, planningCapacity, startNotice, type Action, type State } from './actions'
+import {
+  blocked,
+  margin,
+  planningCapacity,
+  startNotice,
+  unseenMismatch,
+  type Action,
+  type State,
+} from './actions'
 import { conflicts, riskKeys } from './conflicts'
 import { remainingWork } from './availability'
+import { describeMismatch, submissionDeadline } from './submission'
 import type { Context } from './review'
 import type { Book, Store } from './durable'
 import type { Ask } from './agreements'
 
 // 一般回顾只看已有的限期工作和日历。一次授权有独立的有效期和决策次数上限。
 type Highlight = {
-  kind: '起点' | '冲突' | '用时未知' | '进度未知' | '选择减少'
+  kind: '起点' | '冲突' | '用时未知' | '进度未知' | '选择减少' | '提交记录不符'
   matters: string[]
   key: string
 }
@@ -40,9 +49,10 @@ export function enabled(book: Book, now: number) {
         !m.done &&
         m.due !== null &&
         m.due > now &&
-        (m.remaining === null
-          ? !book.facts.progress?.some((p) => p.matterId === m.id)
-          : !!remainingWork(book.facts, m)?.length),
+        (unseenMismatch(book.state, book.facts, m) ||
+          (m.remaining === null
+            ? !book.facts.progress?.some((p) => p.matterId === m.id)
+            : !!remainingWork(book.facts, m)?.length)),
     )
   )
 }
@@ -114,6 +124,17 @@ function discover(book: Book, now: number, capacity: Context['capacity']) {
   }
   for (const m of facts.matters) {
     if (m.done || m.due === null || m.due <= now) continue
+    const mismatch = unseenMismatch(state, facts, m)
+    if (mismatch && mismatch.checked <= now) {
+      const text =
+        `「${m.title}」${time(m.due)} ${submissionDeadline(m)}。` + describeMismatch(mismatch, time)
+      // 同一次自报不因平台反复刷新而重复询问。
+      add('提交记录不符', { kind: 'progress', matters: [m.id], text, mismatch }, [
+        m.id,
+        mismatch.turn,
+      ])
+      continue
+    }
     const missing = unknown.includes(m.id)
     const elapsed = remainingWork(facts, m)?.filter((b) => unverified.includes(b.id)) ?? []
     if (!missing && !elapsed.length) continue
@@ -155,6 +176,8 @@ const purpose = {
   冲突: '说明冲突。按现有安排和估时已经排不下，问本人怎么取舍。',
   用时未知: '询问还需要多久。不能断定时间够不够。',
   进度未知: '询问进度。之前留的时间已结束，是否做完还不清楚。',
+  提交记录不符:
+    '本人说已交，后来的平台记录仍显示未提交。考虑同步延迟和剩余时间，判断是否建议核对。',
   选择减少:
     '询问进度。上次提醒时还能全排下，现在如果没有进展就得做取舍，再等还会失去一种安排选择。',
 }
@@ -211,10 +234,15 @@ export function overviewTurn(
       (c) =>
         !blocked(state, facts, c.action, now) &&
         !facts.checkIns?.some((q) => c.matters.includes(q.matterId)) &&
-        !state.contacts.some(
-          (p) =>
-            p.at >= now - facts.lead - margin && p.subjects.some((s) => c.matters.includes(s.id)),
-        ) &&
+        !state.contacts.some((p) => {
+          // 先前问过进度或催过提交，不能替代后来发现的矛盾。核实之后刚联系过则仍避免连问。
+          const checked = c.action.kind === 'progress' ? c.action.mismatch?.checked : undefined
+          return (
+            (checked === undefined || p.at >= checked) &&
+            p.at >= now - facts.lead - margin &&
+            p.subjects.some((s) => c.matters.includes(s.id))
+          )
+        }) &&
         !rule.attempts.some((a) => a.keys.includes(c.key)),
     )
     if (!available.length) {
@@ -254,10 +282,11 @@ export function overviewTurn(
     const input = {
       此刻: scan.time(now),
       本人偏好: facts.wishes,
-      选项: available.map(({ matters, kind, by }, i) => ({
+      选项: available.map(({ matters, kind, by, action }, i) => ({
         编号: i + 1,
         涉及: facts.matters.filter((m) => matters.includes(m.id)).map((m) => m.title),
         提议: purpose[kind],
+        ...(action.kind === 'progress' && action.mismatch && { 核对依据: action.text }),
         ...(by !== undefined && {
           时机: now > by - facts.lead ? '已不足预留的提前量' : '已到设置的提前提醒窗口',
         }),
