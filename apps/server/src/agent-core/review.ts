@@ -587,8 +587,7 @@ function scheduled(state: State, { facts, now, capacity }: Context, next: number
   }
   const [first, ...rest] = due.sort((a, b) => a.until - b.until)
   if (!first) {
-    // 收件时可能只点名了前置事项，等理解后再履行首个空档的邀请。
-    if (facts.awaiting?.length) return
+    // 收件范围不明的邀请已从候选移除。执行前仍要核对目标和前置事项是否在等待。
     // 本人指定了首个空档时，按已保存的约定执行。紧急事项和其他到点联系优先。
     for (const i of facts.invitations ?? []) {
       if (i.when !== 'free' || !currentTiming(facts, i, now)?.firstQuote) continue

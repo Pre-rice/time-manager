@@ -13,7 +13,7 @@ export const possibleChange =
 export const simpleControl =
   /^(?:(?:不用|不要|别)(?:再)?(查阅?|问|提醒|通知)(?:我)?(?:提交)?了?|(?:照常|照旧|继续)(?:查阅?|提醒|询问)?)$/
 
-// 只为本人生成可确认的选项，不能用来自动停查。
+// 核对可供本人确认的单项停查范围，不能用来自动停查。
 export function offersStopReading(text: string, title: string) {
   const clauses = text
     .split(boundary)

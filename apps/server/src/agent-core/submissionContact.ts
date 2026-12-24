@@ -4,6 +4,7 @@ import type { Book, Turn } from './durable'
 import { active } from './actions'
 import { boundary, clauseAt, matchingTerms, remainingStatement } from './openMandates'
 import { namesIn, possibleChange, readMessage, simpleControl, type Reading } from './turnReading'
+import { stillReadingOnly } from './pendingReadings'
 import {
   clauseBody,
   actionEvidence,
@@ -50,6 +51,8 @@ export function sameContact(a: Target, b: Target) {
 }
 
 export function missingContacts(entry: Book['inbox'][number]) {
+  // 已核对整句只涉及查阅，不额外请求两次提醒判断。对话仍须按序处理。
+  if (entry.readingOnly) return
   return entry.targets?.filter((t) => !entry.alerts?.some((c) => sameContact(c, t)))
 }
 
@@ -114,6 +117,7 @@ export function submissionHolds(book: Book, { entry, ids }: Waiting) {
     (entry.turn.focus || entry.quoted || entry.signal || entry.turn.replyToTiming)
   const current = activeReminders(book, entry.at)
   const unchanged = stillUnchanged(book, entry, current)
+  const unrelated = stillReadingOnly(book, entry)
   const held = new Set<string>()
   for (const m of book.facts.matters) {
     if (!m.submission) continue
@@ -122,6 +126,11 @@ export function submissionHolds(book: Book, { entry, ids }: Waiting) {
       continue
     }
     if (unchanged.some((c) => c.matterId === m.id)) continue
+    if (
+      unrelated &&
+      entry.targets?.some((t) => t.matterId === m.id && current?.some((c) => sameContact(t, c)))
+    )
+      continue
     // 本人看过这批原话后重新指定了提醒。停联、暂停和提交进度仍由履约时的事实决定。
     if (
       entry.superseded?.some((t) => t.matterId === m.id && current?.some((c) => sameContact(c, t)))

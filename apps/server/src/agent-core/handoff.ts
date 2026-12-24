@@ -14,7 +14,7 @@ import {
   type Store,
 } from './durable'
 import { recoveryFor, completeTurn, requestLimit } from './responsibilities'
-import { pendingScope, offersStopReading } from './turnReading'
+import { pausedTitles, pauseNotice, readingStop, stillReadingOnly } from './pendingReadings'
 import {
   activeReminders,
   missingContacts,
@@ -47,30 +47,6 @@ type Choice = { owner: string; revision: number; id: string; text: string } & (
   | { kind: 'keepReminder'; target: Target }
 )
 
-// 只有整句明确指向一份仍有效的查阅，才能让本人一次确认处理整句。
-// 复合改口不能只办前半句就移除后半句的保护。
-function reading(book: Book, e: Pending) {
-  if (stopped(e.alerts).length || e.quoted || e.signal || e.turn.replyToTiming) return
-  const text = e.turn.text
-  const scope = pendingScope(book, text, undefined, true)
-  if (scope.size !== 1) return
-  const jobs =
-    book.preparations?.filter((j) => scope.has(j.matterId) && j.step.kind !== 'end') ?? []
-  const job = jobs[0]
-  if (jobs.length !== 1 || !job?.confirmation || (e.turn.focus && e.turn.focus !== job.matterId))
-    return
-  const { grant, matterId, confirmation } = job
-  if (
-    !e.preparations?.some(
-      (p) => p.grant === grant && p.matterId === matterId && p.confirmation === confirmation,
-    )
-  )
-    return
-  const title = book.facts.matters.find((m) => m.id === matterId)?.title
-  if (!title || !offersStopReading(text, title)) return
-  return { kind: 'stopReading' as const, title, grant, matterId, confirmation }
-}
-
 function describe({ book, revision }: Edition, now: number) {
   const { facts, state } = book
   const title = (id: string) => facts.matters.find((m) => m.id === id)?.title
@@ -83,9 +59,7 @@ function describe({ book, revision }: Edition, now: number) {
   }
   const reminders = activeReminders(book, now) ?? []
   const active = new Set(reminders.map((t) => t.matterId))
-  const pausedReadings = book.inbox.length
-    ? (book.preparations ?? []).filter((j) => j.step.kind !== 'end').map((j) => title(j.matterId))
-    : []
+  const pausedReadings = pausedTitles(book)
   const pending = waitingFor(book).map(({ ids, entry: e }, index) => {
     const { id, text, owner } = e.turn
     if (owner !== facts.owner) throw Error('收件账号不符')
@@ -148,7 +122,7 @@ function describe({ book, revision }: Edition, now: number) {
         remindersOnly = { ...base, targets, ...(e.superseded && { superseded: e.superseded }) }
     }
     if (blocked) {
-      const stop = !index && reading(book, e)
+      const stop = !index && !stopped(e.alerts).length && readingStop(book, e)
       if (stop) choices.push({ ...base, ...stop })
       for (const target of reminders) {
         if (
@@ -197,7 +171,7 @@ function describe({ book, revision }: Edition, now: number) {
         ...unchanged.map(
           (t) => '「' + t.title + '」按原话“' + t.quote + '”保留原提醒，仍须核对其他约定。',
         ),
-        pausedReadings.length && '相关资料查阅已暂停。',
+        ...pausedReadings.map(pauseNotice),
         stop && '可以直接确认停止查阅「' + stop.title + '」。',
         choices.some((c) => c.kind === 'keepReminder') && '可以先单独保留一项提醒。',
         remindersOnly &&
@@ -304,6 +278,7 @@ function reminderSettings({ book, revision }: Edition, now: number) {
   )
   if (!targets?.length) return
   const messages = inbox.map(({ turn, at }) => ({ id: turn.id, text: turn.text, at }))
+  const relevant = inbox.filter((e) => !stillReadingOnly(book, e))
   const zone = createBusinessTimeZone(book.prefs.timeZone)
   const dayEnd =
     zone.businessDayRange(zone.businessDate(new Date(now * 60000))).end.getTime() / 60000
@@ -313,7 +288,7 @@ function reminderSettings({ book, revision }: Edition, now: number) {
       (s) => s.matterId === target.matterId && (s.until ?? Infinity) > now,
     )
     const status = pending ? '待澄清' : !stopped ? '按约定' : stopped.until ? '今天暂停' : '已停止'
-    const awaiting = inbox
+    const awaiting = relevant
       .filter((e) => !e.superseded?.some((t) => sameContact(t, target)))
       .map((e) => e.turn.id)
     return { ...target, status, awaiting }

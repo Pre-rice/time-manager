@@ -6,6 +6,7 @@ import { readTogether, selectExcerpts, verified, type Reading } from './reading'
 import { conditions, type Proposal } from './mandate'
 import { remainingStatement } from './openMandates'
 import { stopped } from './submissionContact'
+import { pendingReadings, readingPaused } from './pendingReadings'
 import type { Ask } from './agreements'
 import type { Book, Store } from './durable'
 
@@ -155,12 +156,14 @@ export async function confirmPreparation(
 
 // 调度独立于事项是否有截止时间。没有准备目的时，单独一份读取授权不会自动触发工作。
 function* scheduled(book: Book) {
-  if (!book.prefs.allowed || book.inbox.length) return
+  if (!book.prefs.allowed) return
+  const held = pendingReadings(book)
   for (const job of book.preparations ?? []) {
     if (
       job.hold ||
       job.step.kind === 'end' ||
       job.step.kind === 'paused' ||
+      readingPaused(book, job, held) ||
       !job.original.trim() ||
       !job.edition.trim() ||
       !Number.isSafeInteger(job.next)
@@ -388,7 +391,7 @@ export async function prepare(
       b.state.owner !== owner ||
       !b.prefs.allowed ||
       p.hold ||
-      b.inbox.length ||
+      readingPaused(b, p, pendingReadings(b)) ||
       at >= expires ||
       (p.notify && !job.notify) ||
       !isDeepStrictEqual(p, { ...job, notify: p.notify }) ||

@@ -48,6 +48,13 @@ import {
 } from './messageEvidence'
 import { conditions, restrict, suspendForRevision } from './mandate'
 import {
+  pendingReadings,
+  readingOnly,
+  samePreparation,
+  pausedTitles,
+  pauseNotice,
+} from './pendingReadings'
+import {
   readyShares,
   nextPreparation,
   prepare,
@@ -94,6 +101,7 @@ type Incoming = {
   alerts?: ContactReview[]
   contactsAtArrival?: number
   preparations?: { grant: string; matterId: string; confirmation?: string }[]
+  readingOnly?: string
   signal?: string
   turn: Turn
   at: number
@@ -186,10 +194,7 @@ function statement({ turn, quoted }: Incoming) {
 // 收件之后发生的其他事项变化不能使撤回失效。旧消息也不能用来修改后来确认的新委托。
 function addressed(first: Incoming, job: Preparation, version: number) {
   if (!first.preparations) return first.version === version
-  return first.preparations.some(
-    (p) =>
-      p.grant === job.grant && p.matterId === job.matterId && p.confirmation === job.confirmation,
-  )
+  return samePreparation(first, job)
 }
 
 // 先核对整组身份再一起生效。暂缓不会丢掉待发资料，也不重置查阅预算。
@@ -473,7 +478,7 @@ async function enqueue(store: Store, turn: Turn, now: number, byScope: boolean) 
     const progress = progressSubject(book.facts, turn, byScope ? quoted : undefined)
     // 指定事项中的提醒可能还点名了别的作业。整句按序提交，不能只办理其中的进度询问。
     const title = !signal && !targets && independentTitle(book, turn)
-    book.inbox.push({
+    const entry: Incoming = {
       ...(title && {
         independent: {
           title,
@@ -503,7 +508,12 @@ async function enqueue(store: Store, turn: Turn, now: number, byScope: boolean) 
       version: book.facts.version,
       ...(quoted && { quoted }),
       ...(signal && { signal }),
-    })
+    }
+    if (byScope && preparations?.length) {
+      const only = readingOnly(book, entry)
+      if (only) entry.readingOnly = only
+    }
+    book.inbox.push(entry)
     schedule(book, now)
     if (await store.save(turn.owner, revision, book)) return { book, inserted: true }
   }
@@ -596,7 +606,7 @@ async function understandTurn(
     if (!controls || rest === undefined)
       return {
         answer: '',
-        outcome: { kind: 'invalid', reply: '这条消息已经收到，但没能核对委托。资料准备已暂缓。' },
+        outcome: { kind: 'invalid', reply: '这条消息已经收到，但没能核对委托。' },
       }
     request.text = rest
     if (!rest && controls.length)
@@ -1052,7 +1062,12 @@ export async function handleIncoming(
     // 结构损坏和模型不可用一样，不能当成「本人没有改口」。保留队首和上轮话题，显式恢复。
     if (outcome.kind === 'invalid') {
       const paused = book.facts.checkIns?.some((q) => q.awaiting && !q.needsTime)
-      const reply = [decision.answer, outcome.reply, paused && '相关询问已暂停，可能错过原时段。']
+      const reply = [
+        decision.answer,
+        outcome.reply,
+        ...pausedTitles(book).map(pauseNotice),
+        paused && '相关询问已暂停，可能错过原时段。',
+      ]
         .filter(Boolean)
         .join('\n')
       return { ...first, outcome, reply, matterId: undefined }
@@ -1127,6 +1142,7 @@ export async function handleIncoming(
     )
       receipt.proposalVersion = book.facts.version
     delete receipt.preparations
+    delete receipt.readingOnly
     delete receipt.narrative
     delete receipt.otherTopic
     delete receipt.progressAtArrival
@@ -1473,11 +1489,12 @@ async function runWake(
   const ready = { ...book.state, next: now }
   // 已核对的提交提醒可独立继续，不把这份结论拿去解除其他主动联系的限制。
   const waiting = waitingFor(book)
+  const invitations = !check && !signal && !!pendingReadings(book)
   const facts =
     waiting.length || check || signal
       ? {
           ...book.facts,
-          ...((check || signal) && { invitations: [] }),
+          ...(!invitations && { invitations: [] }),
           awaitingSubmissions: pendingSubmissions(book, waiting),
           awaiting: book.facts.matters
             .filter((m) => waiting.some(({ ids }) => !ids.size || ids.has(m.id)))
@@ -1490,7 +1507,7 @@ async function runWake(
       : undefined
   let claimed: number | undefined
   const turn =
-    ask && !waiting.length && !check && !signal
+    ask && invitations
       ? await deliberate(ready, facts, now, book.prefs.timeZone, {
           ...(overview && { overview: overview.decide }),
           // 先保存没有邀请结果时的下次唤醒。崩溃后仍按约定继续，不重花本次判断。
