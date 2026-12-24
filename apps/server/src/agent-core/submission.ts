@@ -57,7 +57,11 @@ export function submissionMismatch(facts: Snapshot, item: Matter): Mismatch | un
   if (!s || s.unavailable || s.submitted || s.checked === null) return
   const report = facts.progress?.find((p) => p.matterId === item.id)
   if (report?.status === 'submitted' && report.at < s.checked)
-    return { turn: report.turn, reported: report.at, checked: s.checked }
+    return {
+      turn: report.firstSubmissionTurn ?? report.turn,
+      reported: report.at,
+      checked: s.checked,
+    }
   return
 }
 

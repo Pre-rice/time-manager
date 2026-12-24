@@ -420,12 +420,18 @@ function apply(book: Book, outcome: Outcome, first: Incoming, now: number, matte
         (b) =>
           outcome.basis === 'submitted' || b.stage === 'work' || (!b.stage && !item.submission),
       ) ?? []
+    // 本人再次确认已交，记录最新自报，但同一次未解决的来源矛盾不再打扰。
+    const previous = facts.progress?.find((p) => p.matterId === matterId)
     facts.progress = [
       {
         matterId,
         turn: first.turn.id,
         at: first.at,
         status: outcome.basis,
+        ...(outcome.basis === 'submitted' &&
+          previous?.status === 'submitted' && {
+            firstSubmissionTurn: previous.firstSubmissionTurn ?? previous.turn,
+          }),
         blocks: structuredClone(blocks),
       },
       // 后来报已交，不会抹掉之前亲口报过的写完。试排仍只用最新一条。

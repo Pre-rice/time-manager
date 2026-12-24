@@ -1,5 +1,12 @@
 import { expect, it, vi } from 'vitest'
-import { wake, wakeAt, receive, type Book, type Store } from '../../src/agent-core/durable'
+import {
+  wake,
+  wakeAt,
+  receive,
+  receiveTogether,
+  type Book,
+  type Store,
+} from '../../src/agent-core/durable'
 import { advance } from './conditions'
 import { memory, monday } from './direct'
 import { at, examples, period } from './week'
@@ -7,6 +14,7 @@ import { ordinary } from './overview'
 import { coverage, feed, sample, task } from './evidence'
 import { changeReminders, inboxStatus } from '../../src/agent-core/handoff'
 import { matterId } from '../../src/agent-core/submission'
+import { answer } from './sharedReading'
 
 const owner = 'student'
 const first = at(1, 18, 25)
@@ -72,6 +80,82 @@ async function reported() {
   expect(r.outcome.kind).toBe('report')
   return s
 }
+
+it.each(['确认已交', '交错入口', '未到催交时间', '更正前停联', '过期才更正'])(
+  '改期与核对同发，重启后本人回应，按实际催交记录履约 %s',
+  async (mode) => {
+    let s = await reported()
+    const reminder = { original: '提前两小时提醒我提交', lead: 120 }
+    const due = later + (mode === '未到催交时间' ? 180 : 60)
+    await feed(s, { ...coverage, read: null, reminder }, later)
+    await feed(s, { ...sample, revision: 2, checked: later, due }, later)
+    const warning = await wake(s, owner, later, choose)
+    expect(warning).toContain('提交要求有变')
+    expect(warning).toContain('未提交')
+    expect(warning).not.toContain('留出上传')
+    s = memory(JSON.parse(JSON.stringify(await load(s))))
+    if (mode === '更正前停联') {
+      const form = (await inboxStatus(s, owner, later)).reminders!
+      expect(
+        await changeReminders(s, owner, form, [{ matterId: paperId, decision: '停止' }], later),
+      ).toBe(true)
+    }
+    const confirmed = mode === '确认已交'
+    const text = confirmed ? '交了。' : '刚刚看了，交到别的地方了，撤回刚才说的已交。'
+    const at = mode === '过期才更正' ? due : later + 1
+    const reply = await receiveTogether(
+      s,
+      { owner, id: 'reply', focus: paperId, text },
+      at,
+      async (system, input) =>
+        !confirmed && JSON.parse(input).本人这次说
+          ? { scope: 'current', date: false, follow: { kind: 'retract', restore: false } }
+          : answer(system, input),
+    )
+    expect(reply.outcome.kind).toBe(confirmed ? 'report' : 'retract')
+    await feed(s, { ...sample, revision: 3, checked: at + 1, due }, at + 1)
+    s = memory(JSON.parse(JSON.stringify(await load(s))))
+    const messages = await advance(s, owner, at + 1, due + 1, choose)
+    if (mode === '交错入口' || mode === '未到催交时间') {
+      expect(messages).toEqual([[Math.max(at + 1, due - 120), expect.stringContaining('留出上传')]])
+      expect(messages[0]![1]).not.toMatch(/提交要求有变|核对时/)
+    } else expect(messages).toEqual([])
+    const b = await load(s)
+    expect(b.state.contacts.filter((c) => c.mismatch)).toHaveLength(1)
+    expect(b.facts.progress?.map((p) => p.turn)).toEqual(confirmed ? ['reply'] : [])
+    expect(b.school?.attempts).toEqual([])
+  },
+)
+
+it('撤回后重新提交可以核对新矛盾，同一版时限已经催过就不再催', async () => {
+  const s = await reported()
+  const reminder = { original: '提前两小时提醒我提交', lead: 120 }
+  const due = later + 60
+  await feed(s, { ...coverage, read: null, reminder }, later)
+  await feed(s, { ...sample, checked: later, due, revision: 2 }, later)
+  expect(await wake(s, owner, later, choose)).toContain('核对时')
+  const correct = (id: string, now: number) =>
+    receive(s, { owner, id, focus: paperId, text: '说错了，还没交。' }, now, async () => ({
+      scope: 'current',
+      date: false,
+      follow: { kind: 'retract', restore: false },
+    }))
+  expect((await correct('first', later + 1)).outcome.kind).toBe('retract')
+  expect(await wake(s, owner, later + 1, choose)).toContain('留出上传')
+  await receiveTogether(
+    s,
+    { owner, id: 'again', focus: paperId, text: '交了。' },
+    later + 2,
+    answer,
+  )
+  await feed(s, { ...sample, checked: later + 3, due, revision: 3 }, later + 3)
+  expect(await wake(s, owner, later + 3, choose)).toContain('核对时')
+  expect((await correct('second', later + 4)).outcome.kind).toBe('retract')
+  expect(await advance(s, owner, later + 4, due, choose)).toEqual([])
+  const contacts = (await load(s)).state.contacts
+  expect(contacts.filter((c) => c.reminded)).toHaveLength(1)
+  expect(contacts.flatMap((c) => c.mismatch ?? [])).toEqual(['mine', 'again'])
+})
 
 it('自报后平台仍显示未提交，单靠回顾发现矛盾。重启、重查也只提一次', async () => {
   const s = await reported()

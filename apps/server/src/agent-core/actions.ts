@@ -106,6 +106,7 @@ export type Contact = {
   invitation?: string
   checkIn?: string
   alert?: string
+  reminded?: boolean
   share?: { grant: string; confirmation?: string }
   signal?: { key: string; conversation: string; phase: SignalAction['phase'] }
   startBy?: number
@@ -642,7 +643,12 @@ export function alertAt(state: State, facts: Snapshot, item: Matter) {
   const prior = lastAlert(state, item)
   if ((alert.advice || alert.previous) && prior?.alert !== alert.key) return allowedAt
   const at = reminderAt(facts, item)
-  if (at === undefined || (prior?.alert === alert.key && prior.at >= at)) return
+  // 改期和核对可能落在催交时段，但并未催交。旧联系缺少该字段，沿用原判断以免重发。
+  if (
+    at === undefined ||
+    (prior?.alert === alert.key && prior.at >= at && prior.reminded !== false)
+  )
+    return
   return Math.max(at, allowedAt)
 }
 
@@ -676,6 +682,7 @@ function renderPart(
     return {
       at: now,
       alert: action.key,
+      reminded: remind,
       subjects: subjects(facts, [item.id]),
       ...(mismatch && { mismatch: mismatch.turn }),
       text: describeAlert(item, { fresh, included, remind }, mismatch),

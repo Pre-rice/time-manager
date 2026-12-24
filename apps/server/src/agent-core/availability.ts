@@ -20,6 +20,7 @@ export type Calendar = {
     turn: string
     at: number
     status: 'finished' | 'submitted'
+    firstSubmissionTurn?: string
     blocks: Block[]
   }[]
 }
