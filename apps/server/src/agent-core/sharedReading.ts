@@ -2,10 +2,10 @@ import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
 import type { Book } from './durable'
 import type { Invitation } from './commitments'
-import type { Timing } from './timing'
+import { verifyTiming, type Timing } from './timing'
 import { boundary } from './openMandates'
 import { candidates } from './references'
-import { deniesSubmission, indirectReport, relativeTime } from './checkIn'
+import { deniesSubmission, indirectReport } from './checkIn'
 import { possibleChange } from './turnReading'
 import type { ReminderPart, ReminderPlan } from './reminderDecisions'
 
@@ -144,23 +144,16 @@ export function matchCurrent(
   )
     return
   if (first.kind === '今天不提') {
-    if (
-      subject.kind !== 'invitation' ||
-      !rest.includes(subject.title) ||
-      !rest.includes(first.rangeQuote) ||
-      (first.rangeQuote !== '今天' && relativeTime(first.rangeQuote)?.day !== 0)
-    )
-      return
-    return {
-      subject,
-      proposal: {
-        kind: 'timing',
-        event: 'pause',
-        range: 'today',
-        rangeQuote: first.rangeQuote,
-        goalQuote: subject.title,
-      },
-    }
+    if (subject.kind !== 'invitation' || !rest.includes(subject.title)) return
+    const proposal = {
+      kind: 'timing',
+      event: 'pause',
+      range: 'today',
+      rangeQuote: first.rangeQuote,
+      goalQuote: subject.title,
+    } as const
+    if (!verifyTiming(proposal, rest, [subject.title])) return
+    return { subject, proposal }
   }
   if (subject.kind !== 'progress') return
   // 没有标点不代表只有一个动作。否认提交可以与做完并存，其他可能的改口不能当作进度略去。

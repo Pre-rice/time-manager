@@ -15,6 +15,7 @@ import { outstanding, type Exchange } from './commitments'
 import { active, check, contactLimit, alertAt, type Snapshot, type State } from './actions'
 import { interpret, unclear, type CheckIn, type Outcome, type Preferences } from './checkIn'
 import { candidates, references, resolveReference, timingChoice } from './references'
+import type { Timing, TimingChange } from './timing'
 import { otherCourseNames, sharedSubject } from './sharedReading'
 import { review, settle } from './review'
 import { enabled, overviewTurn, type Overview } from './overview'
@@ -349,18 +350,15 @@ function apply(book: Book, outcome: Outcome, first: Incoming, now: number, matte
       // 明确改口优先，旧问题不能覆盖新决定。保留其他邀请还没问清的部分。
       facts.pendingTimings = facts.pendingTimings.flatMap((p) => {
         if (p.turn === resolved) return []
+        // 删除一个范围的偏好，不顺带解除尚未问清的其他限制。
+        if (!rule && p.change?.range !== range) return [p]
         const options = p.options.map((o) =>
           o.id === invitation && o.goal === matterId ? { ...o, until: now } : o,
         )
         return options.some((o) => o.until > now) ? [{ ...p, options }] : []
       })
     }
-    facts.timings = (facts.timings ?? []).filter(
-      (r) =>
-        r.goal !== matterId ||
-        r.range !== range ||
-        (range === 'once' && r.invitation !== invitation),
-    )
+    facts.timings = (facts.timings ?? []).filter((r) => !sameTiming(r, matterId, outcome))
     if (rule) facts.timings.push(rule)
     facts.version++
     return outcome.reply
@@ -1266,6 +1264,14 @@ export async function handleIncoming(
   throw new Error('记录持续变化，消息仍待判断')
 }
 
+function sameTiming(rule: Timing, goal: string | undefined, change: TimingChange) {
+  return (
+    rule.goal === goal &&
+    rule.range === change.range &&
+    (rule.range !== 'once' || rule.invitation === change.invitation)
+  )
+}
+
 // 跨日恢复仍从收件时解释「明晚」。旧消息不能修改后来才生效的约定。
 function applicable(
   book: Book,
@@ -1381,8 +1387,15 @@ function applicable(
     )
   )
     return { kind: 'clarify', reply: '原来的邀请或时段已变，没改动安排。' }
-  if (outcome.kind === 'timing' && outcome.rule) {
+  if (outcome.kind === 'timing') {
     const rule = outcome.rule
+    // 撤销和写入按同一范围核对，跨午夜才办到时不能回执说刚撤掉了昨天的偏好。
+    if (!rule)
+      return book.facts.timings?.some(
+        (r) => sameTiming(r, matterId, outcome) && (r.until ?? Infinity) > now,
+      )
+        ? outcome
+        : { kind: 'clarify', reply: '没有找到这个范围内仍有效的偏好，原约定不变。' }
     const open = candidates(book, now)
     if (
       (rule.until ?? Infinity) <= now ||

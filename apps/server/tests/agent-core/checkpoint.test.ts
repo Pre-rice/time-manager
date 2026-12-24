@@ -13,7 +13,7 @@ import { serviceReady, work } from '../../src/agent-core/worker'
 import { ModelUnavailable, recoveriesPerMinute } from '../../src/agent-core/responsibilities'
 import { accept, message, fresh, monday, evening } from './direct'
 import { courses, morning } from './dialogue'
-import { advance, late, project } from './conditions'
+import { advance, late, project, tomorrow } from './conditions'
 import { ordinary } from './overview'
 import { cameraChoice, equipment, release, reservation } from './preparation'
 import { interrupt, keep, now as interruptedAt } from './interruption'
@@ -62,6 +62,31 @@ describe.skipIf(!local)('隔离库的约定、唤醒与回执', () => {
     if ((mode === 'exit' || mode === 'exitInvitation') && !stdout) return []
     return JSON.parse(stdout) as string[]
   }
+  it('今晚被误标成长期。新进程在午夜重看约定，次日晚只邀请一次', async () => {
+    const owner = 'tonight'
+    const { store } = db
+    await db.seed(await project(owner))
+    await receive(
+      store,
+      { owner, id: 'pause', text: '今晚先别提毕业短片了。' },
+      evening - 1,
+      async () => ({
+        scope: 'current',
+        date: false,
+        follow: { kind: 'timing', event: 'pause', range: 'ongoing', rangeQuote: '今晚' },
+      }),
+    )
+    const midnight = at(3, 0)
+    expect(await advance(store, owner, evening - 1, midnight - 1)).toEqual([])
+    expect(await store.due(midnight)).toEqual([owner])
+    expect(await restart(midnight, 'overview')).toEqual([])
+    expect(await store.due(tomorrow - 1)).toEqual([])
+    expect(await restart(tomorrow, 'overview')).toEqual([
+      '模拟回顾 ' + owner,
+      expect.stringContaining('毕业短片'),
+    ])
+    expect((await store.load(owner)).book.state.contacts).toMatchObject([{ at: tomorrow }])
+  }, 20000)
   it('邀请判断开始后进程退出，重启不重问。同一晚的下一个空档仍可邀请一次', async () => {
     const { store } = db
     const owner = 'invitation'

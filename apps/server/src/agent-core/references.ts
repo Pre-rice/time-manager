@@ -1,6 +1,13 @@
 import type { Snapshot, State } from './actions'
 import { outstanding, invitationKey, type Invitation } from './commitments'
-import { proposeTiming, timingContext, type Change, type TimingChange } from './timing'
+import {
+  endOfDay,
+  proposeTiming,
+  timingContext,
+  verifyTiming,
+  type Change,
+  type TimingChange,
+} from './timing'
 
 type Statement = { id: string; text: string; focus?: string; conversation?: string }
 
@@ -121,7 +128,7 @@ export function identify(
       kind: 'timing',
       event: change.event,
       range: change.range,
-      ...(change.range !== 'once' && { rangeQuote: change.rangeQuote }),
+      ...(change.rangeQuote && { rangeQuote: change.rangeQuote }),
       ...(change.firstQuote && { firstQuote: change.firstQuote }),
     },
     options,
@@ -135,12 +142,14 @@ export function identify(
     options.length === 1
       ? label(options[0]!)
       : options.map((o, n) => String(n + 1) + ' ' + label(o)).join('、')
+  const duration = { today: '今天', once: '这次', ongoing: '今后' }[change.range]
   return {
     outcome: {
       kind: 'clarify' as const,
       questionFor: question,
       reply:
-        (condition ? '等「' + prior!.title + '」' + condition + '后再提，' : '') +
+        duration +
+        (condition ? '等「' + prior!.title + '」' + condition + '后再提，' : '先不提，') +
         (verified ? '你说的“' + name + '”' : '你指的') +
         (options.length > 4 ? '是哪个项目？' : '是' + list + '吗？') +
         '确认前我先不提' +
@@ -212,8 +221,25 @@ export function resolveReference(
         reply: '原先的邀请或适用时间已经变了，没改动安排。',
       },
     }
-  const outcome = proposeTiming(
+  // 旧问题可能在核验期限之前就已保存。回答项目名不代表认可旧的期限分类。
+  const change = verifyTiming(
     pending.change,
+    pending.text,
+    facts.matters.map((m) => m.title),
+  )
+  if (!change || change.range !== pending.change.range) {
+    if (now >= endOfDay(target.invitation, pending.at))
+      return {
+        outcome: {
+          kind: 'dismiss',
+          turn: pending.turn,
+          reply: '原来的适用时间无法确认，已结束暂缓。没有改动偏好。',
+        },
+      }
+    return { outcome: { kind: 'clarify', reply: '原来的适用时间还要确认，请再说一下完整的安排。' } }
+  }
+  const outcome = proposeTiming(
+    change,
     target,
     { id: pending.turn, text: pending.text },
     pending.at,

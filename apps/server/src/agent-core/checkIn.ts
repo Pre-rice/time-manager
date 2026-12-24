@@ -11,10 +11,12 @@ import { describeSubmission } from './submission'
 import { clauseAt } from './openMandates'
 import {
   currentTiming,
+  endOfDay,
   timing,
   timingContext,
   proposeTiming,
   timingInstruction,
+  verifyTiming,
   type TimingChange,
 } from './timing'
 
@@ -354,14 +356,12 @@ export async function interpret(
     const named = possible.filter(
       (i) => ids.has(i.matterId) || turn.text.includes(i.step) || i.matterId === target?.goal.id,
     )
-    const midnight =
-      zone.businessDayRange(zone.businessDate(new Date(now * 60000))).end.getTime() / 60000
     const options = (named.length ? named : possible).map((i) => ({
       goal: i.matterId,
       id: i.id,
       title: matters.find((m) => m.id === i.matterId)!.title,
       step: i.step,
-      until: Math.min(i.until, midnight),
+      until: Math.min(i.until, endOfDay(i, now)),
     }))
     const what =
       options.length === 1
@@ -381,6 +381,21 @@ export async function interpret(
   }
   if (d?.kind === 'timing') {
     if (date) return { answer: '', outcome: unresolved() }
+    const verified = verifyTiming(
+      d,
+      turn.text,
+      named.map((m) => m.title),
+    )
+    if (!verified) {
+      const reply = '还不确定是今天、这次邀请还是今后都适用。请带上期限再说一遍完整安排。'
+      return {
+        answer: '',
+        outcome:
+          d.event === 'forget'
+            ? { kind: 'clarify', reply: reply + '还没移除偏好。' }
+            : unresolved(reply),
+      }
+    }
     const { goalQuote, dependencyQuote } = d
     // 已指明上轮约定时，修改等待条件无需重新命名项目。不能用附带摘录学习称呼，
     // 也不能忽略另一条邀请的具体步骤和本人已确认的称呼。
@@ -401,7 +416,7 @@ export async function interpret(
       continuing &&
       target.dependency &&
       target.active?.range === 'once' &&
-      d.range === 'once' &&
+      verified.range === 'once' &&
       d.event !== 'pause' &&
       d.event !== 'forget'
     const direct =
@@ -418,10 +433,10 @@ export async function interpret(
         ((continuing || turn.text.includes(dependencyQuote)) &&
           target.dependency?.title === dependencyQuote))
     if (!direct) {
-      const result = canIdentify && identify(facts, possible, d, turn, now, scope)
+      const result = canIdentify && identify(facts, possible, verified, turn, now, scope)
       return { answer: '', ...(result || { outcome: unresolved() }) }
     }
-    const outcome = proposeTiming(d, target, turn, now)
+    const outcome = proposeTiming(verified, target, turn, now)
     return {
       answer: '',
       matterId: target.goal.id,
