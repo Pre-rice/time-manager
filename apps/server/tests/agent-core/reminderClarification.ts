@@ -10,7 +10,7 @@ import { saved } from './recovery'
 import { courseStore, original } from './restored'
 
 const third = { ...original[1]!, courseId: '613', assignmentId: '903', course: '动物学' }
-const courses = [...original, third]
+export const courses = [...original, third]
 export const ids = courses.map(matterId)
 export async function threeCourses() {
   const { store } = await courseStore()

@@ -8,6 +8,7 @@ import {
   type Store,
 } from '../../src/agent-core/durable'
 import { changeReminders, inboxStatus } from '../../src/agent-core/handoff'
+import { choose } from './conditions'
 import { accept, evening, memory, monday } from './direct'
 import { coverage, feed, sample } from './evidence'
 import { owner, update } from './mixedWeek'
@@ -117,3 +118,55 @@ function compare(receiveMessage: typeof receive) {
 }
 export const readingScope = compare(receiveByScope)
 export const readingTogether = compare(receiveTogether)
+
+export const action = { quote: '写完了，', kind: '做完' }
+export const stopPart = {
+  quote: stop,
+  voice: '本人要求',
+  scope: [1],
+  action: '停止',
+  duration: '持续',
+  except: [],
+}
+
+export const answer: Ask = async (_, input) => {
+  const d = JSON.parse(input)
+  if (d.选项) return choose()
+  const text = d.本人原话 ?? d.原话 ?? d.本人这次说
+  const goal = text === pause || text === '今晚先别提毕业短片了。'
+  if (!d.约定 && !d.提醒清单)
+    return {
+      scope: 'current',
+      date: false,
+      follow: goal
+        ? {
+            kind: 'timing',
+            event: 'pause',
+            range: 'today',
+            goalQuote: text === pause ? '校园声音档案' : '毕业短片',
+            rangeQuote: '今晚',
+          }
+        : text === retold
+          ? { kind: 'none' }
+          : { kind: 'report', status: 'finished' },
+    }
+  const current = goal
+    ? { kind: '今天不提', quote: text, rangeQuote: '今晚' }
+    : text === mixed
+      ? action
+      : { kind: text === retold ? '无动作' : '做完', quote: text }
+  const reminders = d.约定
+    ? {
+        parts: [
+          { quote: current.quote, voice: text === retold ? '转述' : '其他交代' },
+          ...(text === mixed ? [stopPart] : []),
+        ],
+      }
+    : {
+        items: d.提醒清单.map(({ id }: { id: number }) => ({
+          id,
+          effect: text === mixed && id === 1 ? '停止' : '无变更',
+        })),
+      }
+  return d.当前事项 ? { current, reminders } : reminders
+}

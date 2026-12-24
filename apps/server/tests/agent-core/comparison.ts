@@ -44,6 +44,7 @@ import { intentReview } from './intentReview'
 import { reminderExperiments } from './reminderCases'
 import { reminderRoster } from './reminderRoster'
 import { readingScope, readingTogether } from './sharedReading'
+import { pairedDays } from './sharedDays'
 import { reminderClarification } from './reminderClarification'
 import { independentChecks, questionJourneys, questionTransfer } from './independent'
 
@@ -51,6 +52,7 @@ const openGroup =
   (group: number) => (ask: Parameters<typeof openConversation>[0], record: (row: object) => void) =>
     openConversation(ask, record, group)
 const scenarios = {
+  ...pairedDays,
   ...reminderExperiments,
   reminderClarification,
   reminderRoster,
@@ -276,6 +278,7 @@ export async function compare(
   const paired =
     thinking ||
     Object.hasOwn(acceptance, experiment) ||
+    Object.hasOwn(pairedDays, experiment) ||
     Object.hasOwn(outages, experiment) ||
     Object.hasOwn(reminderExperiments, experiment) ||
     experiment === 'reminderClarification' ||
