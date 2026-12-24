@@ -37,6 +37,64 @@ function accounts(all: Record<string, Store>): Store {
   }
 }
 
+it('后一句收到明确停服时间，后台保留前句的重试机会，同服务另一账号正常办理', async () => {
+  const until = monday + 4
+  const initial = fresh()
+  initial.facts.matters.push({
+    id: 'art',
+    title: '插画练习',
+    due: null,
+    done: false,
+    remaining: null,
+  })
+  const a = memory(initial)
+  const b = memory(fresh('other'))
+  const store = accounts({ [owner]: a, other: b })
+  await receive(
+    store,
+    { id: 'art', text: '插画练习不用再问了。', owner, focus: 'art' },
+    monday,
+    async () => null,
+  )
+  await receive(store, { ...message, owner: 'other' }, monday, async () => null)
+  await receive(store, message, monday, async () => {
+    throw new ModelUnavailable('flash', 1, until)
+  })
+  expect(await store.outages()).toEqual([{ owner, service: 'flash' }])
+  const opts = options()
+  const calls: string[] = []
+  at(monday * 60000)
+  const worker = startWorker(store, {
+    ...opts,
+    services: (id) => ({
+      ask: Object.assign(
+        async (_: string, input: string) => {
+          calls.push(id)
+          if (JSON.parse(input).本人这次说 === '插画练习不用再问了。')
+            return { date: false, scope: 'current', follow: { kind: 'cancel' } }
+          return accept
+        },
+        { service: 'flash' },
+      ),
+    }),
+  })
+  try {
+    await vi.advanceTimersByTimeAsync(3 * 60000)
+    expect(calls).toEqual(['other'])
+    expect((await a.load(owner)).book.inbox[0]?.recovery).toBeUndefined()
+    expect((await b.load('other')).book.inbox).toEqual([])
+    await vi.advanceTimersByTimeAsync(60000)
+    expect(calls[1]).toBe(owner)
+    expect((await a.load(owner)).book.receipts[0]).toMatchObject({
+      turn: { id: 'art' },
+      requests: 2,
+    })
+    expect(opts.failed).not.toHaveBeenCalled()
+  } finally {
+    await worker.stop()
+  }
+})
+
 it('监测索引报错、查状态卡住，其他账号照常履约，取消后不接纳迟到状态', async () => {
   const all: Record<string, Store> = { [owner]: memory() }
   await receive(all[owner]!, message, monday, async () => accept)

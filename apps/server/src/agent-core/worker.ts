@@ -3,7 +3,7 @@ import type { Ask } from './agreements'
 import type { Lookup } from './inquiry'
 import type { ReadPublic } from './preparation'
 import { handleIncoming, read, reviewQueued, wake, wakeAt, type Store, type Book } from './durable'
-import { recoveryFor, requestLimit, retryAt } from './responsibilities'
+import { recoveryFor, requestLimit, retryAt, suspendedService } from './responsibilities'
 import { inboxStatus } from './handoff'
 
 export type RecoveryStatus = { owner: string; service: string; epoch: number; at: number }
@@ -151,6 +151,13 @@ export async function work(
   const plan = recoveryPlan(book, now)
   if (plan?.kind !== 'scheduled' || plan.at > now) return
   const entry = book.inbox.find((e) => e.turn.id === plan.id)!
+  // 排队期间，另一条收件可能已经拿到服务的禁重试时段。先改唤醒时间，保留恢复次数。
+  const suspended = suspendedService(book, ask.service, now)
+  if (suspended) {
+    entry.outage = suspended
+    await store.save(owner, revision, book)
+    return
+  }
   // 补核在途时即使前文办完，也留五分钟给当前进程交回结果。
   const key = plan.contactsOnly ? 'reviewRecovery' : 'recovery'
   const leased = plan.restored || plan.contactsOnly
@@ -190,6 +197,10 @@ export async function work(
   const status = await inboxStatus(store, owner, clock?.() ?? now)
   const pending = status.pending.find((p) => p.id === id)
   if (!pending?.reason) return
-  const issue = status.blockedReminders.length ? status.summary.text : pending.issue
+  // 单句保留原有的逐项确认和已核实的维持原话。多句一起受阻时只概述一次。
+  const issue =
+    status.pending.length > 1 && status.blockedReminders.length
+      ? status.summary.text
+      : pending.issue
   return issue ? { kind: 'blocked' as const, owner, id, text: issue } : undefined
 }

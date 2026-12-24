@@ -31,7 +31,11 @@ export type Watch = {
   }
 }
 
-export type Ask = (system: string, input: string) => Promise<unknown>
+export type Ask = {
+  (system: string, input: string): Promise<unknown>
+  // 只有适配器能保证请求去往同一服务时才提供。不能从用户消息或模型回答推断。
+  readonly service?: string
+}
 const edit = z.strictObject({
   change: z.enum(['personal', 'updates', 'off', 'pauseToday', 'unchanged', 'unclear']),
 })

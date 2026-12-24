@@ -25,10 +25,38 @@ export class ModelUnavailable extends Error {
   constructor(
     readonly service: string,
     readonly epoch: number,
+    // 可选的绝对分钟，表示适配器明确要求在此之前不要再次请求。
+    readonly retryAfter?: number,
   ) {
     super('判断服务暂不可用')
     if (!service.trim() || !Number.isSafeInteger(epoch) || epoch < 1) throw Error('故障标识无效')
+    if (retryAfter !== undefined && !Number.isSafeInteger(retryAfter)) throw Error('重试时刻无效')
   }
+}
+
+type Outage = NonNullable<Book['inbox'][number]['outage']>
+export function restoredAt(book: Book, fault: Outage) {
+  return book.modelReady?.find(
+    (r) => r.service === fault.service && r.epoch >= fault.epoch && r.at >= fault.at,
+  )?.at
+}
+
+// 仅在服务明确拒绝受理的时段共享故障。超时、单次中断、未知路由都不能压住另一条首轮判断。
+export function suspendedService(book: Book, service: string | undefined, now: number) {
+  if (!service) return
+  const ready = book.modelReady?.find((r) => r.service === service)
+  let latest: Outage | undefined
+  for (const { outage } of book.inbox) {
+    if (outage?.service !== service || outage.at > now || (ready && ready.epoch >= outage.epoch))
+      continue
+    if (
+      !latest ||
+      outage.epoch > latest.epoch ||
+      (outage.epoch === latest.epoch && outage.at > latest.at)
+    )
+      latest = outage
+  }
+  return latest?.retryAfter !== undefined && latest.retryAfter > now ? latest : undefined
 }
 
 // 整句仍按原顺序接话。队尾只可提前补核尚缺的提醒，不借用整句的两次恢复。
@@ -44,11 +72,8 @@ export function recoveryFor(book: Book, index: number) {
   const blocked = { kind: 'blocked', id, attempts, ...scope } as const
   if ((entry.requests ?? 0) >= requestLimit) return blocked
   const fault = entry.outage
-  const restored =
-    fault &&
-    book.modelReady?.find(
-      (r) => r.service === fault.service && r.epoch >= fault.epoch && r.at >= fault.at,
-    )
+  const ready = fault && restoredAt(book, fault)
+  const restored = ready !== undefined
   const paused = recovery?.limitedUntil
   // 同一条队尾收件只为首次补核提供一次退出接续。再中断仍可等前文办完。
   const reclaim = scope.contactsOnly && attempts > 1 ? undefined : recovery?.reclaimAt
@@ -62,7 +87,11 @@ export function recoveryFor(book: Book, index: number) {
     return blocked
   // 补核期间前文可能办完。等原进程交回结果或到期后再从队首接续。
   const lease = !index && review ? entry.reviewRecovery?.reclaimAt : undefined
-  const planned = lease ?? restored?.at ?? paused ?? reclaim ?? at + (attempts ? 4 : 1)
+  const planned = Math.max(
+    entry.at,
+    lease ?? ready ?? paused ?? reclaim ?? at + (attempts ? 4 : 1),
+    restored ? -Infinity : (fault?.retryAfter ?? -Infinity),
+  )
   const next = Math.max(planned, retryAt(book))
   return {
     kind: 'scheduled',

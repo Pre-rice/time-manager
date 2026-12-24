@@ -259,6 +259,21 @@ describe.skipIf(!local)('隔离库的约定、唤醒与回执', () => {
       expect(book.receipts.map((r) => r.requests)).toEqual(account === owner ? [1, 5] : [1])
     }
   }, 20000)
+  it('明确的停服期限跟随收件落库，重启不提前试探，到期两个进程只接续一次', async () => {
+    const { store } = db
+    const owner = 'retry-after'
+    const until = monday + 30
+    await db.seed(fresh(owner))
+    await receive(store, { ...message, owner }, monday, async () => {
+      throw new ModelUnavailable('flash', 1, until)
+    })
+    expect(await restart(until - 1, 'work')).toEqual([])
+    expect((await store.load(owner)).book.inbox[0]?.requests).toBe(1)
+    const race = await Promise.all([restart(until, 'work'), restart(until, 'work')])
+    expect(race.flat()).toEqual(['恢复询问 ' + owner])
+    expect((await store.load(owner)).book.receipts[0]?.requests).toBe(2)
+    expect(await restart(evening, 'work')).toEqual(['「期末论文」做完了吗？'])
+  }, 20000)
   it('两次定时恢复已用完，服务恢复只唤醒对应账号，两个新进程合计重办一次', async () => {
     const { store } = db
     const down = async () => {

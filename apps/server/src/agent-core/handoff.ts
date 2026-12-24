@@ -13,7 +13,7 @@ import {
   type Receipt,
   type Store,
 } from './durable'
-import { recoveryFor, completeTurn, requestLimit } from './responsibilities'
+import { recoveryFor, completeTurn, requestLimit, restoredAt } from './responsibilities'
 import { pausedTitles, pauseNotice, readingStop, stillReadingOnly } from './pendingReadings'
 import {
   activeReminders,
@@ -106,6 +106,12 @@ function describe({ book, revision }: Edition, now: number) {
     let issue: (() => string) | undefined
     let reason: string | undefined
     const limited = recovery.kind === 'scheduled' && recovery.limited && recovery.at > now
+    const suspended =
+      e.outage?.retryAfter !== undefined &&
+      e.outage.retryAfter > now &&
+      restoredAt(book, e.outage) === undefined
+        ? e.outage.retryAfter
+        : undefined
     const blocked = (recovery.kind === 'blocked' || limited) && now >= e.at
     // 本人明确整句只涉及提醒时，可直接办完。已经重新指定的项只展示，不能用旧话改回去。
     if (
@@ -190,6 +196,7 @@ function describe({ book, revision }: Edition, now: number) {
       text,
       at: e.at,
       recovery,
+      suspended,
       reason,
       get issue() {
         return issue?.()
@@ -305,7 +312,13 @@ function describe({ book, revision }: Edition, now: number) {
       const waiting = new Map(pending.flatMap((p) => p.questions.map((q) => [q.id, q] as const)))
       const text = [
         count && count + ' 条消息待处理。',
-        ...new Set(pending.map((p) => p.reason)),
+        ...new Set(
+          pending.map((p) =>
+            p.suspended !== undefined && p.requestsLeft > 0
+              ? '判断服务暂时不可用，' + local(p.suspended) + ' 前暂停请求。'
+              : p.reason,
+          ),
+        ),
         items.length && '以下提交提醒和改期警示暂缓。',
         ...items.map(
           (s) =>

@@ -8,6 +8,7 @@ import {
   recoveriesPerDay,
   requestLimit,
   retryAt,
+  suspendedService,
 } from './responsibilities'
 import { createBusinessTimeZone } from '@tm/shared'
 import type { Ask } from './agreements'
@@ -94,7 +95,7 @@ type Incoming = {
   independent?: { position: number; title: string; deferred?: boolean }
   recovery?: Recovery
   reviewRecovery?: Recovery
-  outage?: { service: string; epoch: number; at: number }
+  outage?: { service: string; epoch: number; at: number; retryAfter?: number }
   progressAtArrival?: ReturnType<typeof progressSubject>
   adjacentReport?: string
   targets?: Target[]
@@ -808,8 +809,18 @@ function metered(
         missingContacts(entry)?.length
       )
         return null
+      if (key && !isDeepStrictEqual(entry[key], claim)) return null
+      const suspended = suspendedService(book, ask.service, minute)
+      if (suspended) {
+        // 复用服务状态，不复用对原话的判断。原核验时刻不随积压延长，也不占用未发出的请求。
+        if (!isDeepStrictEqual(entry.outage, suspended)) {
+          entry.outage = suspended
+          if (!(await store.save(turn.owner, revision, book))) continue
+        }
+        disconnected = true
+        return null
+      }
       if (mode !== 'new') {
-        if (key && !isDeepStrictEqual(entry[key], claim)) return null
         const next = retryAt(book, count)
         if (next > minute) {
           // 另一进程抢到最后一份额度，或同一句补核时刚好用尽。保留已领取的恢复机会。
@@ -865,7 +876,13 @@ function metered(
           const current = latest.book.inbox.find((e) => e.turn.id === turn.id)
           if (current?.requests !== request || (key && current[key]?.attempts !== claim?.attempts))
             return null
-          current.outage = { service: error.service, epoch: error.epoch, at: minute }
+          current.outage = {
+            service: error.service,
+            epoch: error.epoch,
+            at: minute,
+            ...(error.retryAfter !== undefined &&
+              error.retryAfter > minute && { retryAfter: error.retryAfter }),
+          }
           for (const peer of peers) {
             const member = latest.book.inbox.find((e) => e.turn.id === peer.turn.id)
             if (member && isDeepStrictEqual(member.reviewRecovery, claim) && !member.alerts) {

@@ -4,7 +4,7 @@ import { serviceReady, type RecoveryStatus } from './worker'
 
 type Services = ReturnType<Runtime['services']>
 type Cancellable<F> = F extends (...args: infer A) => infer R
-  ? (...args: [...A, AbortSignal]) => R
+  ? ((...args: [...A, AbortSignal]) => R) & Pick<F, keyof F>
   : never
 
 type Options = Pick<Runtime, 'concurrency' | 'result' | 'failed'> & {
@@ -101,7 +101,10 @@ export function startWorker(store: Store, options: Options) {
     services(owner) {
       const api = options.services(owner)
       return {
-        ask: bounded(api.ask, timeout),
+        ask: Object.assign(
+          bounded(api.ask, timeout),
+          api.ask.service && { service: api.ask.service },
+        ),
         ...(api.lookup && { lookup: bounded(api.lookup, timeout) }),
         ...(api.readPublic && { readPublic: bounded(api.readPublic, timeout) }),
       }
