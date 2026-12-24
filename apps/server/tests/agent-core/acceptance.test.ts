@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest'
 import { startWorker } from '../../src/agent-core/continuous'
-import { receive, receiveByScope, type Store } from '../../src/agent-core/durable'
+import { receive, receiveByScope, receiveTogether, type Store } from '../../src/agent-core/durable'
 import type { Ask } from '../../src/agent-core/agreements'
 import { dayInputs, runDays } from './acceptance'
 
@@ -65,10 +65,11 @@ it.each(
   variants.flatMap((name) => [
     { name, entry: '原入口', accept: receive },
     { name, entry: '按范围', accept: receiveByScope },
+    { name, entry: '共用阅读', accept: receiveTogether },
   ]),
 )('三天持续扫描与原判分逐项对照 $entry $name', async ({ name, accept }) => {
   const base = await runDays(name, fixed, undefined, accept)
-  if (accept === receiveByScope) {
+  if (accept === receiveByScope || accept === receiveTogether) {
     const failures =
       name === '持续失败' ? ['按时改期', '收件'] : name === '本人接手' ? ['收件'] : []
     expect(

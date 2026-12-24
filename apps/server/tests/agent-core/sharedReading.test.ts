@@ -64,20 +64,24 @@ it('分段和复核都看到同一条完整原话与真实询问，后者没有�
   expect(receipt.reminderPlan).not.toHaveProperty('shared')
 })
 
-async function disputed(remind = false) {
+async function withReminder() {
   const s = await checkedIn()
-  if (remind)
-    await feed(
-      s,
-      {
-        ...coverage,
-        courseId: courses[1]!.courseId,
-        revision: 2,
-        read: null,
-        reminder: { original: '提前两小时提醒我提交', lead: 120 },
-      },
-      now,
-    )
+  await feed(
+    s,
+    {
+      ...coverage,
+      courseId: courses[1]!.courseId,
+      revision: 2,
+      read: null,
+      reminder: { original: '提前两小时提醒我提交', lead: 120 },
+    },
+    now,
+  )
+  return s
+}
+
+async function disputed(remind = false) {
+  const s = remind ? await withReminder() : await checkedIn()
   const r = await receiveTogether(s, reply(mixed), now, async (system, input) => {
     const value = await answer(system, input)
     return JSON.parse(input).提醒清单
@@ -93,6 +97,84 @@ async function disputed(remind = false) {
 
 it('两次只在做完还是已交上有分歧，独立确认的撤回仍然生效', async () => {
   expect(await reschedule(await disputed())).toEqual([2])
+})
+
+// 故意让两遍模型给出同一个标签。核验最终的催交，改期通知不能代替催交。
+async function asSubmitted(text: string) {
+  const s = await withReminder()
+  const r = await receiveTogether(s, reply(text), now, async (system, input) => ({
+    ...((await answer(system, input)) as object),
+    current: { kind: '已交', quote: text === mixed ? action.quote : text },
+  }))
+  const b = await saved(s)
+  expect(b.inbox).toEqual([])
+  expect(r.requests).toBe(2)
+  return { r, b, store: memory(JSON.parse(JSON.stringify(b))) }
+}
+
+it.each([
+  '写完了。',
+  '正在写。',
+  '我打算晚上交。',
+  '我以为已经交了。',
+  '上传失败了。',
+  '老师说交了可以重交。',
+  '室友交了。',
+  '我只写完了开头。',
+  '等我交了再说。',
+])('两遍都判已交也不能停掉催交 %s', async (text) => {
+  const { r, b, store } = await asSubmitted(text)
+  const due = at(4, 16)
+  const message = await wake(store, owner, due)
+  expect(message).toContain('生态学')
+  expect(message).toContain('留出上传')
+  expect(await wake(store, owner, due)).toBeUndefined()
+  expect(b.facts.progress ?? []).toEqual([])
+  expect(r.outcome.kind).toBe('clarify')
+  expect(r.reply).toContain('提交')
+})
+
+it.each(['交了。', '我刚提交了！', '已经交了', '已提交', '生态学 · 观鸟记录我交完了。'])(
+  '本人直接报已交，不额外追问 %s',
+  async (text) => {
+    const { r, b, store } = await asSubmitted(text)
+    expect(r.outcome).toMatchObject({ kind: 'report', basis: 'submitted' })
+    expect(b.facts.progress).toMatchObject([{ matterId: ids[1], status: 'submitted' }])
+    expect(await wake(store, owner, at(4, 16))).toBeUndefined()
+  },
+)
+
+it('误读写完仍办理另一门课的撤回，重启后可直接确认已交', async () => {
+  const { r, b, store } = await asSubmitted(mixed)
+  expect(r.outcome.kind).toBe('clarify')
+  expect(b.facts.stoppedSubmissions).toMatchObject([{ matterId: ids[0] }])
+  expect(b.facts.progress ?? []).toEqual([])
+  await receiveTogether(store, say('交了。', 'fix'), now + 1, answer)
+  expect((await saved(store)).facts.progress).toMatchObject([
+    { matterId: ids[1], status: 'submitted' },
+  ])
+  expect(await wake(store, owner, at(4, 16))).toBeUndefined()
+})
+
+it.each(['写了一半。', '我以为做完了。', '室友写好了。', '只写完了开头。', '等我写完。', '交了。'])(
+  '两遍都误判做完，不能据此清掉剩余工作或放行邀请 %s',
+  async (text) => {
+    const s = await checkedIn()
+    const r = await receiveTogether(s, reply(text), now, async (system, input) => ({
+      ...((await answer(system, input)) as object),
+      current: { kind: '做完', quote: text },
+    }))
+    expect(r.outcome.kind).toBe('clarify')
+    expect((await saved(s)).facts.progress ?? []).toEqual([])
+    expect(await reschedule(s)).toEqual([1, 2])
+  },
+)
+
+it.each(['还没提交。', '做完了还没交。'])('明确否认提交，误判已交也不再追问 %s', async (text) => {
+  const { r, b, store } = await asSubmitted(text)
+  expect(r.outcome.kind).toBe('none')
+  expect(b.facts.progress ?? []).toEqual([])
+  expect(await wake(store, owner, at(4, 16))).toContain('留出上传')
 })
 
 it.each(['交了。', '做完了，还没提交。'])(

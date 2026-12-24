@@ -189,6 +189,7 @@ export type Outcome =
       draft?: Terms
       pause?: string
       keeps?: string
+      progress?: true
       unresolved?: true
     }
   | { kind: 'none'; reply: string; keeps?: string }
@@ -199,6 +200,33 @@ const none = { kind: 'none', reply: '' } as const
 
 export const indirectReport = /[“”‘’「」"『』？?]|(?:说|表示|告诉我)[，,:：]?\s*(?:已|我|他|她)/
 export const deniesSubmission = /(?:没(?:有)?|未)(?:提|上)?交/
+
+// 做完能放行后续邀请，已交还会停止催交。只核对模型提议的状态与完整自报，不从中截词执行。
+function confirmsProgress(text: string, title: string, status: 'finished' | 'submitted') {
+  const statement = text
+    .trim()
+    .replace(/[，,。.!！；;]+$/, '')
+    .trimEnd()
+  const rest = statement.startsWith(title) ? statement.slice(title.length).trimStart() : statement
+  const claim = rest.replace(/^(?:这份|这篇)?我?/, '')
+  if (status === 'submitted')
+    return /^(?:(?:刚刚?|刚才|已经|已)(?:提|上)?交(?:完|好|成功)?[了啦]?|(?:提|上)?交(?:(?:完|好)?[了啦]|成功了?))$/.test(
+      claim,
+    )
+  const work = claim.replace(
+    /[，,]?\s*(?:但|但是)?(?:还没(?:有)?|没(?:有)?|尚未|未)(?:提|上)?交$/,
+    '',
+  )
+  return /^(?:刚刚?|刚才|已经|已)?(?:[写做弄改剪](?:完|好)|搞定|完成)[了啦]?$/.test(work)
+}
+
+export function askProgress(title: string) {
+  return {
+    kind: 'clarify',
+    progress: true,
+    reply: '还没记下「' + title + '」的进度。现在还在做、做完了，还是已经提交了？',
+  } as const
+}
 
 export async function interpret(
   facts: Snapshot,
@@ -528,6 +556,9 @@ function resolveChange(
         ? /(?:没(?:有)?|未)(?:写完|做完|完成|搞定)|(?:写完|做完|完成|搞定)(?:了)?没/.test(turn.text)
         : deniesSubmission.test(turn.text) || /交(?:了)?没/.test(turn.text)
     if (contradicted) return { kind: 'none', reply: '没有记为已完成或已提交，原约定不变。' }
+    if (matter.submission && indirectReport.test(turn.text)) return none
+    if (matter.submission && !confirmsProgress(turn.text, matter.title, d.status))
+      return askProgress(matter.title)
     // 明确的停止条件、问题的回答都可以结束询问，但不能将一个步骤扩展成整项完成。
     // 课程有单独的工作和提交阶段。普通事项须在自报里点明整项，不能靠上一轮标题补齐。
     const basis =

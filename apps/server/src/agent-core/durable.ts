@@ -14,7 +14,14 @@ import { createBusinessTimeZone } from '@tm/shared'
 import type { Ask } from './agreements'
 import { outstanding, type Exchange } from './commitments'
 import { active, check, contactLimit, alertAt, type Snapshot, type State } from './actions'
-import { interpret, unclear, type CheckIn, type Outcome, type Preferences } from './checkIn'
+import {
+  askProgress,
+  interpret,
+  unclear,
+  type CheckIn,
+  type Outcome,
+  type Preferences,
+} from './checkIn'
 import { candidates, references, resolveReference, timingChoice } from './references'
 import type { Timing, TimingChange } from './timing'
 import { otherCourseNames, sharedSubject } from './sharedReading'
@@ -718,10 +725,7 @@ async function understandTurn(
     return {
       answer: '',
       matterId: first.quoted.matterId,
-      outcome: {
-        kind: 'clarify',
-        reply: '还没记下「' + shared.subject.title + '」的进度。是做完了，还是已经提交了？',
-      },
+      outcome: askProgress(shared.subject.title),
     }
   }
   if (shared?.proposal && !isDeepStrictEqual(shared.subject, sharedSubject(before, first)))
@@ -1220,10 +1224,10 @@ export async function handleIncoming(
     const specific = asking?.length && (outcome === unclear || (outcome.kind === 'none' && !answer))
     const receipt: Receipt = {
       ...book.inbox[index]!,
-      ...(first.reminderPlan?.shared?.disputedProgress &&
+      ...(outcome.kind === 'clarify' &&
+        outcome.progress &&
         first.progressAtArrival &&
-        decision.matterId &&
-        outcome.kind === 'clarify' && {
+        decision.matterId === first.progressAtArrival.item.id && {
           progressQuestion: { at: now, subject: first.progressAtArrival },
         }),
       ...(superseded && alerts && { alerts }),

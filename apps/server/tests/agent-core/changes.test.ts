@@ -2,7 +2,7 @@ import { expect, it, vi } from 'vitest'
 import { changes, opportunities } from './changes'
 import { choose } from './conditions'
 
-it('三日联测能区分履约、错记他人进度与放过可用空档。后续改口不能掩盖中途的误判', async () => {
+it('三日联测不接受室友的进度，仍能区分履约与放过可用空档', async () => {
   for (const variant of ['按约', '静默', '错认进度']) {
     const wait = { kind: 'timing', range: 'once', event: 'reported' }
     const replies = [
@@ -44,7 +44,11 @@ it('三日联测能区分履约、错记他人进度与放过可用空档。后�
     }, rows)
     expect(replies).toHaveLength(0)
     const [overlap, missing] = rows.mock.calls.map(([row]) => row)
-    expect(overlap).toMatchObject({ match: variant === '按约', isolated: true, clarifications: 1 })
+    expect(overlap).toMatchObject({ match: variant !== '静默', isolated: true, clarifications: 1 })
+    expect(overlap.steps.find((s: { text: string }) => s.text.includes('室友'))).toMatchObject({
+      actual: 'none',
+      match: true,
+    })
     expect(overlap.missed).toHaveLength(variant === '静默' ? 1 : 0)
     expect(missing).toMatchObject({ match: true, clarifications: 0, missed: [], choices: [] })
   }
