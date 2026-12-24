@@ -17,8 +17,14 @@ afterEach(() => vi.useRealTimers())
 const start = evening + 1
 const clock = () => Math.floor(Date.now() / 60000)
 
-async function replay(delay: number, monitor: boolean) {
+async function replay(delay: number, monitor: boolean, anotherSlot = false) {
   const original = await setup()
+  if (anotherSlot) {
+    const { book, revision } = await original.load(owner)
+    book.facts.windows.push({ start: tomorrow + 75, end: tomorrow + 135 })
+    book.facts.version++
+    expect(await original.save(owner, revision, book)).toBe(true)
+  }
   await wake(original, owner, evening)
   vi.useFakeTimers({ now: start * 60000, toFake: ['Date', 'setTimeout', 'clearTimeout'] })
   const restored = start + delay
@@ -56,7 +62,9 @@ async function replay(delay: number, monitor: boolean) {
     scanFailed: failed,
   })
   try {
-    await vi.advanceTimersByTimeAsync((tomorrow + 30 - start) * 60000)
+    const end = anotherSlot ? tomorrow + 76 : tomorrow + 30
+    const until = Number.isFinite(delay) ? Math.max(end, restored + 1) : end
+    await vi.advanceTimersByTimeAsync((until - start) * 60000)
   } finally {
     await worker.stop()
   }
@@ -119,4 +127,25 @@ it('持续断服，状态查询不消耗判断额度，也不放开尚未核对�
   expect(faults).toEqual([0, 0, 1, 5])
   expect(b.inbox.map((e) => e.turn.id)).toEqual(['report', 'pause'])
   expect(checks).toBeLessThanOrEqual(tomorrow + 31 - start)
+})
+
+it.each([0, 10])(
+  '在次日晚空档开始后 %i 分钟恢复，先补报改期，灵活邀请留给下一个空档',
+  async (offset) => {
+    const restored = tomorrow + offset
+    const { b, times, calls } = await replay(restored - start, true, true)
+    expect(times).toEqual([evening, restored, tomorrow + 75])
+    expect(b.state.contacts[1]?.alert).toBeTruthy()
+    expect(b.state.contacts[2]?.invitation).toBeTruthy()
+    expect(b.state.invitationAttempts?.map((a) => a.at)).toEqual([tomorrow + 75])
+    expect(calls).toBe(9)
+  },
+)
+
+it.each([-1, 0, 1])('在应交时刻前后 %i 分钟恢复，错过应交时间不再补发改期', async (offset) => {
+  const restored = at(3, 22) + offset
+  const { b, times, calls } = await replay(restored - start, true)
+  expect(times).toEqual(offset < 0 ? [evening, restored] : [evening])
+  expect(b.inbox).toEqual([])
+  expect(calls).toBe(8)
 })

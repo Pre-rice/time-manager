@@ -19,7 +19,7 @@ import { assigned, noticeAction, quote, type Watch } from './agreements'
 import { describeSubmission, describeAlert, submissionContactAt } from './submission'
 import { checkInText, verifiedTopic, type CheckIn } from './checkIn'
 import type { PendingTiming } from './references'
-import type { Timing } from './timing'
+import { currentTiming, type Timing } from './timing'
 import {
   planSignal,
   signalText,
@@ -460,6 +460,13 @@ export function blocked(
         )
       )
         return '已经提过这一步'
+      // 补报和重新回顾可能分属两次唤醒。刚联系过就留待下次，明确约好的首个空档除外。
+      if (
+        !inConversation &&
+        state.contacts.at(-1)?.at === now &&
+        !currentTiming(facts, i, now)?.firstQuote
+      )
+        return '刚刚联系过，暂不追加邀请'
       if (
         (!inConversation && action.start !== now) ||
         opportunity(facts, now, assess(facts, now), i)?.start !== action.start
