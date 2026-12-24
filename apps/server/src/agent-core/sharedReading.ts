@@ -10,7 +10,7 @@ import { possibleChange } from './turnReading'
 import type { ReminderPart, ReminderPlan } from './reminderDecisions'
 
 type Subject =
-  | { kind: 'progress'; title: string; question: string }
+  | { kind: 'progress'; title: string; question: string; adjacent?: number; otherNames?: string[] }
   | { kind: 'invitation'; title: string; invitation: Invitation; rules: Timing[] }
 
 export type SharedReading = {
@@ -22,12 +22,29 @@ export type SharedReading = {
     | { kind: 'none' }
 }
 
-// 只有已发询问和本人打开的有效邀请能补足本句的对象。模型看不到业务编号。
+// 进度追问可以补足自报的对象，不能靠紧邻关系猜测本人要撤回哪一项提醒。
 export function sharedSubject(book: Book, entry: Book['inbox'][number]): Subject | undefined {
   const { turn, at, reminderPlan, quoted, progressAtArrival } = entry
   if (!reminderPlan || entry.signal || turn.replyToTiming || entry.preparations?.length) return
-  if (quoted && progressAtArrival && reminderPlan.focus)
-    return { kind: 'progress', title: progressAtArrival.item.title, question: quoted.text }
+  if (quoted && progressAtArrival) {
+    // 停联和已交的作业仍能被点名。只保留本句出现的其他称呼，不把它们加进提醒名单。
+    const title = progressAtArrival.item.title
+    const otherNames = new Set<string>()
+    for (const task of book.school?.tasks ?? [])
+      for (const term of [task.course, task.title])
+        if (term && turn.text.includes(term) && !title.includes(term)) otherNames.add(term)
+    const subject = {
+      kind: 'progress' as const,
+      title,
+      question: quoted.text,
+      ...(otherNames.size && { otherNames: [...otherNames].sort() }),
+    }
+    if (reminderPlan.focus) return subject
+    if (turn.replyToCheckIn === undefined) {
+      const index = entry.targets?.findIndex((t) => t.matterId === quoted.matterId) ?? -1
+      if (index >= 0) return { ...subject, adjacent: index + 1 }
+    }
+  }
   if (quoted || !turn.focus || reminderPlan.focus !== null) return
   const invitations = candidates(book, at).filter((i) => i.matterId === turn.focus)
   const goal = book.facts.matters.find((m) => m.id === turn.focus && !m.done)
@@ -68,7 +85,7 @@ export function sharedPrompt(subject: Subject) {
     instruction: `\n同时阅读完整原话对当前事项的交代。把上述 JSON 放入 reminders 字段，最终只输出 {"reminders":上述对象,"current":对象}。不要漏掉另一项交代或后半句的改口。
 ${
   progress
-    ? '本人明确自报这份作业整项完成或已经提交，用 {"kind":"做完"或"已交","quote":"对应完整分句含标点"}。写完不等于交了。'
+    ? '本人明确自报这份作业整项完成或已经提交，用 {"kind":"做完"或"已交","quote":"对应完整分句含标点"}。写完不等于交了。做完并说明还没提交属于同一段自报，连同否定一起摘录。'
     : '本人点名当前目标并要求仅今天暂停邀请，用 {"kind":"今天不提","quote":"对应完整分句含标点","rangeQuote":"表示今天的逐字短语"}。'
 }
 只有一个这样的分句、其余全是提交提醒交代时才可使用。整句仅是转述、否认或假设，用 {"kind":"无动作","quote":"完整原话"}。其他情况，包括指向不清、另有问题、复合条件或只谈提交提醒，用 {"kind":"另办"}。`,
@@ -97,14 +114,25 @@ export function matchCurrent(
     return parts.length === 1 && ['转述', '否认', '假设'].includes(voice)
       ? { subject, proposal: { kind: 'none' } }
       : undefined
+  if (voice !== '其他交代' || indirectReport.test(rest)) return
+  const clauses = rest.trimEnd().split(boundary)
+  if (clauses.at(-1) === '') clauses.pop()
+  // 只允许“做完了，还没交”这一类对同一进度的补充，不能截掉后半句再记成已交。
   if (
-    voice !== '其他交代' ||
-    boundary.test(rest.trimEnd().slice(0, -1)) ||
-    indirectReport.test(rest)
+    clauses.length > 1 &&
+    !(
+      subject.kind === 'progress' &&
+      first.kind === '做完' &&
+      !disputed &&
+      clauses.length === 2 &&
+      clauses[0]!.trim() &&
+      deniesSubmission.test(clauses[1]!)
+    )
   )
     return
   // 引用可以补足省略的称呼，不能压过明确点名的另一门课。
   if (
+    (subject.kind === 'progress' && subject.otherNames?.some((name) => rest.includes(name))) ||
     plan.names?.some(({ course, task }) =>
       [course, task].some((term) => term && rest.includes(term) && !subject.title.includes(term)),
     )

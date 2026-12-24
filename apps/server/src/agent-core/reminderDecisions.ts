@@ -365,10 +365,12 @@ export async function readReminderDecision(
   const result = matchCurrent(plan, reading.parts, reading.rest, first.current, second.current)
   if (!result) return
   // 已核实余文只涉及当前事项。按序写进度之前仍要暂缓这一份，其他项遵守各自的复核。
-  if (result.proposal || result.disputedProgress)
+  if (result.proposal || result.disputedProgress) {
+    const progress =
+      result.subject.kind === 'progress' ? (result.subject.adjacent ?? plan.focus) : null
     for (const [i, check] of review.checks.entries())
-      if (check.decision === '等待' && !check.clarify && i + 1 !== plan.focus)
-        check.decision = '照旧'
+      if (check.decision === '等待' && !check.clarify && i + 1 !== progress) check.decision = '照旧'
+  }
   return { ...review, shared: result }
 }
 

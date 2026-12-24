@@ -134,6 +134,7 @@ export const answer: Ask = async (_, input) => {
   if (d.选项) return choose()
   const text = d.本人原话 ?? d.原话 ?? d.本人这次说
   const goal = text === pause || text === '今晚先别提毕业短片了。'
+  const sent = text === '交了。'
   if (!d.约定 && !d.提醒清单)
     return {
       scope: 'current',
@@ -148,13 +149,13 @@ export const answer: Ask = async (_, input) => {
           }
         : text === retold
           ? { kind: 'none' }
-          : { kind: 'report', status: 'finished' },
+          : { kind: 'report', status: sent ? 'submitted' : 'finished' },
     }
   const current = goal
     ? { kind: '今天不提', quote: text, rangeQuote: '今晚' }
     : text === mixed
       ? action
-      : { kind: text === retold ? '无动作' : '做完', quote: text }
+      : { kind: text === retold ? '无动作' : sent ? '已交' : '做完', quote: text }
   const reminders = d.约定
     ? {
         parts: [

@@ -110,6 +110,7 @@ type Incoming = {
   quoted?: { matterId: string; text: string }
 }
 export type Receipt = Incoming & {
+  progressQuestion?: { at: number; subject: NonNullable<Incoming['progressAtArrival']> }
   reminderOptions?: Target[]
   confirmedAt?: number
   controls?: Control[]
@@ -168,10 +169,33 @@ function existing(book: Book, turn: Turn) {
 }
 
 // 明确回复哪次询问由站内记录核对，不能由客户端提供引文或模型猜测。
-function quotedQuestion(book: Book, turn: Turn, now: number) {
+function quotedQuestion(book: Book, turn: Turn, now: number, together: boolean) {
   const id = turn.replyToCheckIn
+  const origin = id === undefined ? book.receipts.at(-1) : receiptFor(book, id)
+  const question = origin?.progressQuestion
+  if (together && question && origin.outcome.kind === 'clarify') {
+    const quote = { matterId: question.subject.item.id, text: origin.outcome.reply }
+    // 直接接话只认收件前紧邻的同日追问。明确引用可以跨过插话，不能跨过作业变化。
+    const adjacent =
+      !book.inbox.length &&
+      !book.ahead?.length &&
+      !turn.focus &&
+      !turn.replyToSignal &&
+      !turn.replyToTiming &&
+      !book.preparations?.some((p) => p.step.kind !== 'end') &&
+      origin.contactCount === book.state.contacts.length &&
+      now < (origin.reminderPlan?.dayEnd ?? 0)
+    if (
+      (id !== undefined || adjacent) &&
+      turn.conversation?.trim() &&
+      turn.conversation === origin.turn.conversation &&
+      question.at <= now &&
+      (!turn.focus || turn.focus === quote.matterId) &&
+      isDeepStrictEqual(question.subject, progressSubject(book.facts, turn, quote))
+    )
+      return quote
+  }
   if (id === undefined) return
-  const origin = receiptFor(book, id)
   const sent = book.state.contacts.find((c) => c.checkIn === id && c.at <= now)
   if (
     !turn.conversation?.trim() ||
@@ -186,7 +210,7 @@ function quotedQuestion(book: Book, turn: Turn, now: number) {
   return { matterId: sent.subjects[0]!.id, text: sent.text }
 }
 
-function statement({ turn, quoted }: Incoming) {
+function statement(turn: Turn, quoted?: Incoming['quoted']) {
   const { id, text, focus, conversation } = turn
   if (quoted) return { id, text, focus: quoted.matterId, quoted: quoted.text }
   return { id, text, ...(conversation && { conversation }), ...(focus && { focus }) }
@@ -454,7 +478,7 @@ async function enqueue(store: Store, turn: Turn, now: number, protocol: Protocol
         !timing)
     )
       throw new Error('无法核对所回复的邀请问题')
-    const quoted = quotedQuestion(book, turn, now)
+    const quoted = quotedQuestion(book, turn, now, protocol === 'together')
     const signal = turn.replyToSignal ?? adjacentSignal(book, turn, now)
     const preparations = book.preparations
       ?.filter((p) => p.step.kind !== 'end')
@@ -499,7 +523,7 @@ async function enqueue(store: Store, turn: Turn, now: number, protocol: Protocol
             targets,
             signal
               ? signalFocus(book, signal, now)
-              : timing
+              : timing || (quoted && turn.replyToCheckIn === undefined)
                 ? null
                 : (quoted?.matterId ?? turn.focus),
           )
@@ -548,7 +572,10 @@ async function understandTurn(
   const sameConversation =
     !first.quoted && !!turn.conversation?.trim() && last?.turn.conversation === turn.conversation
   const previous =
-    sameConversation && last.matterId && last.contactCount === contactCount
+    sameConversation &&
+    !last.progressQuestion &&
+    last.matterId &&
+    last.contactCount === contactCount
       ? {
           ...(last.outcome.kind === 'timing' &&
             last.outcome.rule &&
@@ -576,7 +603,13 @@ async function understandTurn(
   if (!pending && !previous && independentStatement(before, first))
     return { answer: '', outcome: { kind: 'none', reply: '' } }
   let controls: Control[] | undefined
-  const request = statement({ ...first, turn })
+  const shared = first.reminderPlan?.shared
+  // 紧邻追问只补足这次自报的对象。换话题或另有交代时仍从普通对话理解。
+  const quoted =
+    turn.replyToCheckIn !== undefined || !shared || shared.proposal || shared.disputedProgress
+      ? first.quoted
+      : undefined
+  const request = statement(turn, quoted)
   const draft =
     !pending && !before.preparations?.some((p) => p.hold)
       ? currentReading(reading, before, first.turn.text)
@@ -650,8 +683,14 @@ async function understandTurn(
       outcome: { kind: 'none', reply: '' },
     }
   }
-  const shared = first.reminderPlan?.shared
-  if (shared?.disputedProgress && first.quoted)
+  if (shared?.disputedProgress && first.quoted) {
+    if (
+      !isDeepStrictEqual(first.progressAtArrival, progressSubject(before.facts, turn, first.quoted))
+    )
+      return {
+        answer: '',
+        outcome: { kind: 'clarify', reply: '这期间作业变了，还没记下进度。现在做到哪一步了？' },
+      }
     return {
       answer: '',
       matterId: first.quoted.matterId,
@@ -660,6 +699,7 @@ async function understandTurn(
         reply: '还没记下「' + shared.subject.title + '」的进度。是做完了，还是已经提交了？',
       },
     }
+  }
   if (shared?.proposal && !isDeepStrictEqual(shared.subject, sharedSubject(before, first)))
     return {
       answer: '',
@@ -1005,7 +1045,14 @@ export async function handleIncoming(
   // 资料更新期间只复用完全相同的模型输入，指向、权限和最终动作仍从最新记录重新计算。
   const answers = new Map<string, unknown>()
   const decision: Awaited<ReturnType<typeof understandTurn>> = early
-    ? await interpret(before.facts, before.prefs, first.at, statement(first), ask, [])
+    ? await interpret(
+        before.facts,
+        before.prefs,
+        first.at,
+        statement(first.turn, first.quoted),
+        ask,
+        [],
+      )
     : await understandTurn(
         before,
         first,
@@ -1133,6 +1180,12 @@ export async function handleIncoming(
     const specific = asking?.length && (outcome === unclear || (outcome.kind === 'none' && !answer))
     const receipt: Receipt = {
       ...book.inbox[index]!,
+      ...(first.reminderPlan?.shared?.disputedProgress &&
+        first.progressAtArrival &&
+        decision.matterId &&
+        outcome.kind === 'clarify' && {
+          progressQuestion: { at: now, subject: first.progressAtArrival },
+        }),
       ...(superseded && alerts && { alerts }),
       ...(numbered &&
         asking?.length && {
@@ -1397,7 +1450,7 @@ export function waitingFor(book: Book) {
   return book.inbox.map((entry) => ({
     ids: entry.signal
       ? new Set(book.facts.signals?.find((s) => s.key === entry.signal)?.options.map((o) => o.id))
-      : pendingScope(book, entry.turn.text, statement(entry).focus),
+      : pendingScope(book, entry.turn.text, entry.quoted?.matterId ?? entry.turn.focus),
     at: entry.at,
     entry,
   }))

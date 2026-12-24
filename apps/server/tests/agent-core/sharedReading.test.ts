@@ -1,15 +1,18 @@
 import { expect, it, vi } from 'vitest'
 
-import { receiveTogether, resume, resumeContacts } from '../../src/agent-core/durable'
+import { receiveTogether, resume, resumeContacts, wake } from '../../src/agent-core/durable'
 import { changeReminders, inboxStatus } from '../../src/agent-core/handoff'
 import { ModelUnavailable } from '../../src/agent-core/responsibilities'
 import { serviceReady, work } from '../../src/agent-core/worker'
 import { evening, memory } from './direct'
+import { coverage, feed } from './evidence'
+import { at } from './week'
 import { owner } from './mixedWeek'
 import { say } from './openConversation'
 import { saved } from './recovery'
-import { ids } from './reminderClarification'
+import { courses, ids } from './reminderClarification'
 import { score } from './score'
+import { move } from './sharedDays'
 import {
   checkedIn,
   invited,
@@ -61,7 +64,7 @@ it('分段和复核都看到同一条完整原话与真实询问，后者没有�
   expect(receipt.reminderPlan).not.toHaveProperty('shared')
 })
 
-it('两次只在做完还是已交上有分歧，独立确认的撤回仍然生效', async () => {
+async function disputed() {
   const s = await checkedIn()
   const r = await receiveTogether(s, reply(mixed), now, async (system, input) => {
     const value = await answer(system, input)
@@ -73,7 +76,157 @@ it('两次只在做完还是已交上有分歧，独立确认的撤回仍然生�
   const b = await saved(s)
   expect(b.facts.progress ?? []).toEqual([])
   expect(b.facts.stoppedSubmissions).toMatchObject([{ matterId: ids[0] }])
-  expect(await reschedule(s)).toEqual([2])
+  return memory(JSON.parse(JSON.stringify(b)))
+}
+
+it('两次只在做完还是已交上有分歧，独立确认的撤回仍然生效', async () => {
+  expect(await reschedule(await disputed())).toEqual([2])
+})
+
+it.each(['交了。', '做完了，还没提交。'])(
+  '重启后直接回答进度追问，区分提交和完工 %s',
+  async (text) => {
+    const s = await disputed()
+    const ask = vi.fn(answer)
+    const r = await receiveTogether(s, say(text, 'fix'), now + 1, ask)
+    const submitted = text === '交了。'
+    expect(r.requests).toBe(2)
+    const b = await saved(s)
+    const outcome = b.receipts[1]!.outcome
+    expect(outcome.kind).toBe('clarify')
+    for (const [, input] of ask.mock.calls)
+      expect(JSON.parse(input).当前事项).toEqual({
+        作业: '生态学 · 观鸟记录',
+        本人回复的询问: 'reply' in outcome ? outcome.reply : '',
+      })
+    expect(b.facts.progress).toMatchObject([
+      { matterId: ids[1], status: submitted ? 'submitted' : 'finished' },
+    ])
+    expect(b.facts.stoppedSubmissions).toMatchObject([{ matterId: ids[0] }])
+    // 已交不再催上传，有新的改期仍须告知。
+    await feed(
+      s,
+      {
+        ...coverage,
+        courseId: courses[1]!.courseId,
+        revision: 2,
+        read: null,
+        reminder: { original: '提前两小时提醒我提交', lead: 120 },
+      },
+      now + 1,
+    )
+    expect(await reschedule(s)).toEqual([2])
+    const message = await wake(s, owner, at(3, 16))
+    if (submitted) expect(message).toBeUndefined()
+    else expect(message).toContain('留出上传')
+  },
+)
+
+it('另一门同名作业改期后不猜短答。引用原追问则仍能接回生态学', async () => {
+  const s = await disputed()
+  await move(s, now + 1, [2])
+  expect(await wake(s, owner, now + 1)).toContain('动物学')
+  const r = await receiveTogether(s, say('交了。', 'short'), now + 1, answer)
+  expect(r.outcome.kind).toBe('clarify')
+  expect((await saved(s)).facts.progress ?? []).toEqual([])
+  const turn = { ...say('交了。', 'fix'), replyToCheckIn: 'change' }
+  const fixed = await receiveTogether(s, turn, now + 1, answer)
+  expect(fixed.requests).toBe(2)
+  expect((await saved(s)).facts.progress).toMatchObject([{ matterId: ids[1], status: 'submitted' }])
+  expect(await receiveTogether(s, turn, now + 1, outage)).toEqual(fixed)
+  await expect(receiveTogether(s, { ...turn, id: 'again' }, now + 1, answer)).rejects.toThrow(
+    '无法核对',
+  )
+})
+
+it('紧邻追问只补足进度，未点名的停联即使两次都猜中同一编号也要问清', async () => {
+  const s = await disputed()
+  const text = '交了，别再提醒我了。'
+  const r = await receiveTogether(s, say(text, 'fix'), now + 1, async (_, input) => {
+    const data = JSON.parse(input)
+    expect(data.当前作业).toBeNull()
+    return {
+      current: { kind: '已交', quote: '交了，' },
+      reminders: data.约定
+        ? {
+            parts: [
+              { quote: '交了，', voice: '其他交代' },
+              { ...stopPart, quote: '别再提醒我了。' },
+            ],
+          }
+        : {
+            items: [
+              { id: 1, effect: '停止' },
+              { id: 2, effect: '无变更' },
+            ],
+          },
+    }
+  })
+  const b = await saved(s)
+  expect(r.outcome.kind).toBe('report')
+  expect(b.facts.progress).toMatchObject([{ matterId: ids[1], status: 'submitted' }])
+  expect(b.facts.stoppedSubmissions).toMatchObject([{ matterId: ids[0] }])
+  expect(b.facts.reminderQuestions?.map((q) => q.matterId)).toEqual(ids.slice(1))
+})
+
+it('隔天的短答不能直接沿用昨天的进度追问', async () => {
+  const s = await disputed()
+  const r = await receiveTogether(s, say('交了。', 'fix'), at(3, 8), answer)
+  expect(r.outcome.kind).toBe('clarify')
+  expect((await saved(s)).facts.progress ?? []).toEqual([])
+})
+
+it('追问之后另起话题时不把新任务套回旧问题', async () => {
+  const s = await disputed()
+  const turn = say('动物学 · 观鸟记录我交了。', 'fix')
+  const r = await receiveTogether(s, turn, now + 1, async (system, input) => {
+    if (JSON.parse(input).本人这次说)
+      return { scope: 'current', date: false, follow: { kind: 'report', status: 'submitted' } }
+    const data = await answer(system, input)
+    return { ...(data as object), current: { kind: '另办' } }
+  })
+  expect(r.outcome.kind).toBe('report')
+  expect((await saved(s)).facts.progress).toMatchObject([{ matterId: ids[2], status: 'submitted' }])
+})
+
+it('模型两次都把已停联作业的进度错给被追问的课，收件保留待核', async () => {
+  const s = await disputed()
+  const text = '建筑史的古建调研交了。'
+  await receiveTogether(s, say(text, 'fix'), now + 1, async (system, input) => ({
+    ...((await answer(system, input)) as object),
+    current: { kind: '已交', quote: text },
+  }))
+  const b = await saved(s)
+  expect(b.inbox[0]?.turn.text).toBe(text)
+  expect(b.facts.progress ?? []).toEqual([])
+  expect(b.facts.stoppedSubmissions).toMatchObject([{ matterId: ids[0] }])
+})
+
+it.each(['换会话', '作业改期'])('追问不能跨过%s，也不能借普通上文写入进度', async (change) => {
+  const s = await disputed()
+  if (change === '作业改期') await move(s, now + 1, [1])
+  const turn = { ...say('交了。', 'fix'), conversation: change === '换会话' ? 'other' : 'main' }
+  const ask = vi.fn(answer)
+  await expect(
+    receiveTogether(s, { ...turn, replyToCheckIn: 'change' }, now + 1, ask),
+  ).rejects.toThrow('无法核对')
+  expect(ask).not.toHaveBeenCalled()
+  const r = await receiveTogether(s, turn, now + 1, ask)
+  expect(r.outcome.kind).toBe('clarify')
+  expect((await saved(s)).facts.progress ?? []).toEqual([])
+})
+
+it.each([1, 2])('答复追问后中断，收件后第 %i 门观鸟课改期', async (index) => {
+  const s = await disputed()
+  await receiveTogether(s, say('交了。', 'fix'), now + 1, outage)
+  await move(s, now + 2, [index])
+  await wake(s, owner, now + 2)
+  const restarted = memory(JSON.parse(JSON.stringify(await saved(s))))
+  const r = await resume(restarted, owner, now + 2, answer)
+  expect(r?.outcome.kind).toBe(index === 1 ? 'clarify' : 'report')
+  expect((await saved(restarted)).facts.progress ?? []).toMatchObject(
+    index === 1 ? [] : [{ matterId: ids[1], status: 'submitted' }],
+  )
 })
 
 it('提醒复核发现漏掉的后半句时，不能在自报后自动恢复该项', async () => {
