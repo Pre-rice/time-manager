@@ -1,6 +1,6 @@
 import type { Ask } from '../../src/agent-core/agreements'
 import { type Book, type Store, receive, wake, wakeAt } from '../../src/agent-core/durable'
-import { workAt } from '../../src/agent-core/worker'
+import { waitingServices, workAt } from '../../src/agent-core/worker'
 import { initial } from '../../src/agent-core/review'
 import { at, week } from './week'
 import { paper } from './priorities'
@@ -61,6 +61,9 @@ export function memory(data = fresh()): Store {
     },
     async pending() {
       return data.inbox.length ? [data.facts.owner] : []
+    },
+    async outages() {
+      return waitingServices(data).map((service) => ({ owner: data.facts.owner, service }))
     },
   }
 }

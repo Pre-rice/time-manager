@@ -2,6 +2,7 @@ import { checkpoint } from './checkpoint'
 import { resumeContacts, resume, wake } from '../../src/agent-core/durable'
 import { work, serviceReady } from '../../src/agent-core/worker'
 import { runWorker } from '../../src/agent-core/scanner'
+import { pollOutages } from '../../src/agent-core/continuous'
 import { accept } from './direct'
 import { correction as contactChange, later } from './recovery'
 import { response } from './evidence'
@@ -11,7 +12,7 @@ import type { Ask } from '../../src/agent-core/agreements'
 import type { Query } from '../../src/agent-core/evidence'
 
 // 在新进程里只有数据库和当前时间。不得把原来的账号、定时器或消息内容传给工作进程。
-const { pool, store } = checkpoint(process.argv[2]!)
+const { pool, store, status } = checkpoint(process.argv[2]!)
 const now = Number(process.argv[3])
 async function scan() {
   const events: string[] = []
@@ -121,7 +122,20 @@ async function replay() {
 }
 
 try {
-  if (process.argv[4] === 'ready') {
+  if (process.argv[4] === 'monitor') {
+    const events: string[] = []
+    await pollOutages(store, {
+      concurrency: 2,
+      timeoutMs: 3000,
+      status,
+      clock: () => now,
+      notify: () => events.push('登记'),
+      failed: (_, error) => {
+        throw error
+      },
+    })
+    console.log(JSON.stringify(events))
+  } else if (process.argv[4] === 'ready') {
     for (const owner of await store.pending()) {
       if (await serviceReady(store, owner, 'flash', 1, now))
         await pool.query("select pg_notify($1, '')", [process.argv[2]])

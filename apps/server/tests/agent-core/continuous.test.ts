@@ -1,6 +1,8 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { startWorker } from '../../src/agent-core/continuous'
 import { receive, type Store } from '../../src/agent-core/durable'
+import { ModelUnavailable } from '../../src/agent-core/responsibilities'
+import { work } from '../../src/agent-core/worker'
 import { accept, evening, fresh, memory, message, monday } from './direct'
 import { assessment, blank, coverage, feed, response, sample, task } from './evidence'
 
@@ -29,8 +31,65 @@ function accounts(all: Record<string, Store>): Store {
     async pending() {
       return (await Promise.all(Object.values(all).map((s) => s.pending()))).flat()
     },
+    async outages() {
+      return (await Promise.all(Object.values(all).map((s) => s.outages()))).flat()
+    },
   }
 }
+
+it('监测索引报错、查状态卡住，其他账号照常履约，取消后不接纳迟到状态', async () => {
+  const all: Record<string, Store> = { [owner]: memory() }
+  await receive(all[owner]!, message, monday, async () => accept)
+  const down = async () => {
+    throw new ModelUnavailable('flash', 1)
+  }
+  for (const id of ['slow', 'ready']) {
+    const s = memory(fresh(id))
+    all[id] = s
+    await receive(s, { ...message, owner: id }, monday, down)
+    for (const t of [monday + 1, monday + 5]) await work(s, id, t, down)
+  }
+  const s = accounts(all)
+  const opts = options()
+  const error = Error('索引中断')
+  const outages = vi.fn(s.outages).mockRejectedValueOnce(error)
+  const aborted = vi.fn()
+  const calls: string[] = []
+  at((evening - 1) * 60000)
+  const worker = startWorker(
+    { ...s, outages },
+    {
+      ...opts,
+      status: async (id, service, signal) => {
+        calls.push(id)
+        if (id === 'slow') {
+          signal.addEventListener('abort', aborted)
+          await new Promise((resolve) => setTimeout(resolve, 45000))
+        }
+        return { owner: id, service, epoch: 1, at: evening }
+      },
+    },
+  )
+  await vi.advanceTimersByTimeAsync(1)
+  for (let i = 0; i < 50; i++) worker.notify()
+  await vi.advanceTimersByTimeAsync(59998)
+  expect(opts.scanFailed.mock.calls).toEqual([['outages', error]])
+  expect(outages).toHaveBeenCalledOnce()
+  await vi.advanceTimersByTimeAsync(100)
+  expect(calls).toEqual(['slow'])
+  expect(opts.result.mock.calls.map(([r]) => r.owner)).toEqual([owner])
+  await vi.advanceTimersByTimeAsync(46000)
+  await worker.stop()
+  expect(aborted).toHaveBeenCalledOnce()
+  expect(calls).toEqual(['slow', 'ready'])
+  expect(opts.failed.mock.calls).toEqual([
+    ['slow', expect.objectContaining({ message: '后台服务响应超时' })],
+  ])
+  expect((await s.load('slow')).book.modelReady).toBeUndefined()
+  expect((await s.load('ready')).book.receipts).toHaveLength(1)
+  expect(outages).toHaveBeenCalledTimes(2)
+  expect(vi.getTimerCount()).toBe(0)
+})
 
 it('二十人同一分钟要问，空出位置就接下一人，不等下一次定时检查', async () => {
   const all: Record<string, Store> = {}

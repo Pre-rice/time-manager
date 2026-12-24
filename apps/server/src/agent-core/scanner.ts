@@ -51,6 +51,7 @@ export async function runWorker(store: Store, runtime: Runtime) {
               load: (id) => store.load(id),
               due: (...args) => store.due(...args),
               pending: () => store.pending(),
+              outages: () => store.outages(),
               async save(id, revision, book) {
                 const saved = await store.save(id, revision, book)
                 if (saved) next = workAt(book)

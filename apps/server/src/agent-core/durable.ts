@@ -144,6 +144,7 @@ export type Store = {
   save(owner: string, revision: number, book: Book): Promise<boolean>
   due(now: number, scope?: 'wake' | 'work', versions?: Map<string, number>): Promise<string[]>
   pending(): Promise<string[]>
+  outages(): Promise<{ owner: string; service: string }[]>
 }
 
 export async function read(store: Store, owner: string, now: number) {

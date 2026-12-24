@@ -13,7 +13,7 @@ import { courses, ids } from './reminderClarification'
 import { mixed } from './sharedReading'
 import { at } from './week'
 
-async function setup() {
+export async function setup() {
   const b = await project(owner)
   b.facts.windows = [late, tomorrow].map((start) => ({ start, end: start + 60 }))
   b.facts.matters = b.facts.matters.filter((m) => m.id === 'film')

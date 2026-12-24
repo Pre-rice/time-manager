@@ -285,6 +285,35 @@ describe.skipIf(!local)('隔离库的约定、唤醒与回执', () => {
     // 本组共用隔离表，收尾后不让另一个账号进入后面的手动恢复实验。
     await receive(store, { ...message, owner: 'offline' }, evening + 100, async () => accept)
   }, 20000)
+  it('监测记录已落库但未通知，两个新进程只登记一次，再重启只办理一次', async () => {
+    const { store } = db
+    const owner = 'monitor'
+    const service = 'flash'
+    const down = async () => {
+      throw new ModelUnavailable(service, 4)
+    }
+    await db.seed(fresh(owner))
+    await receive(store, { ...message, owner }, monday, down)
+    for (const offset of [1, 5]) await work(store, owner, monday + offset, down)
+    const at = monday + 8
+    const now = at + 10
+    const before = await store.load(owner)
+    await db.observe({ owner, service, epoch: 4, at })
+    expect(await store.load(owner)).toEqual(before)
+    expect(await store.due(now, 'work')).toEqual([])
+    expect(await store.outages()).toEqual([{ owner, service }])
+    const race = async (mode: string) =>
+      (await Promise.all([restart(now, mode), restart(now, mode)])).flat()
+    expect(await race('monitor')).toEqual(['登记'])
+    const after = await store.load(owner)
+    expect(after.revision).toBe(before.revision + 1)
+    expect(after.book.modelReady).toEqual([{ service, epoch: 4, at }])
+    expect(await store.outages()).toEqual([])
+    expect(await store.due(now, 'work')).toEqual([owner])
+    expect(await race('work')).toEqual(['恢复询问 ' + owner])
+    expect((await store.load(owner)).book.receipts.map((r) => r.requests)).toEqual([4])
+    expect(await restart(evening, 'work')).toEqual(['「期末论文」做完了吗？'])
+  }, 20000)
   it('额度用尽时数据库索引只在下一分钟开放恢复，重启的两个进程不能重复消费', async () => {
     const owner = 'limited'
     const { store } = db

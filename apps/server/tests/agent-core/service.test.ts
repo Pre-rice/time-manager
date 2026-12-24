@@ -1,5 +1,6 @@
 import { expect, it, vi } from 'vitest'
 import type { Ask } from '../../src/agent-core/agreements'
+import { pollOutages } from '../../src/agent-core/continuous'
 import { receive, resume, type Store } from '../../src/agent-core/durable'
 import { confirmReminders, inboxStatus } from '../../src/agent-core/handoff'
 import { ModelUnavailable, requestLimit } from '../../src/agent-core/responsibilities'
@@ -22,6 +23,74 @@ async function blocked(ask: Ask = down) {
   expect(workAt(await saved(store))).toBeNull()
   return store
 }
+
+it('只有可信状态与故障相符时才登记，旧快照不能借扫描时间恢复，新故障也不能提前放行', async () => {
+  const store = await blocked()
+  const item = { owner, service: 'flash', epoch: 2, at: now }
+  let minute = now
+  const failed = vi.fn()
+  const notify = vi.fn()
+  const poll = (status: typeof item) =>
+    pollOutages(store, {
+      concurrency: 1,
+      timeoutMs: 3000,
+      clock: () => minute,
+      failed,
+      notify,
+      status: async () => status,
+    })
+  const before = await store.load(owner)
+  for (const change of [
+    { owner: 'other' },
+    { service: 'other' },
+    { epoch: 0 },
+    { at: now + 3 },
+    { epoch: 1 },
+    { at: now - 1 },
+  ])
+    await poll({ ...item, ...change })
+  expect(failed).toHaveBeenCalledTimes(4)
+  expect(notify).not.toHaveBeenCalled()
+  expect(await store.load(owner)).toEqual(before)
+  await poll(item)
+  await work(store, owner, now + 1, async () => {
+    throw new ModelUnavailable('flash', 3)
+  })
+  minute = now + 2
+  await poll(item)
+  expect(await store.outages()).toEqual([{ owner, service: 'flash' }])
+  expect(await store.due(now + 2, 'work')).toEqual([])
+  expect(notify).toHaveBeenCalledOnce()
+  await poll({ ...item, epoch: 3, at: now + 1 })
+  expect(await store.due(now + 2, 'work')).toEqual([owner])
+  expect(await store.outages()).toEqual([])
+  expect(notify).toHaveBeenCalledTimes(2)
+})
+
+it('查询中本人已重办，迟到的恢复状态不改写其他待办，也不产生新机会', async () => {
+  const store = await blocked()
+  const failed = vi.fn()
+  const notify = vi.fn()
+  await pollOutages(store, {
+    concurrency: 1,
+    timeoutMs: 3000,
+    clock: () => now,
+    failed,
+    notify,
+    status: async () => {
+      await resume(store, owner, now, async () => accept)
+      await receive(store, { ...message, id: 'other', text: '明天改个时间' }, now, async () => null)
+      return { owner, service: 'flash', epoch: 2, at: now }
+    },
+  })
+  expect(failed).not.toHaveBeenCalled()
+  expect(notify).not.toHaveBeenCalled()
+  const book = await saved(store)
+  expect(book.receipts.map((r) => r.turn.id)).toEqual([message.id])
+  expect(book.inbox.map((e) => e.turn.id)).toEqual(['other'])
+  expect(book.modelReady).toBeUndefined()
+  expect(await store.outages()).toEqual([])
+})
 
 it('恢复信号不重试损坏的回答、仿造服务状态或需要本人澄清的回执', async () => {
   for (const answer of [
@@ -83,6 +152,7 @@ it('反复断线、跨日恢复仍共用上限，新故障不能用旧信号恢�
     expect(await s.due(at, 'work')).toEqual([])
   }
   expect(ask).toHaveBeenCalledTimes(requestLimit - 3)
+  expect(await s.outages()).toEqual([])
   const pending = (await inboxStatus(s, owner, now + requestLimit * 1440)).pending[0]!
   expect(pending.requestsLeft).toBe(0)
   expect(pending.issue).toContain('自动重试已停止')

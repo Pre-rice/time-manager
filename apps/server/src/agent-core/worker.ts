@@ -6,18 +6,52 @@ import { handleIncoming, read, reviewQueued, wake, wakeAt, type Store, type Book
 import { recoveryFor, requestLimit, retryAt } from './responsibilities'
 import { inboxStatus } from './handoff'
 
+export type RecoveryStatus = { owner: string; service: string; epoch: number; at: number }
+
+// 存储在写入时同步维护这个索引。扫描不需要读出每个账号的对话记录。
+export function waitingServices(book: Book) {
+  const services = new Set<string>()
+  for (const { outage, requests } of book.inbox) {
+    if (!outage || (requests ?? 0) >= requestLimit) continue
+    if (book.modelReady?.some((r) => r.service === outage.service && r.epoch >= outage.epoch))
+      continue
+    services.add(outage.service)
+  }
+  return [...services]
+}
+
 // 只由可信的服务监测端写入该账号已恢复到的故障序号。更新索引，不直接执行任何交代。
 // 通知可能先于失败回执到达，保留最后一次核验，重启时也可重放同一份状态。
 export async function serviceReady(
   store: Store,
   owner: string,
   service: string,
-  epoch: number,
+  recoveredThrough: number,
   now: number,
+  observedAt?: number,
 ) {
-  if (!service.trim() || !Number.isSafeInteger(epoch) || epoch < 1) throw Error('恢复标识无效')
+  if (!service.trim() || !Number.isSafeInteger(recoveredThrough) || recoveredThrough < 1)
+    throw Error('恢复标识无效')
+  const at = observedAt ?? now
+  if (!Number.isSafeInteger(at) || at > now) throw Error('恢复时间无效')
   for (let i = 0; i < 3; i++) {
     const { book, revision } = await read(store, owner, now)
+    // 拉取的快照只用于还在等的故障。查询期间可能已接手或再次断线。
+    let epoch = recoveredThrough
+    if (observedAt !== undefined) {
+      epoch = 0
+      for (const { outage, requests } of book.inbox) {
+        if (
+          outage?.service === service &&
+          outage.epoch <= recoveredThrough &&
+          (requests ?? 0) < requestLimit
+        ) {
+          if (outage.at > at) return false
+          epoch = Math.max(epoch, outage.epoch)
+        }
+      }
+      if (!epoch) return false
+    }
     if (
       !book.inbox.length ||
       book.modelReady?.some((r) => r.service === service && r.epoch >= epoch)
@@ -25,7 +59,7 @@ export async function serviceReady(
       return false
     book.modelReady = [
       ...(book.modelReady ?? []).filter((r) => r.service !== service),
-      { service, epoch, at: now },
+      { service, epoch, at },
     ]
     if (await store.save(owner, revision, book)) return true
   }

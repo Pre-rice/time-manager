@@ -3,7 +3,7 @@ import { drizzle } from 'drizzle-orm/node-postgres'
 import { integer, jsonb, pgTable, text, timestamp } from 'drizzle-orm/pg-core'
 import pg from 'pg'
 import { wakeAt, type Store, type Book } from '../../src/agent-core/durable'
-import { workAt } from '../../src/agent-core/worker'
+import { waitingServices, workAt, type RecoveryStatus } from '../../src/agent-core/worker'
 
 // 每次实验独占一张临时关系，表名在测试进程中随机产生。不改应用的迁移或用户资料。
 export function checkpoint(name: string) {
@@ -20,17 +20,26 @@ export function checkpoint(name: string) {
     revision: integer('revision').notNull().default(0),
     wakeAt: timestamp('wake_at', { withTimezone: true }),
     workAt: timestamp('work_at', { withTimezone: true }),
+    outages: text('outages').array().notNull(),
+    monitor: jsonb('monitor').$type<RecoveryStatus>(),
     book: jsonb('book').$type<Book>().notNull(),
   })
   const pool = new pg.Pool({ connectionString: url, max: 2 })
   const db = drizzle(pool)
   function schedule(book: Book) {
     const time = (at: number | null) => (at === null ? null : new Date(at * 60000))
-    return { wakeAt: time(wakeAt(book)), workAt: time(workAt(book)) }
+    return {
+      wakeAt: time(wakeAt(book)),
+      workAt: time(workAt(book)),
+      outages: waitingServices(book),
+    }
   }
   const store: Store = {
     async load(owner) {
-      const [row] = await db.select().from(table).where(eq(table.owner, owner))
+      const [row] = await db
+        .select({ revision: table.revision, book: table.book })
+        .from(table)
+        .where(eq(table.owner, owner))
       if (!row) throw new Error('未找到账号记录')
       return row
     },
@@ -62,11 +71,28 @@ export function checkpoint(name: string) {
         .where(sql`jsonb_array_length(${table.book}->'inbox') > 0`)
       return rows.map((r) => r.owner)
     },
+    async outages() {
+      const rows = await db
+        .select({ owner: table.owner, outages: table.outages })
+        .from(table)
+        .where(sql`cardinality(${table.outages}) > 0`)
+      return rows.flatMap(({ owner, outages }) => outages.map((service) => ({ owner, service })))
+    },
   }
   return {
     pool,
     table,
     store,
+    // 隔离实验中每个账号模拟一个服务。监测端单独写入，不更新收件、工作索引或版本。
+    observe: (monitor: RecoveryStatus) =>
+      db.update(table).set({ monitor }).where(eq(table.owner, monitor.owner)),
+    async status(owner: string, service: string) {
+      const [row] = await db
+        .select({ monitor: table.monitor })
+        .from(table)
+        .where(eq(table.owner, owner))
+      return row?.monitor?.service === service ? row.monitor : null
+    },
     seed: (book: Book) => {
       return db.insert(table).values({
         owner: book.facts.owner,
