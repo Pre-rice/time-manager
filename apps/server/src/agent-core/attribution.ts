@@ -506,6 +506,25 @@ function literalChoice(s: Signal, text: string) {
   return ordinal < 0 ? choices.find((c) => c === input) : choices[ordinal]
 }
 
+export function signalChoice(book: Book, s: Signal, text: string) {
+  const asked = book.state.contacts.some(
+    (c) => c.signal?.key === s.key && c.signal.phase === 'question',
+  )
+  return asked ? literalChoice(s, text) : labels(s).find((c) => c === text.trim())
+}
+
+// 同一条来源可能先问归属，再发警示。回复只带来源编号，不能把后来确定的归属倒填给旧问题。
+export function signalFocus(book: Book, key: string, now: number) {
+  const sent = book.state.contacts.filter((c) => c.signal?.key === key && c.at <= now)
+  const id = sent[0]?.subjects[0]?.id
+  return id &&
+    sent.every(
+      (c) => c.signal!.phase !== 'question' && c.subjects.length === 1 && c.subjects[0]!.id === id,
+    )
+    ? id
+    : null
+}
+
 // 只有同一对话中紧接问题的原样短答才省去手动引用，收件时固定所指，恢复时不重猜。
 export function adjacentSignal(book: Book, turn: Turn, now: number) {
   if (book.inbox.length || !turn.conversation) return
@@ -539,12 +558,9 @@ export async function resolveSignal(
       answer: '',
       outcome: { kind: 'clarify', reply: '原消息或候选已经变了，没有改动关联。' },
     }
-  const asked = book.state.contacts.some(
-    (c) => c.signal?.key === s.key && c.signal.phase === 'question',
-  )
   const text = turn.text
   const courses = labels(s)
-  const literal = asked ? literalChoice(s, text) : courses.find((c) => c === text.trim())
+  const literal = signalChoice(book, s, text)
   const result = literal
     ? { kind: 'select' as const, course: literal }
     : answer.safeParse(
@@ -574,7 +590,7 @@ export async function resolveSignal(
   const reply =
     choice && item
       ? '这条消息按「' + label(choice) + '」理解。' + comparison(item, s) + '我没有改动提交时间。'
-      : '这条消息不再关联作业，原有的提交提醒保留。'
+      : '这条消息不再关联作业。'
   return {
     answer: '',
     outcome: { kind: 'attribute', key: s.key, selected: choice?.id ?? null, reply },

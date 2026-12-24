@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
 import type { Ask } from './agreements'
 import type { Book } from './durable'
-import { contactTargets, missingContacts } from './submissionContact'
+import { activeReminders, missingContacts } from './submissionContact'
 import { namesIn, possibleChange } from './turnReading'
 import { matchingTerms } from './openMandates'
 
@@ -62,7 +62,7 @@ function subject(book: Book, entry: Entry) {
     book.facts.pendingTimings?.length ||
     book.facts.reminderQuestions?.length ||
     book.ahead?.length ||
-    !isDeepStrictEqual(targets, contactTargets(book, turn, entry.at)) ||
+    !isDeepStrictEqual(targets, activeReminders(book, entry.at)) ||
     text.length > 96 ||
     possibleChange.test(text) ||
     !/^[\p{L}\p{N} ]{5,}[。！!]?$/u.test(text)

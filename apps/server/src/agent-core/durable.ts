@@ -14,12 +14,12 @@ import type { Ask } from './agreements'
 import { outstanding, type Exchange } from './commitments'
 import { active, check, contactLimit, alertAt, type Snapshot, type State } from './actions'
 import { interpret, unclear, type CheckIn, type Outcome, type Preferences } from './checkIn'
-import { candidates, references, resolveReference } from './references'
+import { candidates, references, resolveReference, timingChoice } from './references'
 import { review, settle } from './review'
 import { enabled, overviewTurn, type Overview } from './overview'
 import { openMandates, remainingStatement, type Control } from './openMandates'
 import {
-  contactTargets,
+  activeReminders,
   unchangedReminders,
   missingContacts,
   sameContact,
@@ -60,6 +60,8 @@ import { nextCheck, type School } from './evidence'
 import { investigate, type Lookup } from './inquiry'
 import {
   adjacentSignal,
+  signalChoice,
+  signalFocus,
   reconcile,
   related,
   resolveSignal,
@@ -84,7 +86,7 @@ type Incoming = {
   recovery?: Recovery
   reviewRecovery?: Recovery
   outage?: { service: string; epoch: number; at: number }
-  progressAtArrival?: ReturnType<typeof namedSubmission>
+  progressAtArrival?: ReturnType<typeof progressSubject>
   targets?: Target[]
   reminderPlan?: ReminderPlan
   superseded?: (ReminderChoice & Target & { at: number })[]
@@ -404,10 +406,13 @@ function apply(book: Book, outcome: Outcome, first: Incoming, now: number, matte
   return `${about}${outcome.kind === 'move' ? '已改到' : '已安排在'} ${time(Math.max(q.start, facts.quietUntil ?? q.start))} 至 ${time(q.end).slice(-5)} 间问一次${question}${stop}${submission ? '这次不查平台。' : ''}`
 }
 
-// 本人直接点名一份作业时，保留进度所依赖的事实。依赖上下文或已有询问时仍按整版核对。
-function namedSubmission(facts: Snapshot, turn: Turn) {
-  if (turn.focus || turn.replyToCheckIn || turn.replyToSignal || turn.replyToTiming) return
-  const { named } = references(facts, turn)
+// 直接点名或明确回复已发询问时，只核对这份进度所依赖的事实。还有在办询问时仍按整版核对。
+function progressSubject(facts: Snapshot, turn: Turn, quoted?: Incoming['quoted']) {
+  if (!quoted && (turn.focus || turn.replyToCheckIn || turn.replyToSignal || turn.replyToTiming))
+    return
+  const named = quoted
+    ? facts.matters.filter((m) => m.id === quoted.matterId)
+    : references(facts, turn).named
   const item = named[0]
   if (
     named.length !== 1 ||
@@ -424,16 +429,20 @@ async function enqueue(store: Store, turn: Turn, now: number, byScope: boolean) 
     const { book, revision } = await read(store, turn.owner, now)
     const receipt = existing(book, turn)
     if (receipt || book.inbox.some((r) => r.turn.id === turn.id)) return { book, inserted: false }
-    if (turn.replyToSignal !== undefined && !related(book, turn, now))
-      throw new Error('无法核对所回复的来源消息')
+    const source = turn.replyToSignal === undefined ? undefined : related(book, turn, now)
+    if (turn.replyToSignal !== undefined && !source) throw new Error('无法核对所回复的来源消息')
+    const timing =
+      turn.replyToTiming === undefined
+        ? undefined
+        : book.facts.pendingTimings?.find(
+            (p) => p.turn === turn.replyToTiming && p.conversation === turn.conversation,
+          )
     if (
       turn.replyToTiming !== undefined &&
       (turn.replyToCheckIn !== undefined ||
         turn.focus !== undefined ||
         !turn.conversation?.trim() ||
-        !book.facts.pendingTimings?.some(
-          (p) => p.turn === turn.replyToTiming && p.conversation === turn.conversation,
-        ))
+        !timing)
     )
       throw new Error('无法核对所回复的邀请问题')
     const quoted = quotedQuestion(book, turn, now)
@@ -450,14 +459,18 @@ async function enqueue(store: Store, turn: Turn, now: number, byScope: boolean) 
         j.hold &&
         book.facts.matters.some((m) => m.id === j.matterId && m.title === turn.text.trim()),
     )
-    const available =
-      !signal && !titleAnswer && (byScope || !turn.focus) && contactTargets(book, turn, now)
-    // 当前作业只在收件时提供指向。后续它可能已提交或被本人停掉，其他约定仍须逐项办理。
-    const targets =
-      available && (!turn.focus || available.some((t) => t.matterId === turn.focus)) && available
+    // 原样选项可以直接作答。自由回复即使引用过往询问，也可能同时改变其他作业的约定。
+    const direct = signal
+      ? !source || signalChoice(book, source, turn.text)
+      : timing
+        ? timingChoice(turn, timing)
+        : !quoted && !turn.focus && titleAnswer
+    const targets = byScope
+      ? !direct && activeReminders(book, now)
+      : !signal && !quoted && !timing && !turn.focus && !titleAnswer && activeReminders(book, now)
     const unchanged = targets && !byScope && unchangedReminders(book, turn.text, targets)
     const zone = targets && byScope && createBusinessTimeZone(book.prefs.timeZone)
-    const progress = namedSubmission(book.facts, turn)
+    const progress = progressSubject(book.facts, turn, byScope ? quoted : undefined)
     // 指定事项中的提醒可能还点名了别的作业。整句按序提交，不能只办理其中的进度询问。
     const title = !signal && !targets && independentTitle(book, turn)
     book.inbox.push({
@@ -475,6 +488,11 @@ async function enqueue(store: Store, turn: Turn, now: number, byScope: boolean) 
             now,
             zone.businessDayRange(zone.businessDate(new Date(now * 60000))).end.getTime() / 60000,
             targets,
+            signal
+              ? signalFocus(book, signal, now)
+              : timing
+                ? null
+                : (quoted?.matterId ?? turn.focus),
           )
         : targets && { targets }),
       ...(unchanged && { unchanged }),
@@ -1159,13 +1177,16 @@ function applicable(
     first.version !== book.facts.version &&
     (!first.progressAtArrival ||
       first.progressAtArrival.item.id !== matterId ||
-      !isDeepStrictEqual(first.progressAtArrival, namedSubmission(book.facts, first.turn)))
+      !isDeepStrictEqual(
+        first.progressAtArrival,
+        progressSubject(book.facts, first.turn, first.quoted),
+      ))
   )
     return { kind: 'clarify', reply: '这期间记录变了，还没记下进度。现在做到哪一步了？' }
   // 两句一起等恢复时，第一句自报会改变版本。只允许后一句撤回紧邻的那份自报。
   if (outcome.kind === 'retract' && !outcome.restore && first.progressAtArrival) {
     const prior = book.receipts.at(-1)
-    const current = namedSubmission(book.facts, first.turn)
+    const current = progressSubject(book.facts, first.turn, first.quoted)
     if (
       !first.progressAtArrival.reports.length &&
       current?.reports.length === 1 &&
@@ -1255,7 +1276,7 @@ export async function restoreSubmission(
     !receipt ||
     now < receipt.at ||
     !original ||
-    !contactTargets(book, receipt.turn, now, true)?.some((c) => sameContact(c, original))
+    !activeReminders(book, now, true)?.some((c) => sameContact(c, original))
   )
     return false
   if (pending) book.facts.reminderQuestions = questions!.filter((q) => q !== pending)

@@ -28,11 +28,6 @@ export type ContactReview = Target & {
 }
 
 // 只核对本人已约定的提交提醒。来源换日期不换约定，授权换版则不能再用旧判断。
-export function contactTargets(book: Book, turn: Turn, at: number, includeStopped = false) {
-  if (turn.replyToCheckIn || turn.replyToTiming || turn.replyToSignal) return
-  return activeReminders(book, at, includeStopped)
-}
-
 export function activeReminders(book: Book, at: number, includeStopped = false) {
   if (!book.school) return
   const targets = book.facts.matters.flatMap((m) => {
@@ -115,11 +110,9 @@ type Waiting = { entry: Book['inbox'][number]; ids: Set<string> }
 // 说明给本人的范围与执行时的范围共用一次核对。多条在途消息中只要有一条暂缓就不能联系。
 export function submissionHolds(book: Book, { entry, ids }: Waiting) {
   const scoped =
-    (entry.turn.focus && !entry.reminderPlan) ||
-    entry.quoted ||
-    entry.signal ||
-    entry.turn.replyToTiming
-  const current = contactTargets(book, entry.turn, entry.at)
+    !entry.reminderPlan &&
+    (entry.turn.focus || entry.quoted || entry.signal || entry.turn.replyToTiming)
+  const current = activeReminders(book, entry.at)
   const unchanged = stillUnchanged(book, entry, current)
   const held = new Set<string>()
   for (const m of book.facts.matters) {
@@ -167,7 +160,7 @@ export function commitContacts(
 ) {
   const changes = checks.filter(changesReminder)
   if (!changes.length) return []
-  const current = contactTargets(book, turn, now)
+  const current = activeReminders(book, now)
   const asking: string[] = []
   const replies = changes
     .map((c) => {

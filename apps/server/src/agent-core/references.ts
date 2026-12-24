@@ -161,17 +161,10 @@ type Resolution = {
 }
 
 // 标题或步骤本身是对上一个选项问题的直接回答。转述、带否定的整句和随后的闲聊都不能代选。
-export function resolveReference(
-  facts: Snapshot,
-  possible: Invitation[],
-  turn: Statement,
-  now: number,
-  pending: PendingTiming,
-): Resolution | undefined {
+export function timingChoice(turn: Statement, pending: PendingTiming) {
   if (!turn.conversation?.trim() || turn.conversation !== pending.conversation || turn.focus) return
   const text = turn.text.trim().replace(/[。！]$/, '')
-  if (text === '都不是')
-    return { outcome: { kind: 'dismiss', turn: pending.turn, reply: '明白了，原来的邀请不变。' } }
+  if (text === '都不是') return 'dismiss'
   if (!pending.change) return
   const selected = pending.options.filter(
     (o, n) =>
@@ -179,7 +172,20 @@ export function resolveReference(
       text === o.step ||
       (pending.options.length > 1 && pending.options.length <= 4 && String(n + 1) === text),
   )
-  if (!selected.length) return
+  return selected.length ? selected : undefined
+}
+
+export function resolveReference(
+  facts: Snapshot,
+  possible: Invitation[],
+  turn: Statement,
+  now: number,
+  pending: PendingTiming,
+): Resolution | undefined {
+  const selected = timingChoice(turn, pending)
+  if (selected === 'dismiss')
+    return { outcome: { kind: 'dismiss', turn: pending.turn, reply: '明白了，原来的邀请不变。' } }
+  if (!selected || !pending.change) return
   if (selected.length !== 1)
     return {
       outcome: {

@@ -16,7 +16,6 @@ import {
 import { recoveryFor, completeTurn, requestLimit } from './responsibilities'
 import { pendingScope, offersStopReading } from './turnReading'
 import {
-  contactTargets,
   activeReminders,
   missingContacts,
   submissionHolds,
@@ -105,7 +104,6 @@ function describe({ book, revision }: Edition, now: number) {
       }))
     const holds = submissionHolds(book, { ids, entry: e })
     const { held } = holds
-    const current = contactTargets(book, e.turn, now)
     const unchanged = holds.unchanged.filter((t) => active.has(t.matterId))
     const submissions = facts.matters
       .filter(
@@ -139,8 +137,8 @@ function describe({ book, revision }: Edition, now: number) {
     ) {
       const replaced = (t: Target) => e.superseded?.some((o) => sameContact(t, o))
       const targets = e.targets.filter((t) => !replaced(t))
-      const remaining = current?.filter((t) => !replaced(t)) ?? []
-      const all = e.superseded && contactTargets(book, e.turn, now, true)
+      const remaining = reminders.filter((t) => !replaced(t))
+      const all = e.superseded && activeReminders(book, now, true)
       if (
         targets.length === remaining.length &&
         remaining.every((t) => targets.some((o) => sameContact(t, o))) &&
@@ -152,7 +150,7 @@ function describe({ book, revision }: Edition, now: number) {
     if (blocked) {
       const stop = !index && reading(book, e)
       if (stop) choices.push({ ...base, ...stop })
-      for (const target of current ?? []) {
+      for (const target of reminders) {
         if (
           !e.targets?.some((t) => sameContact(t, target)) ||
           (!held.has(target.matterId) && !unchanged.some((t) => sameContact(t, target)))

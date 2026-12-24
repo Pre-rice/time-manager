@@ -29,8 +29,9 @@ type Decision = z.infer<typeof decision>
 export type ReminderPlan = {
   dayEnd: number
   rest?: string
-  focus?: number
-  names?: { course: string; task: string }[]
+  // 无字段表示主对话，null 表示有上下文，但不能据此确定清单中的一项。
+  focus?: number | null
+  names?: { course: string; task: string; sharedTitle?: true }[]
   question?: { turn: string; count: number }
 }
 
@@ -42,12 +43,13 @@ export function planReminders(
   at: number,
   dayEnd: number,
   targets: Target[],
+  context: string | null | undefined,
 ) {
   const last = book.receipts.at(-1)
   const options = last?.reminderOptions
   let question: ReminderPlan['question']
   if (
-    !turn.focus &&
+    context === undefined &&
     options?.length &&
     last &&
     turn.conversation?.trim() &&
@@ -66,14 +68,28 @@ export function planReminders(
     question = { turn: last.turn.id, count: options.length }
     targets = [...options, ...targets.filter((t) => !options.some((o) => sameContact(o, t)))]
   }
+  // 同名作业即使已停联或已交，仍可能是本人说的那一份。保留收件时的歧义，不给它新增提醒。
+  const tasks = new Map(book.school?.tasks.map((s) => [matterId(s), s]))
+  const active = new Set(targets.map((t) => t.matterId))
+  const outside = new Set<string>()
+  for (const [id, task] of tasks) if (!active.has(id)) outside.add(task.title)
   const names = targets.map((t) => {
-    const task = book.school?.tasks.find((s) => matterId(s) === t.matterId)
-    return { course: task?.course ?? '', task: task?.title ?? t.title }
+    const task = tasks.get(t.matterId)
+    return {
+      course: task?.course ?? '',
+      task: task?.title ?? t.title,
+      ...(task && outside.has(task.title) && { sharedTitle: true as const }),
+    }
   })
-  const focus = turn.focus && targets.findIndex((t) => t.matterId === turn.focus) + 1
+  const focus = targets.findIndex((t) => t.matterId === context) + 1 || null
   return {
     targets,
-    reminderPlan: { dayEnd, names, ...(focus && { focus }), ...(question && { question }) },
+    reminderPlan: {
+      dayEnd,
+      names,
+      ...(context !== undefined && { focus }),
+      ...(question && { question }),
+    },
   }
 }
 
@@ -211,7 +227,11 @@ function unresolvedNames(plan: ReminderPlan, parts: ReminderPart[]) {
       continue
     }
     // 当前事项可补足省略和同名，不能扩大到整组，也不能压过明确点名的另一门。
-    if (plan.focus && !named.length) {
+    if (plan.focus !== undefined && !named.length) {
+      if (plan.focus === null) {
+        for (const i of names.keys()) uncertain.add(i)
+        continue
+      }
       if (scope?.length === 1 && scope[0] === plan.focus) continue
       if (names.length > 1) {
         uncertain.add(plan.focus - 1)
@@ -233,7 +253,10 @@ function unresolvedNames(plan: ReminderPlan, parts: ReminderPart[]) {
         const matches = names.flatMap((n, j) =>
           (!course || n.course === name.course) && (!task || n.task === name.task) ? [j] : [],
         )
-        if (matches.length > 1 && !(scope?.length === 1 && id === plan.focus))
+        if (
+          (matches.length > 1 || (name.sharedTitle && !course)) &&
+          !(scope?.length === 1 && id === plan.focus)
+        )
           for (const j of matches) uncertain.add(j)
         continue
       }
@@ -317,8 +340,10 @@ export async function readReminderDecision(
   const context = question
     ? followUp
     : plan.focus
-      ? '\n当前作业是本人打开的作业编号。省略称呼或同名时可据此判断“这份”。明确点名其他作业时按原话，不把当前作业解读为全部。'
-      : ''
+      ? '\n当前作业是本人打开的作业或所回复的消息明确指向的作业编号。省略称呼或同名时可据此判断“这份”。明确点名其他作业时按原话，不把当前作业解读为全部。'
+      : plan.focus === null
+        ? '\n本人在回复其他问题或谈论另一事项，无法据此确定清单里的某份作业。不要把省略的称呼解释成清单编号或全部。'
+        : ''
   const reading = parse(
     text,
     targets.length,
@@ -358,7 +383,7 @@ export async function readReminderBatch(
   plan: ReminderPlan,
   ask: (systems: [string, string], input: string) => Promise<unknown>,
 ) {
-  if (plan.question || plan.focus) return
+  if (plan.question || plan.focus !== undefined) return
   const input = JSON.stringify({
     约定: numbered(targets),
     消息: texts.map((text, i) => ({ index: i + 1, text })),
