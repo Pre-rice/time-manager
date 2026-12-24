@@ -43,6 +43,7 @@ import { outages } from './restored'
 import { intentReview } from './intentReview'
 import { reminderExperiments } from './reminderCases'
 import { reminderRoster } from './reminderRoster'
+import { readingScope, readingTogether } from './sharedReading'
 import { reminderClarification } from './reminderClarification'
 import { independentChecks, questionJourneys, questionTransfer } from './independent'
 
@@ -53,6 +54,8 @@ const scenarios = {
   ...reminderExperiments,
   reminderClarification,
   reminderRoster,
+  readingScope,
+  readingTogether,
   intentReview,
   ...outages,
   independentChecks,
@@ -277,6 +280,8 @@ export async function compare(
     Object.hasOwn(reminderExperiments, experiment) ||
     experiment === 'reminderClarification' ||
     experiment === 'reminderRoster' ||
+    experiment === 'readingScope' ||
+    experiment === 'readingTogether' ||
     experiment === 'intentReview' ||
     experiment.startsWith('recovery') ||
     experiment.startsWith('campus') ||

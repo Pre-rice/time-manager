@@ -2,6 +2,7 @@ import { expect, it, vi } from 'vitest'
 import {
   receive,
   receiveByScope,
+  receiveTogether,
   wake,
   wakeAt,
   type Book,
@@ -23,24 +24,26 @@ const invalid = async () => null
 const restart = async (s: Store) => memory(JSON.parse(JSON.stringify(await saved(s))))
 const both = '冬令营不用再查了，短片拍摄也别查了。'
 
-it.each([false, true])('同一句停查只核对委托，另有两份提交提醒=%s', async (withReminders) => {
-  const s = withReminders ? await twoCourses() : memory(pair())
-  const ask = vi.fn(async (_system: string, input: string) => {
-    const data = JSON.parse(input)
-    expect(data.在办委托).toHaveLength(2)
-    return {
-      items: [
-        { id: 1, change: '没有改变', quote: stop.text },
-        { id: 2, change: '停止准备', quote: '冬令营不用再查了', name: '冬令营' },
-      ],
-    }
-  })
-  const result = await receiveByScope(s, stop, monday, ask)
-  expect(result.outcome.kind).toBe('none')
-  expect((await saved(s)).preparations?.map((j) => j.step.kind)).toEqual(['read', 'end'])
-  expect(result.reply).not.toContain('？')
-  expect(ask).toHaveBeenCalledTimes(1)
-  expect(result.requests).toBe(1)
+it.each([receiveByScope, receiveTogether])('同一句停查只核对委托 %s', async (accept) => {
+  for (const withReminders of [false, true]) {
+    const s = withReminders ? await twoCourses() : memory(pair())
+    const ask = vi.fn(async (_system: string, input: string) => {
+      const data = JSON.parse(input)
+      expect(data.在办委托).toHaveLength(2)
+      return {
+        items: [
+          { id: 1, change: '没有改变', quote: stop.text },
+          { id: 2, change: '停止准备', quote: '冬令营不用再查了', name: '冬令营' },
+        ],
+      }
+    })
+    const result = await accept(s, stop, monday, ask)
+    expect(result.outcome.kind).toBe('none')
+    expect((await saved(s)).preparations?.map((j) => j.step.kind)).toEqual(['read', 'end'])
+    expect(result.reply).not.toContain('？')
+    expect(ask).toHaveBeenCalledTimes(1)
+    expect(result.requests).toBe(1)
+  }
 })
 
 it.each(['冬令营不用再查了，期末论文别提醒了。', '冬令营不用再查提交了。', '冬令营不用再查了？'])(

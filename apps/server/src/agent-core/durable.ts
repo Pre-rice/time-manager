@@ -15,6 +15,7 @@ import { outstanding, type Exchange } from './commitments'
 import { active, check, contactLimit, alertAt, type Snapshot, type State } from './actions'
 import { interpret, unclear, type CheckIn, type Outcome, type Preferences } from './checkIn'
 import { candidates, references, resolveReference, timingChoice } from './references'
+import { sharedSubject } from './sharedReading'
 import { review, settle } from './review'
 import { enabled, overviewTurn, type Overview } from './overview'
 import { openMandates, remainingStatement, type Control } from './openMandates'
@@ -428,8 +429,11 @@ function progressSubject(facts: Snapshot, turn: Turn, quoted?: Incoming['quoted'
   return { item, reports: (facts.progress ?? []).filter((p) => p.matterId === item.id) }
 }
 
+type Protocol = 'legacy' | 'scope' | 'together'
+
 // 先收下原话，避免理解期间后台抢先打扰。重试只针对写入竞争，不重复调用模型。
-async function enqueue(store: Store, turn: Turn, now: number, byScope: boolean) {
+async function enqueue(store: Store, turn: Turn, now: number, protocol: Protocol) {
+  const byScope = protocol !== 'legacy'
   for (let i = 0; i < 3; i++) {
     const { book, revision } = await read(store, turn.owner, now)
     const receipt = existing(book, turn)
@@ -512,6 +516,10 @@ async function enqueue(store: Store, turn: Turn, now: number, byScope: boolean) 
     if (byScope && preparations?.length) {
       const only = readingOnly(book, entry)
       if (only) entry.readingOnly = only
+    }
+    if (protocol === 'together' && entry.reminderPlan) {
+      const subject = sharedSubject(book, entry)
+      if (subject) entry.reminderPlan.shared = { subject: structuredClone(subject) }
     }
     book.inbox.push(entry)
     schedule(book, now)
@@ -642,6 +650,21 @@ async function understandTurn(
       outcome: { kind: 'none', reply: '' },
     }
   }
+  const shared = first.reminderPlan?.shared
+  if (shared?.disputedProgress && first.quoted)
+    return {
+      answer: '',
+      matterId: first.quoted.matterId,
+      outcome: {
+        kind: 'clarify',
+        reply: '还没记下「' + shared.subject.title + '」的进度。是做完了，还是已经提交了？',
+      },
+    }
+  if (shared?.proposal && !isDeepStrictEqual(shared.subject, sharedSubject(before, first)))
+    return {
+      answer: '',
+      outcome: { kind: 'clarify', reply: '这期间记录变了，还没更新这件事。现在要怎样安排？' },
+    }
   const parsed = await interpret(
     before.facts,
     before.prefs,
@@ -659,6 +682,7 @@ async function understandTurn(
         originals: conditions(p),
         notify: p.notify,
       })),
+    shared?.proposal,
   )
   return controls?.length ? { ...parsed, controls } : parsed
 }
@@ -828,8 +852,10 @@ async function reviewIncoming(
         ? review.checks.filter((c) => missing.some((t) => sameContact(c, t)))
         : review.checks
     const checks = [...(current.alerts ?? []), ...additions]
-    if ('rest' in review) current.reminderPlan!.rest = review.rest
-    else if (reminderRemainder(turn.text, checks) === undefined) return { book }
+    if ('rest' in review) {
+      current.reminderPlan!.rest = review.rest
+      if (review.shared) current.reminderPlan!.shared = review.shared
+    } else if (reminderRemainder(turn.text, checks) === undefined) return { book }
     if (!current.alerts && 'otherTopic' in review && review.otherTopic)
       current.otherTopic = review.otherTopic
     current.alerts = checks
@@ -916,15 +942,16 @@ export async function reviewQueued(
 }
 
 // 新旧实验共用收件、恢复和履约。协议由入口选定，随收件保存，重试和模型都不能切换。
-export const receive = receiveUsing(false)
-export const receiveByScope = receiveUsing(true)
+export const receive = receiveUsing('legacy')
+export const receiveByScope = receiveUsing('scope')
+export const receiveTogether = receiveUsing('together')
 
-function receiveUsing(byScope: boolean) {
+function receiveUsing(protocol: Protocol) {
   return async function (store: Store, input: Turn, now: number, ask: Ask, clock?: () => number) {
     const turn = structuredClone(input)
     const { owner, id, text } = turn
     if (!owner.trim() || !id.trim() || !text.trim()) throw new Error('本人消息无效')
-    const { book, inserted } = await enqueue(store, turn, now, byScope)
+    const { book, inserted } = await enqueue(store, turn, now, protocol)
     return handleIncoming(store, book, turn, now, ask, inserted ? 'new' : 'retry', clock)
   }
 }
@@ -1147,7 +1174,10 @@ export async function handleIncoming(
     delete receipt.otherTopic
     delete receipt.progressAtArrival
     delete receipt.targets
-    if (receipt.reminderPlan) delete receipt.reminderPlan.names
+    if (receipt.reminderPlan) {
+      delete receipt.reminderPlan.names
+      delete receipt.reminderPlan.shared
+    }
     delete receipt.unchanged
     delete receipt.contactsAtArrival
     if (batch) rememberTopics(before, book, batch, topics)
@@ -1239,7 +1269,15 @@ function applicable(
   }
   const question = outcome.kind === 'clarify' && outcome.questionFor
   if (outcome.kind !== 'timing' && outcome.kind !== 'retract' && !question) return outcome
-  if (first.version !== book.facts.version)
+  // 仅暂停今天的原邀请。其他课程改期不改变这项要求，换约、改过偏好或另有追问则不能套用。
+  const shared = first.reminderPlan?.shared
+  const sameInvitation =
+    outcome.kind === 'timing' &&
+    shared?.proposal?.kind === 'timing' &&
+    shared.subject.kind === 'invitation' &&
+    outcome.invitation === shared.subject.invitation.id &&
+    isDeepStrictEqual(shared.subject, sharedSubject(book, first))
+  if (first.version !== book.facts.version && !sameInvitation)
     return { kind: 'clarify', reply: '这期间记录变了，还没改动。需要按现在的情况重新安排吗？' }
   if (
     question &&

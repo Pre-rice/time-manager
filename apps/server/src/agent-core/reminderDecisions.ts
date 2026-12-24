@@ -4,6 +4,7 @@ import type { Book, Turn } from './durable'
 import { reminderPrompt, sameContact, type ContactReview, type Target } from './submissionContact'
 import { matterId } from './submission'
 import { boundary } from './openMandates'
+import { combined, matchCurrent, sharedPrompt, type SharedReading } from './sharedReading'
 
 const ids = z.array(z.number().int().positive())
 const quote = z.string().refine((s) => !!s.trim())
@@ -27,6 +28,7 @@ const decision = z.enum(['无变更', '维持', '停止', '今天暂停', '澄�
 type Decision = z.infer<typeof decision>
 
 export type ReminderPlan = {
+  shared?: SharedReading
   dayEnd: number
   rest?: string
   // 无字段表示主对话，null 表示有上下文，但不能据此确定清单中的一项。
@@ -321,7 +323,7 @@ export async function readReminderDecision(
   targets: Target[],
   plan: ReminderPlan,
   ask: Ask,
-) {
+): Promise<(ReturnType<typeof finish> & { shared?: SharedReading }) | undefined> {
   const titles = numbered(targets)
   const question = plan.question && {
     选项: titles.slice(0, plan.question.count),
@@ -344,24 +346,30 @@ export async function readReminderDecision(
       : plan.focus === null
         ? '\n本人在回复其他问题或谈论另一事项，无法据此确定清单里的某份作业。不要把省略的称呼解释成清单编号或全部。'
         : ''
-  const reading = parse(
-    text,
-    targets.length,
-    await ask(
-      instruction + context,
-      JSON.stringify({ 本人原话: text, 约定: titles, 当前作业: plan.focus, 上次追问: question }),
-    ),
-  )
+  const shared = plan.shared && sharedPrompt(plan.shared.subject)
+  const input = { 当前作业: plan.focus, 上次追问: question, 当前事项: shared?.context }
+  const read = async (system: string, data: object) => {
+    const value = await ask(
+      system + context + (shared?.instruction ?? ''),
+      JSON.stringify({ ...data, ...input }),
+    )
+    return shared ? combined.safeParse(value).data : { reminders: value, current: undefined }
+  }
+  const first = await read(instruction, { 本人原话: text, 约定: titles })
+  const reading = parse(text, targets.length, first?.reminders)
   if (!reading) return
-  return reconcile(
-    targets,
-    plan,
-    reading,
-    await ask(
-      checkInstruction(targets.length) + context,
-      JSON.stringify({ 原话: text, 提醒清单: titles, 当前作业: plan.focus, 上次追问: question }),
-    ),
-  )
+  const second = await read(checkInstruction(targets.length), { 原话: text, 提醒清单: titles })
+  const review = reconcile(targets, plan, reading, second?.reminders)
+  if (!shared || !review) return review
+  if (!first?.current || !second?.current) return
+  const result = matchCurrent(plan, reading.parts, reading.rest, first.current, second.current)
+  if (!result) return
+  // 已核实余文只涉及当前事项。按序写进度之前仍要暂缓这一份，其他项遵守各自的复核。
+  if (result.proposal || result.disputedProgress)
+    for (const [i, check] of review.checks.entries())
+      if (check.decision === '等待' && !check.clarify && i + 1 !== plan.focus)
+        check.decision = '照旧'
+  return { ...review, shared: result }
 }
 
 // 恢复时共用传输和提醒名单。两轮都要能用编号和完整原文定位，不能串到相邻的消息。

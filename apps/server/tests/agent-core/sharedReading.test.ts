@@ -1,0 +1,273 @@
+import { expect, it, vi } from 'vitest'
+import type { Ask } from '../../src/agent-core/agreements'
+import { receiveTogether, resume, resumeContacts } from '../../src/agent-core/durable'
+import { changeReminders, inboxStatus } from '../../src/agent-core/handoff'
+import { ModelUnavailable } from '../../src/agent-core/responsibilities'
+import { serviceReady, work } from '../../src/agent-core/worker'
+import { evening, memory } from './direct'
+import { owner } from './mixedWeek'
+import { say } from './openConversation'
+import { saved } from './recovery'
+import { ids } from './reminderClarification'
+import { score } from './score'
+import {
+  checkedIn,
+  invited,
+  mixed,
+  pause,
+  progress,
+  readingScope,
+  readingTogether,
+  reschedule,
+  retold,
+  stop,
+} from './sharedReading'
+
+const now = evening + 1
+const reply = (text: string) => ({ ...say(text), replyToCheckIn: 'ask' })
+const outage = async () => {
+  throw new ModelUnavailable('flash', 1)
+}
+const action = { quote: '写完了，', kind: '做完' }
+const stopPart = {
+  quote: stop,
+  voice: '本人要求',
+  scope: [1],
+  action: '停止',
+  duration: '持续',
+  except: [],
+}
+
+const answer: Ask = async (_, input) => {
+  const d = JSON.parse(input)
+  const text = d.本人原话 ?? d.原话 ?? d.本人这次说
+  const goal = text === pause
+  if (!d.约定 && !d.提醒清单)
+    return {
+      scope: 'current',
+      date: false,
+      follow: goal
+        ? {
+            kind: 'timing',
+            event: 'pause',
+            range: 'today',
+            goalQuote: '校园声音档案',
+            rangeQuote: '今晚',
+          }
+        : text === retold
+          ? { kind: 'none' }
+          : { kind: 'report', status: 'finished' },
+    }
+  const current = goal
+    ? { kind: '今天不提', quote: text, rangeQuote: '今晚' }
+    : text === mixed
+      ? action
+      : { kind: text === retold ? '无动作' : '做完', quote: text }
+  const reminders = d.约定
+    ? {
+        parts: [
+          { quote: current.quote, voice: text === retold ? '转述' : '其他交代' },
+          ...(text === mixed ? [stopPart] : []),
+        ],
+      }
+    : {
+        items: d.提醒清单.map(({ id }: { id: number }) => ({
+          id,
+          effect: text === mixed && id === 1 ? '停止' : '无变更',
+        })),
+      }
+  return d.当前事项 ? { current, reminders } : reminders
+}
+
+it.each([
+  ['readingScope', readingScope, [3, 3, 3, 3, 1, 1]],
+  ['readingTogether', readingTogether, [2, 2, 2, 2, 1, 1]],
+] as const)('同一批回复、重启与改期 %s', async (group, run, counts) => {
+  const ask = vi.fn(answer)
+  const rows: object[] = []
+  const requests: number[] = []
+  await run(ask, (row) => {
+    rows.push(row)
+    requests.push(ask.mock.calls.length)
+    expect(row).toMatchObject({ requests: ask.mock.calls.length, match: true })
+    ask.mockClear()
+  })
+  expect(requests).toEqual(counts)
+  expect(score(group, rows)).toMatchObject({ passed: 6, unreached: 0 })
+})
+
+it('分段和复核都看到同一条完整原话与真实询问，后者没有前者的答案', async () => {
+  const s = await checkedIn()
+  const ask = vi.fn(answer)
+  const receipt = await receiveTogether(s, reply(mixed), now, ask)
+  const [a, b] = ask.mock.calls.map(([, input]) => JSON.parse(input))
+  expect(a.当前事项).toEqual({
+    作业: '生态学 · 观鸟记录',
+    本人回复的询问: (await saved(s)).state.contacts[0]!.text,
+  })
+  expect(b).toEqual({ 当前事项: a.当前事项, 原话: mixed, 提醒清单: a.约定, 当前作业: 2 })
+  expect(receipt.turn.text).toBe(mixed)
+  expect(receipt.reminderPlan).not.toHaveProperty('shared')
+})
+
+it('两次只在做完还是已交上有分歧，独立确认的撤回仍然生效', async () => {
+  const s = await checkedIn()
+  const r = await receiveTogether(s, reply(mixed), now, async (system, input) => {
+    const value = await answer(system, input)
+    return JSON.parse(input).提醒清单
+      ? { ...(value as object), current: { ...action, kind: '已交' } }
+      : value
+  })
+  expect(r.reply).toContain('还是已经提交')
+  const b = await saved(s)
+  expect(b.facts.progress ?? []).toEqual([])
+  expect(b.facts.stoppedSubmissions).toMatchObject([{ matterId: ids[0] }])
+  expect(await reschedule(s)).toEqual([2])
+})
+
+it('提醒复核发现漏掉的后半句时，不能在自报后自动恢复该项', async () => {
+  const s = await checkedIn()
+  const r = await receiveTogether(s, reply(mixed), now, async (system, input) => {
+    if (JSON.parse(input).约定)
+      return {
+        current: action,
+        reminders: {
+          parts: [
+            { quote: action.quote, voice: '其他交代' },
+            { ...stopPart, action: '维持' },
+          ],
+        },
+      }
+    return answer(system, input)
+  })
+  expect(r.outcome.kind).toBe('report')
+  expect((await saved(s)).facts.reminderQuestions).toMatchObject([{ matterId: ids[0] }])
+  expect(await reschedule(s)).toEqual([2])
+})
+
+it.each([
+  mixed,
+  retold,
+  '动物学的观鸟记录我交了。',
+  '写完了？',
+  '写完了这几门课以后都别催了',
+  '室友说他交了',
+])('两次都误把整句当作当前作业的单一自报，证据不符则不办 %s', async (text) => {
+  const s = await checkedIn()
+  await receiveTogether(s, reply(text), now, async (_, input) => ({
+    current: { kind: '已交', quote: text },
+    reminders: JSON.parse(input).约定
+      ? { parts: [{ quote: text, voice: '其他交代' }] }
+      : { items: ids.map((_, i) => ({ id: i + 1, effect: '无变更' })) },
+  }))
+  const b = await saved(s)
+  expect(b.inbox[0]?.turn.text).toBe(text)
+  expect(b.facts.progress ?? []).toEqual([])
+  expect(await reschedule(s)).toEqual([])
+})
+
+it('写完了还没交，做完和交付仍是两件事', async () => {
+  const s = await checkedIn()
+  const r = await receiveTogether(s, reply('写完了还没交'), now, answer)
+  expect(r.outcome).toMatchObject({ kind: 'report', basis: 'finished' })
+  expect((await saved(s)).facts.progress).toMatchObject([{ matterId: ids[1], status: 'finished' }])
+  expect(await reschedule(s)).toEqual([1, 2])
+})
+
+it('复核服务中断后只补核，整句按序恢复，不能多问一次或改写本人接手的提醒', async () => {
+  const s = await checkedIn()
+  await receiveTogether(s, reply(mixed), now, (system, input) =>
+    JSON.parse(input).约定 ? answer(system, input) : outage(),
+  )
+  const status = await inboxStatus(s, owner, now)
+  expect(status.pending[0]?.submissions).toHaveLength(3)
+  expect(
+    await changeReminders(
+      s,
+      owner,
+      status.reminders!,
+      [{ matterId: ids[0]!, decision: '继续' }],
+      now,
+    ),
+  ).toBe(true)
+  const ask = vi.fn(answer)
+  expect(await resumeContacts(s, owner, now + 1, ask)).toMatchObject({ complete: true })
+  const b = await saved(s)
+  expect(b.facts.progress ?? []).toEqual([])
+  const restarted = memory(JSON.parse(JSON.stringify(b)))
+  const r = await resume(restarted, owner, now + 1, ask)
+  expect(ask).toHaveBeenCalledTimes(2)
+  expect(r?.requests).toBe(4)
+  expect(r?.outcome.kind).toBe('report')
+  expect(await reschedule(restarted)).toEqual([1, 2])
+})
+
+it.each(['新邀请', '新偏好'])('第一遍失败后有了%s，旧话不能覆盖', async (change) => {
+  const s = await invited()
+  await receiveTogether(s, { ...say(pause), focus: 'audio' }, now, outage)
+  expect((await inboxStatus(s, owner, now)).pending[0]?.submissions).toHaveLength(1)
+  const b = await saved(s)
+  if (change === '新邀请') b.facts.invitations![0]!.id = 'new'
+  else
+    b.facts.timings = [
+      {
+        goal: 'audio',
+        turn: 'new',
+        original: '以后都先不提',
+        range: 'ongoing',
+        wait: { event: 'pause' },
+      },
+    ]
+  b.facts.version++
+  const restarted = memory(JSON.parse(JSON.stringify(b)))
+  await serviceReady(restarted, owner, 'flash', 1, now + 1)
+  // 换约定导致待回顾，后台先唤醒再恢复收件。
+  await work(restarted, owner, now + 1, answer)
+  await work(restarted, owner, now + 1, answer)
+  const latest = await saved(restarted)
+  expect(latest.receipts.at(-1)?.outcome.kind).toBe('clarify')
+  expect(latest.facts.timings ?? []).toEqual(b.facts.timings ?? [])
+})
+
+it('两遍都把明晚读成今天，不能据此暂停今晚的邀请', async () => {
+  const s = await invited()
+  const text = pause.replace('今晚', '明晚')
+  await receiveTogether(s, { ...say(text), focus: 'audio' }, now, async (_, input) => ({
+    current: { kind: '今天不提', rangeQuote: '明晚', quote: text },
+    reminders: JSON.parse(input).约定
+      ? { parts: [{ quote: text, voice: '其他交代' }] }
+      : { items: [{ id: 1, effect: '无变更' }] },
+  }))
+  expect((await saved(s)).inbox[0]?.turn.text).toBe(text)
+  expect((await saved(s)).facts.timings ?? []).toEqual([])
+})
+
+it('第二遍不能从缺引文的首答恢复出一个动作', async () => {
+  const s = await checkedIn()
+  const ask = vi.fn(async () => ({
+    current: { kind: '做完' },
+    reminders: { parts: [{ quote: progress, voice: '其他交代' }] },
+  }))
+  await receiveTogether(s, reply(progress), now, ask)
+  expect(ask).toHaveBeenCalledTimes(1)
+  expect((await inboxStatus(s, owner, now)).pending[0]?.submissions).toHaveLength(3)
+})
+
+it.each([false, true])(
+  '两次核对已存但整句尚未办理，其他课程照常改期，回复目标邀请=%s',
+  async (goal) => {
+    const s = goal ? await invited() : await checkedIn()
+    const turn = goal ? { ...say(pause), focus: 'audio' } : reply(progress)
+    await receiveTogether(s, turn, now, outage)
+    expect(await resumeContacts(s, owner, now + 1, answer)).toMatchObject({ complete: true })
+    const store = memory(JSON.parse(JSON.stringify(await saved(s))))
+    const status = await inboxStatus(store, owner, now + 1)
+    expect(status.pending[0]?.submissions.map((m) => m.matterId)).toEqual(goal ? [] : [ids[1]])
+    expect(await reschedule(store, goal)).toEqual([1])
+    const ask = vi.fn(outage)
+    const r = await resume(store, owner, now + 3, ask)
+    expect(ask).not.toHaveBeenCalled()
+    expect(r?.outcome.kind).toBe(goal ? 'timing' : 'clarify')
+    expect((await saved(store)).inbox).toHaveLength(0)
+  },
+)

@@ -3,6 +3,7 @@ import { z } from 'zod'
 import { revisionOf, type Proposal } from './mandate'
 import type { Ask } from './agreements'
 import type { Snapshot } from './actions'
+import type { SharedReading } from './sharedReading'
 import { identify, references, type PendingTiming } from './references'
 import type { Invitation } from './commitments'
 import type { Period } from './availability'
@@ -115,7 +116,7 @@ ${canCancel ? '{"kind":"cancel"} 本人取消询问且不打算另约。' : ''}$
 {"kind":"none"} 无跟进变化，包括只提问、讨论、假设、转述、拟回复、说自己的打算或当场收回新请求。`
 
 // 只解析选中的时间原文，不借日期词判断用户是否在委托。不能让模型把「明晚」排到后天。
-function relativeTime(quote: string) {
+export function relativeTime(quote: string) {
   const match = /^(今|明|后)(?:天)?(早上?|上午|下午|晚上?)$/.exec(quote)
   if (!match) return
   const part = match[2]!.startsWith('晚')
@@ -194,6 +195,9 @@ export type Outcome =
 export const unclear = { kind: 'clarify', reply: '你指的是哪件事？我还没改动安排。' } as const
 const none = { kind: 'none', reply: '' } as const
 
+export const indirectReport = /[“”‘’「」"『』？?]|(?:说|表示|告诉我)[，,:：]?\s*(?:已|我|他|她)/
+export const deniesSubmission = /(?:没(?:有)?|未)(?:提|上)?交/
+
 export async function interpret(
   facts: Snapshot,
   prefs: Preferences,
@@ -209,6 +213,7 @@ export async function interpret(
     paused: boolean
     notify: boolean
   }[],
+  proposal?: SharedReading['proposal'],
 ): Promise<{ answer: string; outcome: Outcome; matterId?: string }> {
   const { matters, checkIns = [] } = facts
   const zone = createBusinessTimeZone(prefs.timeZone)
@@ -286,8 +291,8 @@ export async function interpret(
         },
       }
   }
-  const parsed = intent.safeParse(
-    await ask(
+  const askIntent = () =>
+    ask(
       [
         instruction(canCancel, !!prior?.questionQuote),
         prior &&
@@ -332,7 +337,9 @@ export async function interpret(
           })),
         本人这次说: turn.text,
       }),
-    ),
+    )
+  const parsed = intent.safeParse(
+    proposal ? { scope: 'current', date: false, follow: proposal } : await askIntent(),
   )
   if (!parsed.success) return { answer: '', outcome: invalid }
   const { date, scope } = parsed.data
@@ -492,7 +499,7 @@ function resolveChange(
       if (
         !evidence ||
         !clauseAt(turn.text, evidence) ||
-        /[“”‘’「」"『』？?]|(?:说|表示|告诉我)[，,:：]?\s*(?:已|我|他|她)/.test(turn.text) ||
+        indirectReport.test(turn.text) ||
         /(?:^|[，,])\s*(?:他|她|对方|别人)|没|尚未|还未|[；;\n]/.test(evidence) ||
         (/[，,]/.test(evidence) && evidence !== turn.text)
       )
@@ -504,7 +511,7 @@ function resolveChange(
     const contradicted =
       d.status === 'finished'
         ? /(?:没(?:有)?|未)(?:写完|做完|完成|搞定)|(?:写完|做完|完成|搞定)(?:了)?没/.test(turn.text)
-        : /(?:没(?:有)?|未)(?:提|上)?交|交(?:了)?没/.test(turn.text)
+        : deniesSubmission.test(turn.text) || /交(?:了)?没/.test(turn.text)
     if (contradicted) return { kind: 'none', reply: '没有记为已完成或已提交，原约定不变。' }
     // 明确的停止条件、问题的回答都可以结束询问，但不能将一个步骤扩展成整项完成。
     // 课程有单独的工作和提交阶段。普通事项须在自报里点明整项，不能靠上一轮标题补齐。

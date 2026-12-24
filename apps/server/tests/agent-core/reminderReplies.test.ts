@@ -6,13 +6,14 @@ import { changeReminders, inboxStatus } from '../../src/agent-core/handoff'
 import { ModelUnavailable } from '../../src/agent-core/responsibilities'
 import { serviceReady, work } from '../../src/agent-core/worker'
 import { judgment, literature, reply, risk, setup, writing } from './attribution'
-import { accept, evening, memory, monday } from './direct'
+import { evening, memory, monday } from './direct'
+import { checkedIn } from './sharedReading'
 import { coverage, feed, sample } from './evidence'
 import { owner, update } from './mixedWeek'
 import { night } from './night'
 import { say } from './openConversation'
 import { saved } from './recovery'
-import { ids, threeCourses } from './reminderClarification'
+import { ids } from './reminderClarification'
 import { original } from './restored'
 import { at } from './week'
 
@@ -51,18 +52,6 @@ function review(rest: string, quote: string, target: number | '全部', seen: un
     if (data.可选课程) return { kind: 'withdraw' }
     return { scope: 'current', date: false, follow: { kind: 'report', status: 'finished' } }
   }
-}
-
-async function checkedIn() {
-  const s = await threeCourses()
-  await receive(
-    s,
-    { ...say('明晚问我写完没，交了就别问。', 'ask'), focus: ids[1]! },
-    monday,
-    async () => accept,
-  )
-  expect(await wake(s, owner, evening)).toContain('生态学 · 观鸟记录')
-  return s
 }
 
 it.each([
