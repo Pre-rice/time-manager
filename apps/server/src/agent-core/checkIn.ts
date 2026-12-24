@@ -228,6 +228,23 @@ export function askProgress(title: string) {
   } as const
 }
 
+export const progressOptions = ['还在做', '做完了，还没提交', '已提交'] as const
+export type ProgressChoice = (typeof progressOptions)[number]
+
+function report(title: string, basis: 'finished' | 'submitted') {
+  return {
+    kind: 'report',
+    basis,
+    reply: '你说「' + title + '」已经' + (basis === 'finished' ? '做完' : '提交') + '了。',
+  } as const
+}
+
+export function selectedProgress(title: string, choice: ProgressChoice): Outcome {
+  if (choice === '已提交') return report(title, 'submitted')
+  if (choice === '做完了，还没提交') return report(title, 'finished')
+  return { kind: 'none', reply: '知道了，「' + title + '」还在做。原来的安排不变。' }
+}
+
 export async function interpret(
   facts: Snapshot,
   prefs: Preferences,
@@ -570,12 +587,7 @@ function resolveChange(
     if (prior && (prior.questionQuote ? answered : prior.topic === d.status))
       return { kind: 'answered', id: prior.id, basis }
     if (!basis) return { kind: 'none', reply: '还没确认整件事的进度，原约定不变。' }
-    return {
-      kind: 'report',
-      basis: d.status,
-      reply:
-        '你说「' + matter.title + '」已经' + (d.status === 'finished' ? '做完' : '提交') + '了。',
-    }
+    return report(matter.title, basis)
   }
   if (!prefs.allowed) return { kind: 'denied', reply: '没有开启主动联系，这次没有安排询问。' }
   if (matter.done) return { kind: 'clarify', reply: '这件事已记为完成，还需要我再问吗？' }

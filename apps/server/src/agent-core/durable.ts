@@ -17,10 +17,13 @@ import { active, check, contactLimit, alertAt, type Snapshot, type State } from 
 import {
   askProgress,
   interpret,
+  progressOptions,
+  selectedProgress,
   unclear,
   type CheckIn,
   type Outcome,
   type Preferences,
+  type ProgressChoice,
 } from './checkIn'
 import { candidates, references, resolveReference, timingChoice } from './references'
 import type { Timing, TimingChange } from './timing'
@@ -117,10 +120,14 @@ type Incoming = {
   turn: Turn
   at: number
   version: number
-  quoted?: { matterId: string; text: string }
+  quoted?: { matterId: string; text: string; choice?: ProgressChoice }
 }
 export type Receipt = Incoming & {
-  progressQuestion?: { at: number; subject: NonNullable<Incoming['progressAtArrival']> }
+  progressQuestion?: {
+    at: number
+    subject: NonNullable<Incoming['progressAtArrival']>
+    options?: readonly ProgressChoice[]
+  }
   reminderOptions?: Target[]
   confirmedAt?: number
   controls?: Control[]
@@ -208,7 +215,7 @@ function quotedQuestion(
   now: number,
   together: boolean,
   adjacent?: Receipt,
-) {
+): Incoming['quoted'] {
   const id = turn.replyToCheckIn
   const origin = id === undefined ? adjacent : receiptFor(book, id)
   const question = origin?.progressQuestion
@@ -220,8 +227,14 @@ function quotedQuestion(
       question.at <= now &&
       (!turn.focus || turn.focus === quote.matterId) &&
       isDeepStrictEqual(question.subject, progressSubject(book.facts, turn, quote))
-    )
-      return quote
+    ) {
+      // 只有明确引用且逐字选中本人见过的选项，才不必重新判断整句话。相同消息重发在收件前去重。
+      const choice = id && question.options?.find((option) => option === turn.text)
+      if (!choice) return quote
+      const chosen = (r: Incoming) => r.turn.replyToCheckIn === id && r.quoted?.choice
+      if (book.receipts.some(chosen) || book.inbox.some(chosen)) throw Error('无法核对已答过的询问')
+      return { ...quote, choice }
+    }
   }
   if (id === undefined) return
   const sent = book.state.contacts.find((c) => c.checkIn === id && c.at <= now)
@@ -519,11 +532,13 @@ async function enqueue(store: Store, turn: Turn, now: number, protocol: Protocol
         book.facts.matters.some((m) => m.id === j.matterId && m.title === turn.text.trim()),
     )
     // 原样选项可以直接作答。自由回复即使引用过往询问，也可能同时改变其他作业的约定。
-    const direct = signal
-      ? !source || signalChoice(book, source, turn.text)
-      : timing
-        ? timingChoice(turn, timing)
-        : !quoted && !turn.focus && titleAnswer
+    const direct =
+      quoted?.choice ||
+      (signal
+        ? !source || signalChoice(book, source, turn.text)
+        : timing
+          ? timingChoice(turn, timing)
+          : !quoted && !turn.focus && titleAnswer)
     const targets = byScope
       ? !direct && activeReminders(book, now)
       : !signal && !quoted && !timing && !turn.focus && !titleAnswer && activeReminders(book, now)
@@ -595,6 +610,25 @@ async function understandTurn(
     : reminderRemainder(first.turn.text, first.alerts)
   if (text === undefined) throw Error('无法核对提交提醒的原话')
   const turn = { ...first.turn, text }
+  const shared = first.reminderPlan?.shared
+  if (first.quoted && (first.quoted.choice || shared?.disputedProgress)) {
+    if (
+      !first.progressAtArrival ||
+      !isDeepStrictEqual(first.progressAtArrival, progressSubject(before.facts, turn, first.quoted))
+    )
+      return {
+        answer: '',
+        outcome: { kind: 'clarify', reply: '这期间作业变了，还没记下进度。现在做到哪一步了？' },
+      }
+    const title = first.progressAtArrival.item.title
+    return {
+      answer: '',
+      matterId: first.quoted.matterId,
+      outcome: first.quoted.choice
+        ? selectedProgress(title, first.quoted.choice)
+        : askProgress(title),
+    }
+  }
   if (!turn.text) return { answer: '', outcome: { kind: 'none', reply: '' } }
   // 抵达之后插入的提醒不能倒过来改变本句承接的话题。
   const contactCount = first.contactsAtArrival ?? before.state.contacts.length
@@ -634,12 +668,9 @@ async function understandTurn(
   if (!pending && !previous && independentStatement(before, first))
     return { answer: '', outcome: { kind: 'none', reply: '' } }
   let controls: Control[] | undefined
-  const shared = first.reminderPlan?.shared
   // 紧邻追问只补足这次自报的对象。换话题或另有交代时仍从普通对话理解。
   const quoted =
-    turn.replyToCheckIn !== undefined || !shared || shared.proposal || shared.disputedProgress
-      ? first.quoted
-      : undefined
+    turn.replyToCheckIn !== undefined || !shared || shared.proposal ? first.quoted : undefined
   const request = statement(turn, quoted)
   const draft =
     !pending && !before.preparations?.some((p) => p.hold)
@@ -712,20 +743,6 @@ async function understandTurn(
       answer: '',
       ...(controls?.length && { controls }),
       outcome: { kind: 'none', reply: '' },
-    }
-  }
-  if (shared?.disputedProgress && first.quoted) {
-    if (
-      !isDeepStrictEqual(first.progressAtArrival, progressSubject(before.facts, turn, first.quoted))
-    )
-      return {
-        answer: '',
-        outcome: { kind: 'clarify', reply: '这期间作业变了，还没记下进度。现在做到哪一步了？' },
-      }
-    return {
-      answer: '',
-      matterId: first.quoted.matterId,
-      outcome: askProgress(shared.subject.title),
     }
   }
   if (shared?.proposal && !isDeepStrictEqual(shared.subject, sharedSubject(before, first)))
@@ -1228,7 +1245,12 @@ export async function handleIncoming(
         outcome.progress &&
         first.progressAtArrival &&
         decision.matterId === first.progressAtArrival.item.id && {
-          progressQuestion: { at: now, subject: first.progressAtArrival },
+          progressQuestion: {
+            at: now,
+            subject: first.progressAtArrival,
+            ...(!first.progressAtArrival.reports.length &&
+              first.reminderPlan?.shared && { options: progressOptions }),
+          },
         }),
       ...(superseded && alerts && { alerts }),
       ...(numbered &&

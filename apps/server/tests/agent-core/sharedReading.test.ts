@@ -1,6 +1,7 @@
 import { expect, it, vi } from 'vitest'
 
 import { receiveTogether, resume, resumeContacts, wake } from '../../src/agent-core/durable'
+import type { Store } from '../../src/agent-core/durable'
 import { changeReminders, inboxStatus } from '../../src/agent-core/handoff'
 import { ModelUnavailable } from '../../src/agent-core/responsibilities'
 import { serviceReady, work } from '../../src/agent-core/worker'
@@ -155,6 +156,101 @@ it('误读写完仍办理另一门课的撤回，重启后可直接确认已交'
   ])
   expect(await wake(store, owner, at(4, 16))).toBeUndefined()
 })
+
+const select = (text: string) => ({ ...say(text, 'choice'), replyToCheckIn: 'change' })
+
+it.each([1, 2])('本人选择入队后进程退出，第 %i 门观鸟课改期，恢复时按原作业核对', async (index) => {
+  const store = await disputed(true)
+  const interrupted: Store = {
+    ...store,
+    async save(owner, revision, book) {
+      if (await store.save(owner, revision, book)) throw Error('进程退出')
+      return false
+    },
+  }
+  const ask = vi.fn(outage)
+  await expect(receiveTogether(interrupted, select('已提交'), now + 1, ask)).rejects.toThrow(
+    '进程退出',
+  )
+  await move(store, now + 2, [index])
+  const restarted = memory(JSON.parse(JSON.stringify(await saved(store))))
+  const result = await resume(restarted, owner, now + 3, ask)
+  expect(ask).not.toHaveBeenCalled()
+  expect(result?.outcome.kind).toBe(index === 1 ? 'clarify' : 'report')
+  expect((await saved(restarted)).facts.progress ?? []).toMatchObject(
+    index === 1 ? [] : [{ matterId: ids[1], status: 'submitted' }],
+  )
+})
+
+it('同一追问的两个选择同时抵达，只接受一条', async () => {
+  const store = await disputed(true)
+  const ask = vi.fn(outage)
+  const results = await Promise.allSettled(
+    ['还在做', '已提交'].map((text, id) =>
+      receiveTogether(store, { ...select(text), id: 'choice-' + id }, now + 1, ask),
+    ),
+  )
+  expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1)
+  const b = await saved(store)
+  expect(b.receipts.filter((r) => r.quoted?.choice)).toHaveLength(1)
+  expect(b.inbox).toEqual([])
+  expect(ask).not.toHaveBeenCalled()
+})
+
+it.each([
+  ['还在做', null],
+  ['做完了，还没提交', 'finished'],
+  ['已提交', 'submitted'],
+] as const)('本人引用进度追问原样选择「%s」，重启后断服也能办结', async (text, status) => {
+  const { b, store } = await asSubmitted(mixed)
+  expect(b.receipts.at(-1)?.progressQuestion?.options).toContain(text)
+  await move(store, now + 1, [2])
+  expect(await wake(store, owner, now + 1)).toContain('动物学')
+  const ask = vi.fn(outage)
+  const turn = select(text)
+  const r = await receiveTogether(store, turn, now + 2, ask)
+  expect(r.outcome.kind).toBe(status ? 'report' : 'none')
+  expect(await receiveTogether(store, turn, now + 2, ask)).toEqual(r)
+  await expect(
+    receiveTogether(store, { ...select('已提交'), id: 'again' }, now + 3, ask),
+  ).rejects.toThrow('无法核对')
+  expect(ask).not.toHaveBeenCalled()
+  const savedBook = await saved(store)
+  expect(savedBook.inbox).toEqual([])
+  expect(savedBook.facts.progress ?? []).toMatchObject(status ? [{ matterId: ids[1], status }] : [])
+  expect(savedBook.facts.stoppedSubmissions).toMatchObject([{ matterId: ids[0] }])
+  const restarted = memory(JSON.parse(JSON.stringify(savedBook)))
+  const message = await wake(restarted, owner, at(4, 16))
+  if (status === 'submitted') expect(message).toBeUndefined()
+  else expect(message).toContain('留出上传')
+})
+
+it.each(['换会话', '同一作业改期', '点名另一课', '夹带停联', '没有引用', '旧回执'])(
+  '进度选项不能跳过核对 %s',
+  async (mode) => {
+    const { b } = await asSubmitted(mixed)
+    if (mode === '旧回执') delete b.receipts.at(-1)!.progressQuestion!.options
+    const store = memory(JSON.parse(JSON.stringify(b)))
+    if (mode === '同一作业改期') await move(store, now + 1, [1])
+    const turn = {
+      ...(mode === '没有引用'
+        ? say('已提交', 'choice')
+        : select(mode === '夹带停联' ? '已提交，别再催了。' : '已提交')),
+      ...(mode === '换会话' && { conversation: 'other' }),
+      ...(mode === '点名另一课' && { focus: ids[2]! }),
+    }
+    const ask = vi.fn(outage)
+    const result = receiveTogether(store, turn, now + 1, ask)
+    if (['换会话', '同一作业改期', '点名另一课'].includes(mode)) {
+      await expect(result).rejects.toThrow('无法核对')
+      expect(ask).not.toHaveBeenCalled()
+    } else {
+      expect((await result).outcome.kind).toBe('invalid')
+      expect(ask).toHaveBeenCalled()
+    }
+    expect((await saved(store)).facts.progress ?? []).toEqual([])
+  },
+)
 
 it.each(['写了一半。', '我以为做完了。', '室友写好了。', '只写完了开头。', '等我写完。', '交了。'])(
   '两遍都误判做完，不能据此清掉剩余工作或放行邀请 %s',
