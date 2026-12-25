@@ -3,24 +3,27 @@ import type { ReadPublic } from '../../src/agent-core/preparation'
 import type { Ask } from '../../src/agent-core/agreements'
 import { receiveTogether, resume, wake, wakeAt, type Store } from '../../src/agent-core/durable'
 import { matterId } from '../../src/agent-core/evidence'
-import { advance, choose, project, tomorrow } from './conditions'
+import { advance, choose, tomorrow } from './conditions'
 import { memory } from './direct'
 import { feed } from './evidence'
 import { owner, update } from './mixedWeek'
 import { pair, say } from './openConversation'
-import { advancePreparation, cameraChoice, release, releaseInfo, proof, guide } from './preparation'
+import { advancePreparation, cameraChoice, release, releaseInfo } from './preparation'
 import { saved } from './recovery'
 import { comparisons, measure, none } from './reminderCases'
-import { courseStore, original, replayOutage } from './restored'
+import { courseStore, replayOutage } from './restored'
 import { at } from './week'
 
+import {
+  domains,
+  exercise,
+  type Domain,
+  takeover,
+  personal,
+  roommate,
+  feedback,
+} from './responsibilityCases'
 const changes = ['撤回', '转述', '当天', '分开'] as const
-const domains = {
-  提醒: ['古建调研', '提醒', '观鸟记录'],
-  查阅: ['短片拍摄', '查', '冬令营'],
-  邀请: ['毕业短片', '提', '另一项'],
-} as const
-type Domain = keyof typeof domains
 const speech = ['间接转述', '否认', '点名闲聊'] as const
 type Change = (typeof changes)[number] | (typeof speech)[number]
 const midnight = at(3, 0)
@@ -44,9 +47,7 @@ async function replay(domain: Domain, change: Change, wrong?: '期限' | '归属
   const temporary = wrong === '期限' ? !today : today
   const stop = wrong !== '分句' && (wrong === '归属' ? !!phrases[change] : !phrases[change])
   const voice = quoted || wrong === '归属' ? '转述' : change === '否认' ? '否认' : '陈述'
-  let calls = 0
   const model: Ask = async (_, input) => {
-    calls++
     const data = JSON.parse(input)
     if (data.约定) {
       if (wrong === '分句')
@@ -101,92 +102,44 @@ async function replay(domain: Domain, change: Change, wrong?: '期限' | '归属
         : { kind: 'none' }
     return { scope: 'current', date: false, follow }
   }
-  let store: Store
-  const ids: string[] = []
-  if (domain === '提醒') {
-    const { store: s, courses } = await courseStore()
-    store = s
-    ids.push(...courses.map(matterId))
-  } else if (domain === '查阅') {
-    const book = pair()
-    book.facts.grants[1]!.sources = [guide]
-    book.preparations![1]!.step = { kind: 'read', source: guide }
-    store = memory(book)
-    ids.push('project', 'camp')
-  } else {
-    const b = await project(owner)
-    b.facts.matters.push({
-      id: 'garden',
-      title: '阳台菜园',
-      due: null,
-      done: false,
-      remaining: null,
-    })
-    b.facts.invitations!.push({
-      ...b.facts.invitations![0]!,
-      id: 'plant',
-      matterId: 'garden',
-      step: '给青菜移盆',
-    })
-    store = memory(b)
-    ids.push('film', 'garden')
-  }
-  const result = await receiveTogether(store, say(text), release - 1, model)
-  store = await recover(store)
-  let background = 0
-  const pick = async () => {
-    background++
-    return choose()
-  }
-  const reads: string[] = []
-  if (domain === '邀请') await advance(store, owner, release, tomorrow, pick)
-  else if (domain === '查阅') {
-    await advancePreparation(
-      store,
-      owner,
-      async (_, input) => {
-        background++
-        if (JSON.parse(input).资料) return { result: '符合', reason: '本人须提前到场', cite: [2] }
-        return choose()
-      },
-      async (q) => {
-        reads.push(q.matterId)
-        return q.matterId === 'project'
-          ? releaseInfo(q)
-          : { ...q, kind: 'published', paragraphs: ['本届报名', proof] }
-      },
-      tomorrow,
-    )
-  } else {
-    for (const { courseId, assignmentId } of original)
-      await feed(
-        store,
-        { ...update, courseId, assignmentId, checked: release, due: at(3, 18) },
-        release,
-      )
-    await wake(store, owner, release, pick)
-    store = await recover(store)
-    await wake(store, owner, midnight, pick)
-  }
-  const book = await saved(store)
-  expect(book.inbox).toEqual([])
-  expect(result.outcome.kind).not.toBe('invalid')
-  expect(reads).toEqual(book.state.readings.map((r) => r.matterId))
-  const action = (at: number, id: string) =>
-    (at < midnight ? '当天' : '次日') + (id === ids[0] ? '本项' : id === ids[1] ? '另一项' : id)
-  const contacts = book.state.contacts.flatMap((c) => c.subjects.map((s) => action(c.at, s.id)))
-  const readings = book.state.readings.map((r) => action(r.at, r.matterId))
-  const asked =
-    result.outcome.kind === 'clarify' ||
-    result.reply.includes('请重新说明') ||
-    result.reply.includes('是否继续查阅')
-  return { contacts, readings, asked, calls, background, messages: book.state.contacts.length }
+  const row = await exercise(domain, text, model)
+  expect(row.valid).toBe(true)
+  return row
 }
+
+function unchanged(text: string): Ask {
+  return async (_, input) => {
+    const d = JSON.parse(input)
+    if (d.约定) return { parts: [{ quote: text, voice: '陈述' }] }
+    if (d.提醒清单) return { items: [1, 2].map((id) => ({ id, effect: '无变更' })) }
+    if (d.在办委托) return { items: [1, 2].map((id) => ({ id, change: '没有改变', quote: text })) }
+    return none
+  }
+}
+
+it.each(feedback)('旧对照，收到提醒的反馈导致下次改期漏报 %s', async (text) => {
+  const row = measure(await replayOutage(0, 'before', unchanged(text), text, [], receiveTogether))
+  expect(row).toMatchObject({ onTime: [1], waiting: [2], questions: 1, closed: true, requests: 6 })
+})
 
 const other = ['当天另一项']
 const both = ['当天本项', ...other]
 const delayed = [...other, '次日本项']
 for (const domain of Object.keys(domains) as Domain[]) {
+  it.each([takeover, personal, roommate(domain)])(
+    domain + '，旧对照，陈述一律判无变更 %s',
+    async (phrase) => {
+      const text = domains[domain][0] + phrase
+      const row = await exercise(domain, text, unchanged(text))
+      const actions = phrase === takeover ? both : other
+      expect(row).toMatchObject({
+        valid: true,
+        contacts: actions,
+        readings: domain === '查阅' ? actions : [],
+        asked: phrase !== takeover,
+      })
+    },
+  )
   it.each(changes)(domain + '，重启后核对实际动作 %s', async (change) => {
     const row = await replay(domain, change)
     const expected = change === '当天' ? delayed : change === '转述' ? both : other
