@@ -28,6 +28,7 @@ import {
 import { candidates, references, resolveReference, timingChoice } from './references'
 import type { Timing, TimingChange } from './timing'
 import { endOfDay } from './duration'
+import { roleSubject, type VoiceCheck } from './role'
 import { otherCourseNames, sharedSubject } from './sharedReading'
 import { review, settle } from './review'
 import { enabled, overviewTurn, type Overview } from './overview'
@@ -100,7 +101,7 @@ export type Turn = Exchange & {
 }
 type Recovery = { at: number; attempts: number; limitedUntil?: number; reclaimAt?: number }
 type Incoming = {
-  checkVoice?: true
+  checkVoice?: VoiceCheck
   readingAnswer?: string
   requests?: number
   otherTopic?: string
@@ -547,11 +548,12 @@ function progressSubject(facts: Snapshot, turn: Turn, quoted?: { matterId: strin
   return { item, reports: (facts.progress ?? []).filter((p) => p.matterId === item.id) }
 }
 
-type Protocol = 'legacy' | 'scope' | 'together'
+type Protocol = 'legacy' | 'scope' | 'together' | 'roles'
 
 // 先收下原话，避免理解期间后台抢先打扰。重试只针对写入竞争，不重复调用模型。
 async function enqueue(store: Store, turn: Turn, now: number, protocol: Protocol) {
   const byScope = protocol !== 'legacy'
+  const together = protocol === 'together' || protocol === 'roles'
   for (let i = 0; i < 3; i++) {
     const { book, revision } = await read(store, turn.owner, now)
     const receipt = existing(book, turn)
@@ -572,8 +574,8 @@ async function enqueue(store: Store, turn: Turn, now: number, protocol: Protocol
         !timing)
     )
       throw new Error('无法核对所回复的邀请问题')
-    const adjacent = protocol === 'together' ? adjacentReceipt(book, turn, now) : undefined
-    const quoted = quotedQuestion(book, turn, now, protocol === 'together', adjacent)
+    const adjacent = together ? adjacentReceipt(book, turn, now) : undefined
+    const quoted = quotedQuestion(book, turn, now, together, adjacent)
     const signal = turn.replyToSignal ?? adjacentSignal(book, turn, now)
     const preparations = book.preparations
       ?.filter((p) => p.step.kind !== 'end')
@@ -587,8 +589,7 @@ async function enqueue(store: Store, turn: Turn, now: number, protocol: Protocol
         j.hold &&
         book.facts.matters.some((m) => m.id === j.matterId && m.title === turn.text.trim()),
     )
-    const readingAnswer =
-      protocol === 'together' && !quoted && !signal && answerRestriction(book, turn)
+    const readingAnswer = together && !quoted && !signal && answerRestriction(book, turn)
     // 原样选项可以直接作答。自由回复即使引用过往询问，也可能同时改变其他作业的约定。
     const direct =
       readingAnswer ||
@@ -611,7 +612,7 @@ async function enqueue(store: Store, turn: Turn, now: number, protocol: Protocol
     // 指定事项中的提醒可能还点名了别的作业。整句按序提交，不能只办理其中的进度询问。
     const title = !signal && !targets && independentTitle(book, turn)
     const entry: Incoming = {
-      ...(protocol === 'together' && { checkVoice: true }),
+      ...(together && { checkVoice: true }),
       ...(readingAnswer && { readingAnswer: readingAnswer.hold }),
       ...(title && {
         independent: {
@@ -649,10 +650,15 @@ async function enqueue(store: Store, turn: Turn, now: number, protocol: Protocol
       const only = readingOnly(book, entry)
       if (only) entry.readingOnly = only
     }
-    if (protocol === 'together' && entry.reminderPlan) {
+    if (together && entry.reminderPlan) {
       entry.reminderPlan.checkVoice = true
       const subject = sharedSubject(book, entry)
       if (subject) entry.reminderPlan.shared = { subject: structuredClone(subject) }
+    }
+    if (protocol === 'roles') {
+      const check = roleSubject(book, entry)
+      if (check !== true && check.duty === '提交提醒') entry.reminderPlan!.checkVoice = check
+      else entry.checkVoice = check
     }
     book.inbox.push(entry)
     schedule(book, now)
@@ -1124,6 +1130,7 @@ export async function reviewQueued(
 export const receive = receiveUsing('legacy')
 export const receiveByScope = receiveUsing('scope')
 export const receiveTogether = receiveUsing('together')
+export const receiveByResponsibility = receiveUsing('roles')
 
 function receiveUsing(protocol: Protocol) {
   return async function (store: Store, input: Turn, now: number, ask: Ask, clock?: () => number) {

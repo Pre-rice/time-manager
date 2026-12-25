@@ -11,6 +11,7 @@ import { describeSubmission } from './submission'
 import { clauseAt, type Control } from './openMandates'
 import { durationOf } from './duration'
 import { disputedRestriction } from './restriction'
+import { conflicts, readRole, type VoiceCheck } from './role'
 import {
   currentTiming,
   endOfDay,
@@ -265,7 +266,7 @@ export async function interpret(
     notify: boolean
   }[],
   proposal?: SharedReading['proposal'],
-  checkVoice = false,
+  checkVoice?: VoiceCheck,
 ): Promise<{ answer: string; outcome: Outcome; matterId?: string; controls?: Control[] }> {
   const { matters, checkIns = [] } = facts
   const zone = createBusinessTimeZone(prefs.timeZone)
@@ -460,16 +461,34 @@ export async function interpret(
       },
     }
   }
+  const subject =
+    checkVoice &&
+    checkVoice !== true &&
+    checkVoice.duty === '项目邀请' &&
+    checkVoice.matterId === target?.goal.id
+      ? checkVoice
+      : undefined
+  const role = subject && (await readRole(ask, subject.duty, subject.title, turn.text))
+  if (subject && role == null) return { answer: '', outcome: invalid }
   if (
     checkVoice &&
     target &&
-    (d?.kind === 'none' || d?.kind === 'timing') &&
-    disputedRestriction(
-      turn.text,
-      [target.goal.title],
-      d.kind === 'timing' ? '变更' : '照旧',
-      turn.focus === target.goal.id,
-    )
+    (subject
+      ? target.goal.title !== subject.title ||
+        conflicts(
+          role,
+          subject.duty,
+          subject.title,
+          turn.text,
+          d?.kind === 'timing' ? (d.event === 'pause' ? '停止' : '其他变更') : '照旧',
+        )
+      : (d?.kind === 'none' || d?.kind === 'timing') &&
+        disputedRestriction(
+          turn.text,
+          [target.goal.title],
+          d.kind === 'timing' ? '变更' : '照旧',
+          turn.focus === target.goal.id,
+        ))
   ) {
     return {
       answer: date && matter ? answerDate(matter) : '',

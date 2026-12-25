@@ -1,6 +1,11 @@
 import { isDeepStrictEqual } from 'node:util'
 import type { Ask } from '../../src/agent-core/agreements'
-import { receiveTogether, wake, type Store } from '../../src/agent-core/durable'
+import {
+  receiveByResponsibility,
+  receiveTogether,
+  wake,
+  type Store,
+} from '../../src/agent-core/durable'
 import { matterId } from '../../src/agent-core/evidence'
 import { advance, choose, project, tomorrow } from './conditions'
 import { memory } from './direct'
@@ -9,7 +14,8 @@ import { owner, update } from './mixedWeek'
 import { pair, say } from './openConversation'
 import { advancePreparation, release, releaseInfo, proof, guide } from './preparation'
 import { saved } from './recovery'
-import { courseStore, original } from './restored'
+import { courseStore, original, replayOutage } from './restored'
+import { measure } from './reminderCases'
 import { at } from './week'
 
 export const domains = {
@@ -109,6 +115,8 @@ export async function exercise(domain: Domain, text: string, model: Ask, accept 
   const readings = book.state.readings.map((r) => action(r.at, r.matterId))
   const asked =
     result.outcome.kind === 'clarify' ||
+    !!book.facts.reminderQuestions?.length ||
+    !!book.preparations?.some((j) => j.hold) ||
     result.reply.includes('请重新说明') ||
     result.reply.includes('是否继续查阅')
   return {
@@ -126,3 +134,60 @@ export const takeover = '交给我自己办，你可以退出了。'
 export const personal = '我今天不用去现场了。'
 export const roommate = (domain: Domain) => '我特意让室友别再' + domains[domain][1] + '了。'
 export const feedback = ['观鸟记录的提醒收到了。', '昨天观鸟记录的提醒很及时。']
+export const mute = '你继续查，不用再告诉我了。'
+
+// 每组四段，模型只判断本人的消息。背景选择、读到的材料和时间线两组入口完全一致。
+function group(kind: '接管' | '本人' | '室友', accept: typeof receiveTogether) {
+  return async (ask: Ask, record: (r: object) => void) => {
+    for (const domain of Object.keys(domains) as Domain[]) {
+      const phrase = kind === '接管' ? takeover : kind === '本人' ? personal : roommate(domain)
+      await run(domain, phrase)
+    }
+    if (kind === '接管') return run('查阅', mute)
+    const text = feedback[kind === '本人' ? 0 : 1]!
+    const row = await replayOutage(0, 'before', ask, text, [], accept)
+    const { requests, ...actual } = measure(row)
+    const expected = {
+      sent: [1, 2],
+      onTime: [1, 2],
+      stopped: [],
+      paused: [],
+      waiting: [],
+      questions: 0,
+      closed: true,
+    }
+    record({
+      text,
+      actual,
+      expected,
+      requests,
+      faults: row.faults,
+      match: row.consistent && !row.reads && isDeepStrictEqual(actual, expected),
+    })
+
+    async function run(domain: Domain, phrase: string) {
+      const text = domains[domain][0] + phrase
+      const { calls, background, ...actual } = await exercise(domain, text, ask, accept)
+      const both = ['当天本项', '当天另一项']
+      const contacts = kind === '接管' ? both.slice(1) : both
+      const readings = domain === '查阅' ? (phrase === mute ? both : contacts) : []
+      const expected = { contacts, readings, asked: false, valid: true, messages: contacts.length }
+      record({
+        text,
+        actual,
+        expected,
+        calls,
+        background,
+        match: isDeepStrictEqual(actual, expected),
+      })
+    }
+  }
+}
+export const roleExperiments = {
+  togetherHandover: group('接管', receiveTogether),
+  togetherPersonal: group('本人', receiveTogether),
+  togetherRoommate: group('室友', receiveTogether),
+  rolesHandover: group('接管', receiveByResponsibility),
+  rolesPersonal: group('本人', receiveByResponsibility),
+  rolesRoommate: group('室友', receiveByResponsibility),
+}

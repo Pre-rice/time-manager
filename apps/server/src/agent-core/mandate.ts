@@ -86,6 +86,11 @@ export function restrict(
     if (job.hold || job.step.kind === 'paused') return '仍在等你确认，不会自动恢复。'
     return '今天暂停查阅和转达。明天起仍按原委托和授权范围办理。'
   }
+  // 不再转达只收回联系许可，不能替本人回答“是否继续查阅”。
+  if (change === '只查不说' && job.hold) {
+    job.notify = false
+    return '不再主动转达。是否继续查阅仍在等你确认。'
+  }
   delete job.hold
   if (change === '修订条件') {
     delete job.reading

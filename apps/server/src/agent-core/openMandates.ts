@@ -3,6 +3,7 @@ import type { Ask } from './agreements'
 import type { Book, Turn } from './durable'
 import { conditions, revisionOf, validPause } from './mandate'
 import { disputedRestriction } from './restriction'
+import { conflicts, readRole, type VoiceCheck } from './role'
 
 const item = z.strictObject({
   id: z.number().int().positive(),
@@ -123,7 +124,7 @@ export async function openMandates(
   ask: Ask,
   previous: string | undefined,
   question: Book['receipts'][number] | undefined,
-  checkVoice = false,
+  checkVoice?: VoiceCheck,
 ) {
   const jobs = (book.preparations ?? []).filter(
     (j) => j.step.kind !== 'end' && j.step.kind !== 'paused',
@@ -221,18 +222,35 @@ export async function openMandates(
   // “没有改变”却引用了本人没说过的话，等同于没有核实这一项。改口错引仍直接中止。
   const checked = result.items.filter((r) => r.change !== '没有改变' || turn.text.includes(r.quote))
   if (checked.length < jobs.length - 1) return
+  const subject =
+    checkVoice && checkVoice !== true && checkVoice.duty === '资料查阅' ? checkVoice : undefined
+  const role = subject && (await readRole(ask, subject.duty, subject.title, turn.text))
+  if (subject && role == null) return
+  function conflict(index: number, change: string) {
+    const title = options[index]!.事项!
+    if (subject && subject.matterId === jobs[index]!.matterId) {
+      const effect =
+        change === '没有改变'
+          ? '照旧'
+          : change === '停止准备' || change === '今天暂停'
+            ? '停止'
+            : change === '只查不说'
+              ? '只停转达'
+              : '其他变更'
+      return title !== subject.title || conflicts(role, subject.duty, title, turn.text, effect)
+        ? turn.text
+        : undefined
+    }
+    return (
+      checkVoice && disputedRestriction(turn.text, [title], change === '没有改变' ? '照旧' : '变更')
+    )
+  }
   let unspecified = false
   for (const { id, quote, name, change } of checked) {
     const index = id - 1
     const job = jobs[index]
     if (!job || !turn.text.includes(quote)) return
-    const disputed =
-      checkVoice &&
-      disputedRestriction(
-        turn.text,
-        [options[index]!.事项!],
-        change === '没有改变' ? '照旧' : '变更',
-      )
+    const disputed = conflict(index, change)
     if (disputed) {
       add(index, '待确认', disputed)
       continue
@@ -267,7 +285,7 @@ export async function openMandates(
       turn.text,
     )
     if (check?.change !== '没有改变' || check.date) return
-    const disputed = checkVoice && disputedRestriction(turn.text, [missing.事项!], '照旧')
+    const disputed = conflict(missing.id - 1, '没有改变')
     if (disputed) add(missing.id - 1, '待确认', disputed)
   }
   // 没有称呼也没有紧邻上文，模型不能替用户选择停掉谁。

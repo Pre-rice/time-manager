@@ -45,6 +45,7 @@ import { reminderExperiments } from './reminderCases'
 import { reminderRoster } from './reminderRoster'
 import { readingScope, readingTogether } from './sharedReading'
 import { pairedDays } from './sharedDays'
+import { roleExperiments } from './responsibilityCases'
 import { reminderClarification } from './reminderClarification'
 import { independentChecks, questionJourneys, questionTransfer } from './independent'
 
@@ -52,6 +53,7 @@ const openGroup =
   (group: number) => (ask: Parameters<typeof openConversation>[0], record: (row: object) => void) =>
     openConversation(ask, record, group)
 const scenarios = {
+  ...roleExperiments,
   ...pairedDays,
   ...reminderExperiments,
   reminderClarification,
@@ -279,6 +281,7 @@ export async function compare(
     thinking ||
     Object.hasOwn(acceptance, experiment) ||
     Object.hasOwn(pairedDays, experiment) ||
+    Object.hasOwn(roleExperiments, experiment) ||
     Object.hasOwn(outages, experiment) ||
     Object.hasOwn(reminderExperiments, experiment) ||
     experiment === 'reminderClarification' ||
