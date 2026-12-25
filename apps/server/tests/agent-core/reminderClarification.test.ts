@@ -105,7 +105,11 @@ it.each([true, false])(
     })
     if (wrong) {
       expect(rows[1]).toMatchObject({ match: false, actual: { sent: [1, 2, 3] } })
-      expect(rows[2]).toMatchObject({ match: false, actual: { stopped: [1] } })
+      // 引号内的转述不再永久停联，但多问和漏报仍算失败。
+      expect(rows[2]).toMatchObject({
+        match: false,
+        actual: { stopped: [], waiting: [1], sent: [2, 3] },
+      })
     }
   },
 )
@@ -417,7 +421,7 @@ it.each([true, false])('两次同向错误，允许本人从当前约定一次�
   await receiveByScope(s, say(stop ? all : retold), monday, stop ? ignore(all) : wrongVoice)
   const original = (await saved(s)).receipts
   const form = (await inboxStatus(s, owner, monday + 1)).reminders!
-  expect(form.items.map((t) => t.status)).toEqual([stop ? '按约定' : '已停止', '按约定', '按约定'])
+  expect(form.items.map((t) => t.status)).toEqual([stop ? '按约定' : '待澄清', '按约定', '按约定'])
   const apply = () =>
     changeReminders(
       s,

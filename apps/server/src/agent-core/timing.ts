@@ -1,4 +1,5 @@
-import { createBusinessTimeZone } from '@tm/shared'
+import { durationOf, endOfDay } from './duration'
+export { endOfDay } from './duration'
 import { z } from 'zod'
 import type { Snapshot } from './actions'
 import type { Invitation } from './commitments'
@@ -76,36 +77,17 @@ export type Change = z.infer<typeof timing>
 // 只核对已经识别出的时机交代。标题里的时间词和前置事件的先后顺序都不能作为期限。
 export function verifyTiming(change: Change, text: string, titles: string[]) {
   const { range, rangeQuote, event } = change
-  let statement = text
-  for (const title of titles) if (title) statement = statement.replaceAll(title, '〇')
-  const duration =
-    /(?<once>这一?[回次]|本次)|(?<today>今天?(?:早上?|上午|下午|晚上?)|今天)|(?<ongoing>今后|从今以后|以后|往后|每次|长期)|[明后](?:天|早|晚)|这周|本周|这几天/g
-  // “这次等论文截止以后再提”只声明了一个期限。
-  const markers = [...statement.matchAll(duration)].filter(
-    (m) => m[0] !== '以后' || !statement.slice(0, m.index).endsWith('截止'),
-  )
-  if (!markers.length)
+  const evidence = durationOf(text, titles)
+  if (!evidence) return
+  if (evidence.range === 'implicit')
     return range === 'once' && !rangeQuote && event !== 'forget' ? change : undefined
-  if (markers.length !== 1) return
-  const marker = markers[0]!
-  const token = marker[0]
-  const before = statement.slice(0, marker.index).trim()
-  const after = statement.slice(marker.index! + token.length).trimStart()
-  if (rangeQuote && rangeQuote !== token) return
-  if (!/^(?:不过|但是|那|只|就|取消|撤销|移除)?(?:〇[，,]?)?$/.test(before)) return
-  if (/^(?:起|开始|之后|以前|之前)/.test(after)) return
-  if (marker.groups?.once) return range === 'once' ? change : undefined
+  if (!evidence.leading || (rangeQuote && rangeQuote !== evidence.token)) return
+  if (evidence.range === 'once') return range === 'once' ? change : undefined
   if (!rangeQuote) return
-  if (marker.groups?.ongoing) return range === 'ongoing' ? change : undefined
+  if (evidence.range === 'ongoing') return range === 'ongoing' ? change : undefined
   // 仅在明确的当日暂停时收窄错误分类。不能据此延长等待、解除条件或代选撤销对象。
-  if (marker.groups?.today && (range === 'today' || event === 'pause'))
-    return { ...change, range: 'today' as const }
+  if (range === 'today' || event === 'pause') return { ...change, range: 'today' as const }
   return
-}
-
-export function endOfDay(invitation: Invitation, now: number) {
-  const zone = createBusinessTimeZone(invitation.timeZone)
-  return zone.businessDayRange(zone.businessDate(new Date(now * 60000))).end.getTime() / 60000
 }
 
 export type TimingChange = {

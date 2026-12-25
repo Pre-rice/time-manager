@@ -547,7 +547,7 @@ export async function takeOver(store: Store, owner: string, choice: Choice, now:
     const controls = [
       { matterId, grant, confirmation, title, action: '停止准备' as const, quote: entry.turn.text },
     ]
-    const reply = applyControls(book, entry, controls)
+    const reply = applyControls(book, entry, controls, now)
     finish(book, entry, now, reply, { matterId, controls })
   }
   schedule(book, now, true)

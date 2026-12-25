@@ -27,6 +27,7 @@ import {
 } from './checkIn'
 import { candidates, references, resolveReference, timingChoice } from './references'
 import type { Timing, TimingChange } from './timing'
+import { endOfDay } from './duration'
 import { otherCourseNames, sharedSubject } from './sharedReading'
 import { review, settle } from './review'
 import { enabled, overviewTurn, type Overview } from './overview'
@@ -115,6 +116,7 @@ type Incoming = {
   alerts?: ContactReview[]
   contactsAtArrival?: number
   preparations?: { grant: string; matterId: string; confirmation?: string }[]
+  preparationDayEnd?: number
   readingOnly?: string
   signal?: string
   turn: Turn
@@ -263,8 +265,16 @@ function addressed(first: Incoming, job: Preparation, version: number) {
   return samePreparation(first, job)
 }
 
+// 旧收件记录没有时区快照，不能按恢复时所在的日期自行决定何时恢复查阅。
+function pauseToday(first: Incoming, now: number) {
+  const until = first.preparationDayEnd
+  return until && Number.isSafeInteger(until) && until > first.at
+    ? { until, now }
+    : ('修订条件' as const)
+}
+
 // 先核对整组身份再一起生效。暂缓不会丢掉待发资料，也不重置查阅预算。
-export function applyControls(book: Book, first: Incoming, controls: Control[]) {
+export function applyControls(book: Book, first: Incoming, controls: Control[], now: number) {
   const jobs = controls.map((c) =>
     book.preparations?.find(
       (p) =>
@@ -286,7 +296,13 @@ export function applyControls(book: Book, first: Incoming, controls: Control[]) 
       continue
     }
     if (c.action === '解除暂缓') delete job.hold
-    else replies.push('「' + c.title + '」' + restrict(job, c.action))
+    else
+      replies.push(
+        '「' +
+          c.title +
+          '」' +
+          restrict(job, c.action === '今天暂停' ? pauseToday(first, now) : c.action),
+      )
   }
   if (options.length)
     replies.push(
@@ -337,7 +353,13 @@ function apply(book: Book, outcome: Outcome, first: Incoming, now: number, matte
     if (!jobs.length || !jobs.every((p) => addressed(first, p, facts.version)))
       return '准备记录有变化，未改动。'
     facts.version++
-    const change = outcome.reconfirm ? '修订条件' : outcome.stop ? '停止准备' : '只查不说'
+    const change = outcome.reconfirm
+      ? '修订条件'
+      : outcome.stop
+        ? '停止准备'
+        : outcome.today
+          ? pauseToday(first, now)
+          : '只查不说'
     return jobs.map((j) => restrict(j, change))[0]!
   }
   if (outcome.kind === 'attribute') {
@@ -549,7 +571,8 @@ async function enqueue(store: Store, turn: Turn, now: number, protocol: Protocol
       ? !direct && activeReminders(book, now)
       : !signal && !quoted && !timing && !turn.focus && !titleAnswer && activeReminders(book, now)
     const unchanged = targets && !byScope && unchangedReminders(book, turn.text, targets)
-    const zone = targets && byScope && createBusinessTimeZone(book.prefs.timeZone)
+    const dayEnd =
+      (targets && byScope) || preparations?.length ? endOfDay(book.prefs, now) : undefined
     const prior = adjacent?.outcome.kind === 'report' && adjacent.matterId
     const progress =
       progressSubject(book.facts, turn, byScope ? quoted : undefined) ??
@@ -566,12 +589,12 @@ async function enqueue(store: Store, turn: Turn, now: number, protocol: Protocol
       ...(progress && { progressAtArrival: structuredClone(progress) }),
       ...(prior &&
         progress?.reports[0]?.turn === adjacent.turn.id && { adjacentReport: adjacent.turn.id }),
-      ...(zone && targets
+      ...(byScope && targets
         ? planReminders(
             book,
             turn,
             now,
-            zone.businessDayRange(zone.businessDate(new Date(now * 60000))).end.getTime() / 60000,
+            dayEnd!,
             targets,
             signal
               ? signalFocus(book, signal, now)
@@ -581,7 +604,7 @@ async function enqueue(store: Store, turn: Turn, now: number, protocol: Protocol
           )
         : targets && { targets }),
       ...(unchanged && { unchanged }),
-      ...(preparations?.length && { preparations }),
+      ...(preparations?.length && { preparations, preparationDayEnd: dayEnd! }),
       ...(turn.conversation && { contactsAtArrival: book.state.contacts.length }),
       turn,
       at: now,
@@ -1222,7 +1245,9 @@ export async function handleIncoming(
       first.alerts?.some((c) => c.awaitsControl) &&
       remainingStatement(
         turn.text,
-        controls?.filter((c) => c.action === '只查不说' || c.action === '停止准备'),
+        controls?.filter(
+          (c) => c.action === '只查不说' || c.action === '停止准备' || c.action === '今天暂停',
+        ),
       ) !== ''
     ) {
       const reply = '还没核实这句话是否只涉及资料查阅。相关提醒暂缓。'
@@ -1231,7 +1256,7 @@ export async function handleIncoming(
 
     const version = book.facts.version
     const answer = apply(book, outcome, first, now, decision.matterId)
-    const changed = controls?.length ? applyControls(book, first, controls) : ''
+    const changed = controls?.length ? applyControls(book, first, controls, now) : ''
     const revised = book.facts.version === version + 1
     // 按最新存储中的本人操作筛选。原始判断仍用于分离整句里的其他交代。
     const superseded = book.inbox[index]!.superseded
@@ -1294,6 +1319,7 @@ export async function handleIncoming(
     )
       receipt.proposalVersion = book.facts.version
     delete receipt.preparations
+    delete receipt.preparationDayEnd
     delete receipt.readingOnly
     delete receipt.narrative
     delete receipt.otherTopic

@@ -9,6 +9,7 @@ import type { Invitation } from './commitments'
 import type { Period } from './availability'
 import { describeSubmission } from './submission'
 import { clauseAt } from './openMandates'
+import { durationOf } from './duration'
 import {
   currentTiming,
   endOfDay,
@@ -172,7 +173,7 @@ export function checkInText(q: CheckIn, title: string) {
 
 export type Outcome =
   | Proposal
-  | { kind: 'preparation'; stop: boolean; reconfirm?: true }
+  | { kind: 'preparation'; stop: boolean; reconfirm?: true; today?: true }
   | { kind: 'attribute'; key: string; selected: string | null; reply: string }
   | TimingChange
   | { kind: 'retract'; turn: string; restore: boolean }
@@ -334,6 +335,7 @@ export async function interpret(
         outcome: {
           kind: 'preparation',
           stop: revision.change === '停止准备',
+          ...(revision.change === '今天暂停' && { today: true }),
           ...(revision.change === '重新确认' && { reconfirm: true }),
         },
       }
@@ -395,6 +397,7 @@ export async function interpret(
   // 未核对的指向或时间不能保存成待补时间的草稿，另有可答的日期问题仍正常回答。
   function unresolved(
     reply = '没能核对你指的事情和时间。能说一下是哪件事、什么时候再提吗？还没改动约定。',
+    holdInvitation?: string,
   ): Outcome {
     const base = { kind: 'clarify', unresolved: true, reply } as const
     if (!possible.length) return base
@@ -406,7 +409,7 @@ export async function interpret(
       id: i.id,
       title: matters.find((m) => m.id === i.matterId)!.title,
       step: i.step,
-      until: Math.min(i.until, endOfDay(i, now)),
+      until: holdInvitation === i.id ? i.until : Math.min(i.until, endOfDay(i, now)),
     }))
     const what =
       options.length === 1
@@ -414,7 +417,11 @@ export async function interpret(
         : '这 ' + options.length + ' 个项目'
     return {
       ...base,
-      reply: reply + '今天先不提' + what + '，说清楚后按新约定来。',
+      reply:
+        reply +
+        (holdInvitation
+          ? '确认前，先不再邀请你做' + what + '。'
+          : '今天先不提' + what + '，说清楚后按新约定来。'),
       questionFor: {
         conversation: turn.conversation ?? '',
         turn: turn.id,
@@ -426,19 +433,27 @@ export async function interpret(
   }
   if (d?.kind === 'timing') {
     if (date) return { answer: '', outcome: unresolved() }
-    const verified = verifyTiming(
-      d,
-      turn.text,
-      named.map((m) => m.title),
-    )
+    const titles = named.map((m) => m.title)
+    const verified = verifyTiming(d, turn.text, titles)
     if (!verified) {
+      // 本人明说今后，模型却只暂停一天。保留当前邀请的疑问，不写长期偏好，也不在午夜自动重提。
+      const evidence = durationOf(turn.text, titles)
+      const hold =
+        d.event === 'pause' &&
+        target &&
+        ids.size === 1 &&
+        ids.has(target.goal.id) &&
+        evidence?.range === 'ongoing' &&
+        evidence.leading
+          ? target.invitation.id
+          : undefined
       const reply = '还不确定是今天、这次邀请还是今后都适用。请带上期限再说一遍完整安排。'
       return {
         answer: '',
         outcome:
           d.event === 'forget'
             ? { kind: 'clarify', reply: reply + '还没移除偏好。' }
-            : unresolved(reply),
+            : unresolved(reply, hold),
       }
     }
     const { goalQuote, dependencyQuote } = d

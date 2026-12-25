@@ -4,6 +4,7 @@ import type { Book, Turn } from './durable'
 import { reminderPrompt, sameContact, type ContactReview, type Target } from './submissionContact'
 import { matterId } from './submission'
 import { boundary } from './openMandates'
+import { matchesPause } from './duration'
 import { combined, matchCurrent, sharedPrompt, type SharedReading } from './sharedReading'
 
 const ids = z.array(z.number().int().positive())
@@ -183,18 +184,23 @@ function verifyEffects(count: number, value: unknown) {
 }
 
 // 按分段边界交还尚待办理的原话。不能按约定数重复扣除同一句，也不拼接中间被隔开的两段话。
-function parse(text: string, count: number, value: unknown) {
+function parse(text: string, targets: Target[], plan: ReminderPlan, value: unknown) {
   const parts = answer.safeParse(value).data?.parts
   if (!parts || parts.map((p) => p.quote).join('') !== text) return
+  const titles = [
+    ...targets.map((t) => t.title),
+    ...(plan.names ?? []).flatMap((n) => [n.course, n.task]),
+  ]
   let rest = ''
   for (const [i, p] of parts.entries()) {
     if (i && !boundary.test(parts[i - 1]!.quote.trimEnd().at(-1)!)) return
     if (!('action' in p)) {
       if (rest && 'action' in parts[i - 1]!) return
       rest += p.quote
-    }
+    } else if (p.action === '停止' && !matchesPause(p.quote, titles, p.duration === '今天'))
+      p.duration = '不明'
   }
-  const decisions = decideReminders(count, parts)
+  const decisions = decideReminders(targets.length, parts)
   if (!decisions) return
   return { decisions, rest, parts, text }
 }
@@ -356,7 +362,7 @@ export async function readReminderDecision(
     return shared ? combined.safeParse(value).data : { reminders: value, current: undefined }
   }
   const first = await read(instruction, { 本人原话: text, 约定: titles })
-  const reading = parse(text, targets.length, first?.reminders)
+  const reading = parse(text, targets, plan, first?.reminders)
   if (!reading) return
   const second = await read(checkInstruction(targets.length), { 原话: text, 提醒清单: titles })
   const review = reconcile(targets, plan, reading, second?.reminders)
@@ -417,7 +423,7 @@ export async function readReminderBatch(
   const second = rows(results[1])
   if (!first || !second) return
   return texts.map((text, i) => {
-    const reading = parse(text, targets.length, first[i]!.result)
+    const reading = parse(text, targets, plan, first[i]!.result)
     if (!reading) return
     const review = reconcile(targets, plan, reading, second[i]!.result)
     if (!review) return

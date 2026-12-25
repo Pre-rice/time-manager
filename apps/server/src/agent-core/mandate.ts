@@ -2,6 +2,7 @@ import { z } from 'zod'
 import type { Ask } from './agreements'
 import type { Snapshot } from './actions'
 import type { Preparation } from './preparation'
+import { matchesPause } from './duration'
 
 export type Proposal = {
   kind: 'propose'
@@ -12,7 +13,7 @@ export type Proposal = {
 }
 
 const revision = z.strictObject({
-  change: z.enum(['停止准备', '只查不说', '追加限制', '重新确认', '没有改变']),
+  change: z.enum(['停止准备', '今天暂停', '只查不说', '追加限制', '重新确认', '没有改变']),
   quote: z.string().trim().min(1),
   date: z.boolean().optional(),
 })
@@ -28,7 +29,7 @@ export async function revisionOf(
   const raw = await ask(
     `你正在按本人的委托准备资料。只判断这次发言对你接下来查阅、主动联系本人的许可有什么影响。以本人现在的决定为准，分清别人的话、假设和本人的意愿。
 只输出 JSON {"change":"决定","quote":"本次发言中支持判断的连续原话"}。
-停止准备：本人放弃了此事或不再让你查。
+停止准备：本人放弃了此事或不再让你查。今天暂停：本人明确只在今天暂停查阅，原话保留期限。其他临时限制用重新确认。
 只查不说：本人取消主动联系，或只让保留资料。
 追加限制：本人仍要主动联系，只增加了必须同时满足的条件。
 重新确认：本人想替换、放宽条件或改动含义不清。
@@ -42,7 +43,20 @@ export async function revisionOf(
     }),
   )
   const result = revision.safeParse(raw).data
-  return result && text.includes(result.quote) ? result : undefined
+  if (!result || !text.includes(result.quote)) return
+  if (
+    !validPause(result.change, text, title) ||
+    (result.change === '今天暂停' && !validPause(result.change, result.quote, title))
+  )
+    return { ...result, change: '重新确认' as const }
+  return result
+}
+
+export function validPause(change: string, statement: string, title: string) {
+  return (
+    (change !== '今天暂停' && change !== '停止准备') ||
+    matchesPause(statement, [title], change === '今天暂停')
+  )
 }
 
 // 只接受按顺序保存的完整交代。旧版拆分记录不能被误当成已复核的新委托。
@@ -58,7 +72,20 @@ export function conditions(job: Preparation) {
 }
 
 // 停查、仅取消联系、暂停等完整重述，均不能让旧的待发结论继续生效。
-export function restrict(job: Preparation, change: '停止准备' | '只查不说' | '修订条件') {
+export function restrict(
+  job: Preparation,
+  change: '停止准备' | '只查不说' | '修订条件' | { until: number; now: number },
+) {
+  if (typeof change === 'object') {
+    if (change.now >= change.until) return '暂停时段已过，未改变后续安排。'
+    if (job.step.kind === 'running') {
+      job.step = { kind: 'end', reason: '暂停时尝试已开始' }
+      return '这次准备已中断，不再采用返回的结果，也不会自动重试。'
+    }
+    job.next = Math.max(job.next, change.until)
+    if (job.hold || job.step.kind === 'paused') return '仍在等你确认，不会自动恢复。'
+    return '今天暂停查阅和转达。明天起仍按原委托和授权范围办理。'
+  }
   delete job.hold
   if (change === '修订条件') {
     delete job.reading
