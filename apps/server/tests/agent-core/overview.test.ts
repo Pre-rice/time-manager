@@ -224,6 +224,66 @@ it.each([
     ])
 })
 
+it.each([
+  '窗口新记录',
+  '只有旧记录',
+  '仅开回顾',
+  '已核对过',
+  '预算用尽',
+  '仍想安静',
+  '平台确认',
+  '已暂停',
+])('周一发现矛盾，周四临近时限再看 %s', async (mode) => {
+  let s = await reported()
+  const window = sample.due - 120
+  if (mode !== '仅开回顾')
+    await feed(
+      s,
+      { ...coverage, read: null, reminder: { original: '提前两小时提醒我提交', lead: 120 } },
+      later,
+    )
+  if (mode === '预算用尽')
+    await change(s, (b) => {
+      b.overview!.limit = 1
+    })
+  const ask = vi.fn(async (_: string, input: string) => {
+    const imminent = JSON.parse(input).选项[0].时机
+    if (imminent) expect(imminent).toContain('已到约定的提交提醒时段')
+    return mode === '已核对过' || (imminent && mode !== '仍想安静')
+      ? yes
+      : { picks: [], reason: '先等同步' }
+  })
+  const update = (checked: number, revision: number) =>
+    feed(
+      s,
+      { ...sample, revision, checked, submitted: mode === '平台确认' && checked >= window },
+      checked,
+    )
+  await update(later, 2)
+  const early = await advance(s, owner, later, later + 30, ask)
+  expect(early.length).toBe(Number(mode === '已核对过'))
+  await update(window - 1, 3)
+  expect(await advance(s, owner, window - 1, window, ask)).toEqual([])
+  expect(ask).toHaveBeenCalledOnce()
+  s = memory(JSON.parse(JSON.stringify(await load(s))))
+  if (mode === '已暂停')
+    await change(s, (b) => {
+      b.facts.stoppedSubmissions = [{ matterId: paperId, turn: 'pause', until: sample.due }]
+    })
+  const messages = []
+  for (const i of [0, 1, 2]) {
+    if (mode !== '只有旧记录') await update(window + i, 4 + i)
+    messages.push(...(await advance(s, owner, window + i, window + i, ask)))
+  }
+  expect(messages).toEqual(
+    mode === '窗口新记录' ? [[window, expect.stringContaining('确认一下提交回执')]] : [],
+  )
+  expect(ask).toHaveBeenCalledTimes(mode === '窗口新记录' || mode === '仍想安静' ? 2 : 1)
+  const b = await load(s)
+  expect(b.state.contacts.some((c) => c.reminded)).toBe(false)
+  expect(b.school?.attempts).toHaveLength(0)
+})
+
 it.each(['平台已交', '本人停联', '模型静默'])('矛盾判断期间%s，不能留下过时提醒', async (mode) => {
   const store = await reported()
   await feed(store, { ...sample, checked: later, revision: 2 }, later)

@@ -24,7 +24,7 @@ type Highlight = {
   key: string
 }
 type Suggestion = Extract<Action, { kind: 'contact' | 'progress' }>
-type Candidate = Highlight & { action: Suggestion; by?: number }
+type Candidate = Highlight & { action: Suggestion; timing: string | undefined }
 export type Overview = {
   until: number
   mode: 'observe' | 'suggest'
@@ -66,11 +66,21 @@ function discover(book: Book, now: number, capacity: Context['capacity']) {
   const candidates: Candidate[] = []
   let next = Infinity
   const lead = facts.lead + margin
-  function add(kind: Highlight['kind'], action: Suggestion, basis: unknown, by?: number) {
+  function add(
+    kind: Highlight['kind'],
+    action: Suggestion,
+    basis: unknown,
+    by?: number | '提交提醒',
+  ) {
     const key = createHash('sha256')
       .update(JSON.stringify([kind, basis, by, facts.wishes, facts.lead]))
       .digest('hex')
-    candidates.push({ kind, action, key, matters: action.matters, ...(by !== undefined && { by }) })
+    let timing
+    if (by === '提交提醒')
+      timing = '已到约定的提交提醒时段，时段内的记录仍不符。只考虑是否需要核对回执。'
+    else if (by !== undefined)
+      timing = now > by - facts.lead ? '已不足预留的提前量' : '已到设置的提前提醒窗口'
+    candidates.push({ kind, action, key, matters: action.matters, timing })
   }
   for (const b of facts.bookings) {
     if (b.blockId && capacity.reserved.includes(b.blockId) && b.end > now)
@@ -128,11 +138,14 @@ function discover(book: Book, now: number, capacity: Context['capacity']) {
     if (mismatch && mismatch.checked <= now) {
       const text =
         `「${m.title}」${time(m.due)} ${submissionDeadline(m)}。` + describeMismatch(mismatch, time)
-      // 同一次自报不因平台反复刷新而重复询问。
-      add('提交记录不符', { kind: 'progress', matters: [m.id], text, mismatch }, [
-        m.id,
-        mismatch.turn,
-      ])
+      // 早先可能在等同步。只有约定时段内的新证据值得再判断，不能拿旧记录反复问。
+      const remindAt = m.submission?.alert?.remindAt
+      add(
+        '提交记录不符',
+        { kind: 'progress', matters: [m.id], text, mismatch },
+        [m.id, mismatch.turn, m.due],
+        remindAt !== undefined && mismatch.checked >= remindAt ? '提交提醒' : undefined,
+      )
       continue
     }
     const missing = unknown.includes(m.id)
@@ -282,14 +295,12 @@ export function overviewTurn(
     const input = {
       此刻: scan.time(now),
       本人偏好: facts.wishes,
-      选项: available.map(({ matters, kind, by, action }, i) => ({
+      选项: available.map(({ matters, kind, timing, action }, i) => ({
         编号: i + 1,
         涉及: facts.matters.filter((m) => matters.includes(m.id)).map((m) => m.title),
         提议: purpose[kind],
         ...(action.kind === 'progress' && action.mismatch && { 核对依据: action.text }),
-        ...(by !== undefined && {
-          时机: now > by - facts.lead ? '已不足预留的提前量' : '已到设置的提前提醒窗口',
-        }),
+        ...(timing && { 时机: timing }),
         最近相关联系: state.contacts
           .filter((c) => c.subjects.some((s) => matters.includes(s.id)))
           .slice(-3)
