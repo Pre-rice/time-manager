@@ -2,6 +2,7 @@ import { z } from 'zod'
 import type { Ask } from './agreements'
 import type { Book, Turn } from './durable'
 import { conditions, revisionOf, validPause } from './mandate'
+import { disputedRestriction } from './restriction'
 
 const item = z.strictObject({
   id: z.number().int().positive(),
@@ -22,8 +23,42 @@ export type Control = {
   grant: string
   confirmation?: string
   title: string
-  action: '停止准备' | '今天暂停' | '只查不说' | '指向不明' | '修订条件' | '解除暂缓'
+  action: '停止准备' | '今天暂停' | '只查不说' | '指向不明' | '修订条件' | '解除暂缓' | '待确认'
   quote: string
+}
+
+// 只接受对那份仍在暂缓的原委托的完整答复。不能从同名事项、转述或单说“继续”推断恢复。
+export function answerRestriction(book: Book, turn: Turn) {
+  if (!turn.conversation?.trim() || turn.replyToCheckIn || turn.replyToTiming || turn.replyToSignal)
+    return
+  const matches: { hold: string; control: Control }[] = []
+  for (const job of book.preparations ?? []) {
+    if (!job.hold || job.step.kind === 'end' || (turn.focus && turn.focus !== job.matterId))
+      continue
+    const question = book.receipts.find((r) => r.turn.id === job.hold)
+    if (question?.turn.conversation !== turn.conversation) continue
+    const pending = question.controls?.find(
+      (c) =>
+        c.action === '待确认' &&
+        c.matterId === job.matterId &&
+        c.grant === job.grant &&
+        c.confirmation === job.confirmation &&
+        book.facts.matters.some((m) => m.id === job.matterId && m.title === c.title),
+    )
+    if (!pending) continue
+    const suffix = '查阅「' + pending.title + '」'
+    const text = turn.text.trim()
+    if (text === '继续' + suffix || text === '停止' + suffix)
+      matches.push({
+        hold: job.hold,
+        control: {
+          ...pending,
+          quote: turn.text,
+          action: text === '继续' + suffix ? '解除暂缓' : '停止准备',
+        },
+      })
+  }
+  return matches.length === 1 ? matches[0] : undefined
 }
 
 export const boundary = /[，,。！？!?；;\n]/
@@ -88,6 +123,7 @@ export async function openMandates(
   ask: Ask,
   previous: string | undefined,
   question: Book['receipts'][number] | undefined,
+  checkVoice = false,
 ) {
   const jobs = (book.preparations ?? []).filter(
     (j) => j.step.kind !== 'end' && j.step.kind !== 'paused',
@@ -190,6 +226,17 @@ export async function openMandates(
     const index = id - 1
     const job = jobs[index]
     if (!job || !turn.text.includes(quote)) return
+    const disputed =
+      checkVoice &&
+      disputedRestriction(
+        turn.text,
+        [options[index]!.事项!],
+        change === '没有改变' ? '照旧' : '变更',
+      )
+    if (disputed) {
+      add(index, '待确认', disputed)
+      continue
+    }
     if (change === '没有改变') continue
     if (change !== '指向不明') {
       if (name) {
@@ -220,6 +267,8 @@ export async function openMandates(
       turn.text,
     )
     if (check?.change !== '没有改变' || check.date) return
+    const disputed = checkVoice && disputedRestriction(turn.text, [missing.事项!], '照旧')
+    if (disputed) add(missing.id - 1, '待确认', disputed)
   }
   // 没有称呼也没有紧邻上文，模型不能替用户选择停掉谁。
   if (unspecified) {

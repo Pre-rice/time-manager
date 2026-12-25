@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest'
 import type { Ask } from '../../src/agent-core/agreements'
-import { receiveByScope } from '../../src/agent-core/durable'
+import { receiveByScope, receiveTogether } from '../../src/agent-core/durable'
 import {
   ModelUnavailable,
   recoveriesPerMinute,
@@ -13,7 +13,7 @@ import { owner } from './mixedWeek'
 import { say } from './openConversation'
 import { saved } from './recovery'
 import { before, courseStore, replayOutage } from './restored'
-import { none, reminderExperiments } from './reminderCases'
+import { measure, none, reminderExperiments } from './reminderCases'
 import { score } from './score'
 
 const except = '除了观鸟记录其他的都别再提醒我了。'
@@ -65,6 +65,21 @@ it('同一场故障恢复后按原消息结清。两次合读均按一次请求�
   expect(row.decisions).toHaveLength(8)
   expect(row.decisions.filter((d) => d && typeof d === 'object' && 'rows' in d)).toHaveLength(2)
 })
+
+it.each([except, '古建调研今后别再催了。'])(
+  '批量恢复时逐句核对，区分明确排除与两次漏读 %s',
+  async (text) => {
+    const row = await replayOutage(0, 'before', model, text, before, receiveTogether)
+    expect(row.decisions.filter((d) => d && typeof d === 'object' && 'rows' in d)).toHaveLength(2)
+    expect(measure(row, before.length + 1)).toMatchObject({
+      sent: [2],
+      onTime: [2],
+      closed: true,
+      waiting: text === except ? [] : [1],
+      stopped: text === except ? [1] : [],
+    })
+  },
+)
 
 it('跨场景沿用同一错误理解，分数必须暴露误发、误停和漏报', async () => {
   const rows: object[] = []

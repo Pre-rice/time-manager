@@ -31,7 +31,7 @@ import { endOfDay } from './duration'
 import { otherCourseNames, sharedSubject } from './sharedReading'
 import { review, settle } from './review'
 import { enabled, overviewTurn, type Overview } from './overview'
-import { openMandates, remainingStatement, type Control } from './openMandates'
+import { answerRestriction, openMandates, remainingStatement, type Control } from './openMandates'
 import {
   activeReminders,
   unchangedReminders,
@@ -100,6 +100,8 @@ export type Turn = Exchange & {
 }
 type Recovery = { at: number; attempts: number; limitedUntil?: number; reclaimAt?: number }
 type Incoming = {
+  checkVoice?: true
+  readingAnswer?: string
   requests?: number
   otherTopic?: string
   narrative?: { version: number; topic: string } | null
@@ -290,13 +292,39 @@ export function applyControls(book: Book, first: Incoming, controls: Control[], 
   const options: string[] = []
   for (const [i, c] of controls.entries()) {
     const job = jobs[i]!
+    if (c.action === '待确认') {
+      if (job.step.kind === 'running') {
+        job.step = { kind: 'end', reason: '等待确认时尝试已开始' }
+        replies.push('「' + c.title + '」这次准备已中断，不再采用返回的结果，也不会自动重试。')
+        continue
+      }
+      if (!first.turn.conversation?.trim()) {
+        replies.push('「' + c.title + '」' + restrict(job, '修订条件'))
+        continue
+      }
+      job.hold = first.turn.id
+      const name = '「' + c.title + '」'
+      replies.push(
+        '是否继续查阅' +
+          name +
+          '？确认前我先不查，也不主动转达。可以回复“继续查阅' +
+          name +
+          '”或“停止查阅' +
+          name +
+          '”。',
+      )
+      continue
+    }
     if (c.action === '指向不明') {
       job.hold = first.turn.id
       options.push('「' + c.title + '」')
       continue
     }
-    if (c.action === '解除暂缓') delete job.hold
-    else
+    if (c.action === '解除暂缓') {
+      delete job.hold
+      if (controls.length === 1)
+        replies.push('「' + c.title + '」已解除暂缓，仍受原委托和授权限制。')
+    } else
       replies.push(
         '「' +
           c.title +
@@ -559,8 +587,11 @@ async function enqueue(store: Store, turn: Turn, now: number, protocol: Protocol
         j.hold &&
         book.facts.matters.some((m) => m.id === j.matterId && m.title === turn.text.trim()),
     )
+    const readingAnswer =
+      protocol === 'together' && !quoted && !signal && answerRestriction(book, turn)
     // 原样选项可以直接作答。自由回复即使引用过往询问，也可能同时改变其他作业的约定。
     const direct =
+      readingAnswer ||
       quoted?.choice ||
       (signal
         ? !source || signalChoice(book, source, turn.text)
@@ -580,6 +611,8 @@ async function enqueue(store: Store, turn: Turn, now: number, protocol: Protocol
     // 指定事项中的提醒可能还点名了别的作业。整句按序提交，不能只办理其中的进度询问。
     const title = !signal && !targets && independentTitle(book, turn)
     const entry: Incoming = {
+      ...(protocol === 'together' && { checkVoice: true }),
+      ...(readingAnswer && { readingAnswer: readingAnswer.hold }),
       ...(title && {
         independent: {
           title,
@@ -617,6 +650,7 @@ async function enqueue(store: Store, turn: Turn, now: number, protocol: Protocol
       if (only) entry.readingOnly = only
     }
     if (protocol === 'together' && entry.reminderPlan) {
+      entry.reminderPlan.checkVoice = true
       const subject = sharedSubject(book, entry)
       if (subject) entry.reminderPlan.shared = { subject: structuredClone(subject) }
     }
@@ -633,7 +667,7 @@ async function understandTurn(
   now: number,
   ask: Ask,
   reading?: Reading,
-): Promise<Awaited<ReturnType<typeof interpret>> & { controls?: Control[] }> {
+): ReturnType<typeof interpret> {
   const text = first.reminderPlan
     ? (first.reminderPlan.rest ?? first.turn.text)
     : reminderRemainder(first.turn.text, first.alerts)
@@ -659,6 +693,17 @@ async function understandTurn(
     }
   }
   if (!turn.text) return { answer: '', outcome: { kind: 'none', reply: '' } }
+  if (first.readingAnswer) {
+    const answer = answerRestriction(before, turn)
+    if (answer?.hold !== first.readingAnswer)
+      return { answer: '', outcome: { kind: 'none', reply: '原先的查阅约定有变化，未改动。' } }
+    return {
+      answer: '',
+      controls: [answer.control],
+      matterId: answer.control.matterId,
+      outcome: { kind: 'none', reply: '' },
+    }
+  }
   // 抵达之后插入的提醒不能倒过来改变本句承接的话题。
   const contactCount = first.contactsAtArrival ?? before.state.contacts.length
   const last = before.receipts.at(-1)
@@ -733,6 +778,7 @@ async function understandTurn(
       ask,
       sameDay ? previous?.matterId : undefined,
       question,
+      first.checkVoice,
     )
     const rest = remainingStatement(turn.text, controls)
     if (!controls || rest === undefined)
@@ -792,11 +838,14 @@ async function understandTurn(
       .map((p) => ({
         matterId: p.matterId,
         reviewed: !!controls,
+        grant: p.grant,
+        ...(p.confirmation && { confirmation: p.confirmation }),
         paused: p.step.kind === 'paused',
         originals: conditions(p),
         notify: p.notify,
       })),
     shared?.proposal,
+    first.checkVoice,
   )
   return controls?.length ? { ...parsed, controls } : parsed
 }
@@ -1319,6 +1368,8 @@ export async function handleIncoming(
     )
       receipt.proposalVersion = book.facts.version
     delete receipt.preparations
+    delete receipt.checkVoice
+    delete receipt.readingAnswer
     delete receipt.preparationDayEnd
     delete receipt.readingOnly
     delete receipt.narrative
@@ -1327,6 +1378,7 @@ export async function handleIncoming(
     delete receipt.adjacentReport
     delete receipt.targets
     if (receipt.reminderPlan) {
+      delete receipt.reminderPlan.checkVoice
       delete receipt.reminderPlan.names
       delete receipt.reminderPlan.shared
     }

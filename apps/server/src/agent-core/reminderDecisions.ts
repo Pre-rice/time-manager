@@ -5,6 +5,7 @@ import { reminderPrompt, sameContact, type ContactReview, type Target } from './
 import { matterId } from './submission'
 import { boundary } from './openMandates'
 import { matchesPause } from './duration'
+import { disputedRestriction } from './restriction'
 import { combined, matchCurrent, sharedPrompt, type SharedReading } from './sharedReading'
 
 const ids = z.array(z.number().int().positive())
@@ -29,6 +30,7 @@ const decision = z.enum(['无变更', '维持', '停止', '今天暂停', '澄�
 type Decision = z.infer<typeof decision>
 
 export type ReminderPlan = {
+  checkVoice?: true
   shared?: SharedReading
   dayEnd: number
   rest?: string
@@ -277,6 +279,32 @@ function unresolvedNames(plan: ReminderPlan, parts: ReminderPart[]) {
   return uncertain
 }
 
+// 两遍判断都可能跳过改口。被明确列作例外与没提过它是两回事。
+function disputed(plan: ReminderPlan, parts: ReminderPart[], i: number, decision: Decision) {
+  const names = plan.names
+  if (!plan.checkVoice || !names) return false
+  const name = names[i]!
+  const stopping = decision === '停止' || decision === '今天暂停'
+  const focused =
+    plan.focus === i + 1 &&
+    !parts.some((p) => names.some((n) => [n.course, n.task].some((t) => t && p.quote.includes(t))))
+  const titles = [name.task, name.course].filter(Boolean)
+  return parts.some((p, index) => {
+    if ('action' in p && p.except.includes(i + 1) && /除|以外|之外/.test(p.quote)) return false
+    const reported = p.voice === '转述' || p.voice === '否认' || p.voice === '假设'
+    // 模型也可能把独立称呼切到前一段。只补回紧邻的原样称呼，不从其他陈述借用对象。
+    const prior = parts[index - 1]?.quote ?? ''
+    const topic = /[，,]\s*$/.test(prior) && titles.includes(prior.trim().slice(0, -1).trim())
+    return disputedRestriction(
+      topic ? prior + p.quote : p.quote,
+      titles,
+      stopping ? '变更' : reported ? '非本人指令' : p.voice === '陈述' ? '陈述' : '照旧',
+      focused,
+      '提醒',
+    )
+  })
+}
+
 function reconcile(
   targets: Target[],
   plan: ReminderPlan,
@@ -289,7 +317,7 @@ function reconcile(
   const uncertain = unresolvedNames(plan, parts)
   const checks = targets.map((target, i): ContactReview => {
     const base = { ...target, quote: text }
-    if (uncertain.has(i) || verified[i] !== decisions[i])
+    if (uncertain.has(i) || verified[i] !== decisions[i] || disputed(plan, parts, i, decisions[i]!))
       return { ...base, decision: '等待', clarify: true }
     switch (decisions[i]!) {
       case '无变更':

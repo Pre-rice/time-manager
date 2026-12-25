@@ -8,8 +8,9 @@ import { identify, references, type PendingTiming } from './references'
 import type { Invitation } from './commitments'
 import type { Period } from './availability'
 import { describeSubmission } from './submission'
-import { clauseAt } from './openMandates'
+import { clauseAt, type Control } from './openMandates'
 import { durationOf } from './duration'
+import { disputedRestriction } from './restriction'
 import {
   currentTiming,
   endOfDay,
@@ -256,13 +257,16 @@ export async function interpret(
   previous?: Previous,
   preparing?: {
     reviewed?: boolean
+    grant: string
+    confirmation?: string
     matterId: string
     originals: string[] | undefined
     paused: boolean
     notify: boolean
   }[],
   proposal?: SharedReading['proposal'],
-): Promise<{ answer: string; outcome: Outcome; matterId?: string }> {
+  checkVoice = false,
+): Promise<{ answer: string; outcome: Outcome; matterId?: string; controls?: Control[] }> {
   const { matters, checkIns = [] } = facts
   const zone = createBusinessTimeZone(prefs.timeZone)
   const local = (minute: number) => zone.format(new Date(minute * 60000)).slice(0, 16)
@@ -315,6 +319,31 @@ export async function interpret(
     )
     if (!revision) return { answer: '', outcome: invalid }
     const base = { answer: revision.date ? answerDate(matter) : '', matterId: matter.id }
+    const quote =
+      checkVoice &&
+      disputedRestriction(
+        turn.text,
+        [matter.title],
+        revision.change === '没有改变' ? '照旧' : '变更',
+        turn.focus === matter.id,
+      )
+    if (quote) {
+      const { matterId, grant, confirmation } = preparation
+      return {
+        ...base,
+        outcome: none,
+        controls: [
+          {
+            matterId,
+            grant,
+            ...(confirmation && { confirmation }),
+            title: matter.title,
+            quote,
+            action: '待确认',
+          },
+        ],
+      }
+    }
     if (revision.change === '追加限制') {
       if (!preparation.originals?.length || grants.length !== 1)
         return { ...base, outcome: invalid }
@@ -429,6 +458,25 @@ export async function interpret(
         at: now,
         options,
       },
+    }
+  }
+  if (
+    checkVoice &&
+    target &&
+    (d?.kind === 'none' || d?.kind === 'timing') &&
+    disputedRestriction(
+      turn.text,
+      [target.goal.title],
+      d.kind === 'timing' ? '变更' : '照旧',
+      turn.focus === target.goal.id,
+    )
+  ) {
+    return {
+      answer: date && matter ? answerDate(matter) : '',
+      outcome: unresolved(
+        '我没听准你是否想暂停邀请。请说一下要不要再提、停多久。',
+        target.invitation.id,
+      ),
     }
   }
   if (d?.kind === 'timing') {
