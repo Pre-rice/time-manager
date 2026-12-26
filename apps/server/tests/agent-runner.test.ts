@@ -56,6 +56,9 @@ function testServer(handler?: RequestListener) {
   })
 }
 
+// 模拟服务端在领取或续约时签发租约，不能让测试环境的启动时间占用租期。
+const leaseExpiry = () => new Date(Date.now() + 30_000).toISOString()
+
 describe('本地 runner 的真实环境与连接边界', () => {
   it('已确认空闲时直接领取，合并短间隔相同心跳，目录变化时立即上报', async () => {
     const root = await temporary()
@@ -248,13 +251,13 @@ describe('本地 runner 的真实环境与连接边界', () => {
             payload = { userId, deviceId }
           }
           if (endpoint === 'active') payload = { claim: null }
-          if (endpoint === 'renew')
-            payload = { control: 'continue', leaseExpiresAt: claim?.leaseExpiresAt }
+          if (endpoint === 'renew') payload = { control: 'continue', leaseExpiresAt: leaseExpiry() }
           if (endpoint === 'result') payload = { received: true, accepted: true }
           if (endpoint === 'claim') {
             let body = ''
             for await (const chunk of request) body += chunk
             reported = JSON.parse(body).temporaryExecutions
+            if (claim) claim.leaseExpiresAt = leaseExpiry()
             payload = { claim, retainTemporaryExecutions: retain }
           }
           response.setHeader('Content-Type', 'application/json').end(JSON.stringify(payload))
@@ -315,7 +318,8 @@ describe('本地 runner 的真实环境与连接边界', () => {
         await new Promise((done) => server.close(done))
       }
     },
-    30_000,
+    // 三次独立的 PowerShell 命令及其工作区清理。
+    120_000,
   )
 
   it.skipIf(process.platform !== 'win32').each([
@@ -357,22 +361,27 @@ describe('本地 runner 的真实环境与连接边界', () => {
       const requested: string[] = []
       let nextClaim: typeof claim | null = claim
       let child: ChildProcess | undefined
+      const protocol = new AbortController()
+      let deadline: NodeJS.Timeout | undefined
       const polling = ['idle', 'after-result', 'rejected-result'].includes(stage)
       const { server, origin } = await testServer(async (request, response) => {
         try {
           const endpoint = request.url?.split('/').at(-1) ?? ''
+          // 首次请求前还要启动 Windows 凭据服务和进程锁。进入协议后仍须在 15 秒内退出。
+          deadline ??= setTimeout(() => protocol.abort(), 15_000)
           requested.push(endpoint)
           if (endpoint === stage) {
             const stopped = once(child!, 'message', { signal: AbortSignal.timeout(10_000) })
             child!.send('stop')
             expect((await stopped)[0]).toBe('stopped')
           }
+          if (endpoint === 'claim' && nextClaim) nextClaim.leaseExpiresAt = leaseExpiry()
           const responses: Record<string, unknown> = {
             identity: { userId, deviceId },
             active: { claim: null },
             heartbeat: { received: true },
             claim: { claim: nextClaim },
-            renew: { control: 'continue', leaseExpiresAt: claim.leaseExpiresAt },
+            renew: { control: 'continue', leaseExpiresAt: leaseExpiry() },
             checkpoint: { received: true },
             result: { received: true, accepted: stage !== 'rejected-result' },
           }
@@ -457,7 +466,9 @@ describe('本地 runner 的真实环境与连接边界', () => {
           diagnostics += chunk
         })
         child.stdout!.resume()
-        const [code] = await once(child, 'exit', { signal: AbortSignal.timeout(15_000) })
+        const [code] = await once(child, 'exit', {
+          signal: AbortSignal.any([protocol.signal, AbortSignal.timeout(60_000)]),
+        })
         expect({ code, diagnostics }).toEqual({ code: 0, diagnostics: '' })
         const sequence = ['identity', 'active', 'heartbeat', 'claim', 'renew', 'checkpoint']
         if (polling) {
@@ -489,6 +500,7 @@ describe('本地 runner 的真实环境与连接边界', () => {
             acknowledged: false,
           })
       } finally {
+        clearTimeout(deadline)
         if (child && child.exitCode === null && child.signalCode === null) {
           child.kill()
           await once(child, 'exit')
@@ -497,6 +509,7 @@ describe('本地 runner 的真实环境与连接边界', () => {
         await new Promise((done) => server.close(done))
       }
     },
+    120_000,
   )
   it.each(['before', 'identity', 'active', 'heartbeat'])(
     '在%s阶段停止轮询后，不再领取新步骤',
