@@ -19,9 +19,12 @@ export type ReadPublic = (
   query: PublicQuery,
 ) => Promise<
   PublicQuery &
-    ({ kind: 'published'; paragraphs: Paragraph[] } | { kind: 'pending'; availableAt: number })
+    (
+      | { kind: 'published'; paragraphs: Paragraph[]; validUntil?: number }
+      | { kind: 'pending'; availableAt: number }
+    )
 >
-type Excerpt = { source: string; text: string; requires?: string }
+type Excerpt = { source: string; text: string; requires?: string; validUntil?: number }
 type Step =
   | { kind: 'decide' }
   | { kind: 'read'; source: string }
@@ -249,12 +252,23 @@ async function decide(
   return job.notify ? { kind: 'verify' } : end('保留资料，不主动联系')
 }
 
-function share(book: Book, p: Preparation, proof: number[], now: number) {
-  const { facts, state } = book
-  const item = facts.matters.find((m) => m.id === p.matterId)!
+// 附件和未引用的更正同样参与过判断。任一来源已失效，就不能再沿用当时的结论。
+function expired(evidence: Excerpt[], at: number) {
+  return evidence.some(
+    ({ validUntil }) =>
+      validUntil !== undefined && (!Number.isSafeInteger(validUntil) || validUntil <= at),
+  )
+}
+
+function material(book: Book, p: Preparation, proof: number[], now: number) {
+  const item = book.facts.matters.find((m) => m.id === p.matterId)
   if (
+    !item ||
+    expired(p.evidence, now) ||
     !p.notify ||
+    !Array.isArray(proof) ||
     !proof.length ||
+    proof.some((n) => !Number.isSafeInteger(n) || !p.evidence[n - 1]) ||
     !isDeepStrictEqual(p.reading?.cite, proof) ||
     !verified(item.title, p, proof)
   )
@@ -264,14 +278,59 @@ function share(book: Book, p: Preparation, proof: number[], now: number) {
     '我查了「' + item.title + '」' + p.edition + '的公开说明，找到了你关心的要求。',
     ...quotes.map((q) => q.source + '「' + q.text + '」'),
   ].join('\n')
+  return { text, sources: [...new Set(quotes.map((q) => q.source))] }
+}
+
+// 回看只认原联系和原委托，不生成可执行动作，不消耗读取次数。
+export function sharedMaterial(book: Book, goal: string, position: number, now: number) {
+  const contact = book.state.contacts[position - 1]
+  if (
+    !contact?.share?.confirmation ||
+    !Number.isSafeInteger(contact.at) ||
+    contact.subjects.length !== 1 ||
+    contact.subjects[0]?.id !== goal ||
+    contact.at > now ||
+    !book.prefs.allowed
+  )
+    return
+  const { grant, confirmation } = contact.share
+  const jobs = book.preparations?.filter((p) => p.grant === grant)
+  if (jobs?.length !== 1) return
+  const p = jobs[0]!
+  if (
+    p.matterId !== goal ||
+    p.confirmation !== confirmation ||
+    !p.scope ||
+    p.hold ||
+    p.step.kind !== 'end' ||
+    !p.reading ||
+    !access(book, p, now) ||
+    readingPaused(book, p, pendingReadings(book))
+  )
+    return
+  const result = material(book, p, p.reading.cite, now)
+  if (!result || result.text !== contact.text) return
+  return {
+    position,
+    at: contact.at,
+    confirmation,
+    digest: p.reading.digest,
+    edition: p.edition,
+    sources: result.sources,
+  }
+}
+
+function share(book: Book, p: Preparation, proof: number[], now: number) {
+  const result = material(book, p, proof, now)
+  if (!result) return
   const action = {
     kind: 'share' as const,
     matterId: p.matterId,
     grant: p.grant,
-    text,
+    text: result.text,
     ...(p.confirmation && { confirmation: p.confirmation }),
   }
-  return blocked(state, facts, action, now) ? undefined : action
+  return blocked(book.state, book.facts, action, now) ? undefined : action
 }
 
 // 准备只提供已经核准的内容，不能独立决定再发一条消息。
@@ -325,6 +384,7 @@ async function lookup(
     step: { kind: 'decide' },
     evidence: paragraphs.map((p) => ({
       source: query.source,
+      ...(result.validUntil !== undefined && { validUntil: result.validUntil }),
       ...(typeof p === 'string' ? { text: p } : p),
     })),
   }
@@ -350,6 +410,7 @@ export async function prepare(
   }
   const grant = access(book, job, now)
   if (!grant) return save('授权或目的已失效')
+  if (expired(job.evidence, now)) return save('资料已失效')
   if (step.kind === 'end' || step.kind === 'paused') return
   if (step.kind === 'running') return save('尝试中断，未自动重试')
   if (step.kind === 'share') throw Error('待转达的资料应由共同回顾处理')
@@ -429,6 +490,7 @@ export async function prepare(
   const latest = await store.load(owner)
   const start = time(now)
   if (!current(latest.book, start)) return
+  if (expired(job.evidence, start)) return save('资料已失效')
   let result: Result
   try {
     result = await run(start)
@@ -462,6 +524,11 @@ export async function prepare(
     if (at >= expires) return save('结果已过期')
     const p = current(saved.book, at)
     if (!p) return
+    if (expired(p.evidence, at) || (result.evidence && expired(result.evidence, at))) {
+      p.step = end('资料已失效')
+      if (await store.save(owner, saved.revision, saved.book)) return
+      continue
+    }
     if (result.waiting) p.waiting = result.waiting
     p.evidence.push(...(result.evidence ?? []))
     p.questions = draft.questions

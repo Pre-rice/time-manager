@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from 'node:util'
+import { pruneProjectReturns, resumeProject, type ProjectReturn } from './projectReturn'
 import {
   completeTurn,
   independent,
@@ -166,6 +167,7 @@ export type Book = {
   retryMinutes?: number[]
   modelReady?: { service: string; epoch: number; at: number }[]
   preparations?: Preparation[]
+  projectReturns?: ProjectReturn[]
   overview?: Overview
   school?: School
   facts: Snapshot
@@ -1842,6 +1844,7 @@ export function waitingFor(book: Book) {
 export function schedule(book: Book, now: number, resumed = false) {
   const { facts, state, prefs } = book
   if (state.pending) throw new Error('不能接管其他待执行动作')
+  pruneProjectReturns(book, now)
   const waiting = waitingFor(book)
   facts.checkIns = (facts.checkIns ?? []).flatMap((q) => {
     // 窗口内收到的改口，等处理完才清理原约定。窗口过后发来的消息不能让旧询问复活。
@@ -2017,10 +2020,13 @@ async function runWake(
   if (!Number.isSafeInteger(at) || at < now) throw new Error('无效的执行时间')
   if (overview?.lost) return
   overview?.verify(turn.state, at)
-  const { state, message } = deliver(book, turn.state, facts, at)
-  if (mode === 'due' && !message) return
+  const { state } = deliver(book, turn.state, facts, at)
+  const contacts = state.contacts.slice(book.state.contacts.length)
+  if (mode === 'due' && !contacts.length) return
+  for (const contact of contacts) if (contact.invitation) resumeProject(book, contact)
+  const message = contacts.length ? contacts.map((c) => c.text).join('\n\n') : undefined
   // 只在联系落库时记录当时的约定。学校换日期不换约，不能靠提醒正文或日期还原。
-  const alerts = state.contacts.slice(book.state.contacts.length).filter((c) => c.alert)
+  const alerts = contacts.filter((c) => c.alert)
   if (alerts.length) {
     const targets = activeReminders(book, at, true)
     for (const contact of alerts) {

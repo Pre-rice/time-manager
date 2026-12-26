@@ -20,7 +20,9 @@ import {
   reviewInvitationContact,
 } from '../../src/agent-core/timingReview'
 import { ordinary } from './overview'
-import { cameraChoice, equipment, release, reservation } from './preparation'
+import { cameraChoice, equipment, release, reservation, readGuide, office } from './preparation'
+import { left, tonight } from './projectReturn'
+import { openReturnMaterial } from '../../src/agent-core/projectDiscussion'
 import { interrupt, keep, now as interruptedAt } from './interruption'
 import { lab } from './campus'
 import { earlier, initial, later, twoCourses } from './recovery'
@@ -596,6 +598,40 @@ describe.skipIf(!local)('隔离库的约定、唤醒与回执', () => {
     expect(await restart(warning + 2)).toEqual([])
     expect((await store.load(owner)).book.state.contacts).toHaveLength(2)
   }, 30000)
+  it('两周后两个进程竞争接续，同名项目和相同联系序号只能打开各自的原文', async () => {
+    const { db, store, restart } = await experiment()
+    const cases = [
+      ['甲', '证件需要原件吗？', '办理资格证明必须提前到东楼。'],
+      ['乙', '要带哪一寸照片？', '办理资格证明必须提前到西楼。'],
+    ] as const
+    for (const [owner, note, text] of cases) {
+      await db.seed(
+        await left(owner, note, async (q) =>
+          q.source === office
+            ? { ...q, kind: 'published', paragraphs: ['旧版已撤销', text], validUntil: tonight + 5 }
+            : readGuide(q),
+        ),
+      )
+    }
+    const race = (
+      await Promise.all([restart(tonight, 'overview'), restart(tonight, 'overview')])
+    ).flat()
+    expect(race.filter((s) => s.startsWith('模拟回顾')).sort()).toEqual([
+      '模拟回顾 乙',
+      '模拟回顾 甲',
+    ])
+    for (const [owner, note, text] of cases) {
+      const { book } = await store.load(owner)
+      expect(book.state.contacts).toHaveLength(2)
+      expect(book.state.contacts[1]!.text).toContain(note)
+      expect(book.state.contacts[1]!.text).not.toContain(text)
+      expect(await openReturnMaterial(store, owner, 2, tonight + 1)).toMatchObject({
+        position: 1,
+        text: expect.stringContaining(text),
+      })
+      expect(await openReturnMaterial(store, owner, 2, tonight + 5)).toBeUndefined()
+    }
+  })
   it('同库两人的限时设置分别生效，两个进程在到期时各项目只邀一次', async () => {
     const { db, store, restart } = await experiment()
     for (const [owner, goal] of [

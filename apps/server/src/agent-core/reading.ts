@@ -25,9 +25,20 @@ function input(title: string, job: Preparation) {
 }
 
 function digest(prompt: string, job: Preparation, cite: number[]) {
+  // 旧资料没有有效期，保持原有核对方式。时限只来自来源适配器。
+  const limits = job.evidence.some((e) => e.validUntil !== undefined)
+    ? [job.evidence.map((e) => e.validUntil)]
+    : []
   return createHash('sha256')
     .update(
-      JSON.stringify([job.matterId, job.grant, prompt, job.evidence.map((e) => e.requires), cite]),
+      JSON.stringify([
+        job.matterId,
+        job.grant,
+        prompt,
+        job.evidence.map((e) => e.requires),
+        cite,
+        ...limits,
+      ]),
     )
     .digest('hex')
 }

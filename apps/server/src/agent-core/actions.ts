@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import type { ReturnBasis } from './projectReturn'
 import { createBusinessTimeZone } from '@tm/shared'
 import { conflicts, riskKeys, type Conflict } from './conflicts'
 import {
@@ -106,6 +107,7 @@ export type Action =
 export type Part = Exclude<Action, { kind: 'read' }>
 type InvitationBasis = {
   kind: 'invitation'
+  resumption?: ReturnBasis
   channel: 'conversation' | 'first' | 'optional'
   step: string
   minutes: number
