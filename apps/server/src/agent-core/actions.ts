@@ -26,6 +26,7 @@ import {
 import { checkInText, verifiedTopic, type CheckIn } from './checkIn'
 import type { PendingTiming } from './references'
 import { currentTiming, type Timing } from './timing'
+import { checkInitiative, initiativeRules, type Initiative } from './initiative'
 import {
   planSignal,
   signalText,
@@ -52,6 +53,7 @@ export type Snapshot = Calendar & {
     { turn: string } | { turn?: never; chosenAt: number }
   ))[]
   wishes: string[]
+  initiative?: Initiative[]
   invitations?: Invitation[]
   timings?: Timing[]
   pendingTimings?: PendingTiming[]
@@ -156,6 +158,7 @@ export type State = {
 export function check(state: State, facts: Snapshot, now: number) {
   if (state.owner !== facts.owner || facts.version < state.version)
     throw new Error('账号不符或快照已过时')
+  checkInitiative(facts.initiative, now)
   if (
     !Number.isSafeInteger(facts.version) ||
     facts.version < 0 ||
@@ -469,6 +472,9 @@ export function blocked(
       if (restriction(facts, invitationKey(action), now)) return '本人暂停或收回了本次邀请'
       if (!i || i.until <= now || (!inConversation && i.when !== 'free'))
         return '缺少仍有效的邀请约定'
+      const first = currentTiming(facts, i, now)?.firstQuote
+      if (!inConversation && !first && initiativeRules(facts, i.matterId, now)[0]?.mode === 'quiet')
+        return '本人不希望在空档主动提起项目'
       if (
         state.contacts.some(
           (c) => c.invitation === i.id && c.subjects.some((s) => s.id === i.matterId),
@@ -476,11 +482,7 @@ export function blocked(
       )
         return '已经提过这一步'
       // 补报和重新回顾可能分属两次唤醒。刚联系过就留待下次，明确约好的首个空档除外。
-      if (
-        !inConversation &&
-        state.contacts.at(-1)?.at === now &&
-        !currentTiming(facts, i, now)?.firstQuote
-      )
+      if (!inConversation && state.contacts.at(-1)?.at === now && !first)
         return '刚刚联系过，暂不追加邀请'
       if (
         (!inConversation && action.start !== now) ||

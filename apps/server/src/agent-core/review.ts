@@ -5,6 +5,7 @@ import { z } from 'zod'
 import { assess, remainingWork } from './availability'
 import { conflicts } from './conflicts'
 import { currentTiming } from './timing'
+import { initiativeRules } from './initiative'
 import {
   invitationKey,
   invitationCondition,
@@ -131,6 +132,12 @@ function nextReview(
     const timing = currentTiming(facts, i, now)
     if (timing?.until !== undefined && timing.until < i.until)
       consider(timing.until, '今天的例外结束')
+    if (!timing?.firstQuote) {
+      const preference = initiativeRules(facts, i.matterId, now)[0]
+      if (preference?.until != null && preference.until < i.until)
+        consider(preference.until, '主动邀请偏好到期')
+      if (preference?.mode === 'quiet') continue
+    }
     const condition = invitationCondition(facts, i, now)
     if (!condition.ready) {
       if ('next' in condition && condition.next !== undefined && condition.next < i.until)
@@ -738,6 +745,7 @@ export async function review(
     delete input.facts.watches
     delete input.facts.signals
     delete input.facts.signalRule
+    delete input.facts.initiative
     return decide(input)
   }
   const decision = await ordinary()

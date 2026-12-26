@@ -2,6 +2,7 @@ import { expect, it, vi } from 'vitest'
 import { invitationCondition } from '../../src/agent-core/commitments'
 import { discuss, answerDiscussion } from '../../src/agent-core/discussion'
 import { receive, resume, wake, type Store } from '../../src/agent-core/durable'
+import { editInitiative, reviewInitiative } from '../../src/agent-core/timingReview'
 import { advance, choose, combined, conditions, late, project, tomorrow } from './conditions'
 import { evening, memory, monday } from './direct'
 import { arrange, night, warning } from './night'
@@ -447,6 +448,24 @@ it.each([false, true])('刚联系后同分钟重启，只有明确要求首个�
   expect(text).toEqual(first ? expect.stringContaining('毕业短片') : undefined)
   expect(ask).not.toHaveBeenCalled()
   if (!first) expect(await wake(restarted, owner, late, ask)).toContain('毕业短片')
+})
+
+it('普通邀请保持安静，明确首个空档仍按约定和实际前置条件执行', async () => {
+  const store = memory(await project())
+  await say(store, '期末论文截止后第一个空档就叫我做毕业短片。', {
+    ...timing('deadline'),
+    firstQuote: '第一个空档',
+  })
+  const view = await reviewInitiative(store, owner, 'film', evening)
+  expect(view?.invitation?.firstAvailable).toBe(true)
+  expect(await editInitiative(store, owner, view!, { mode: 'quiet', until: null }, evening)).toBe(
+    true,
+  )
+  const ask = vi.fn(choose)
+  expect(await advance(store, owner, evening, tomorrow, ask)).toEqual([
+    [late, expect.stringContaining('毕业短片')],
+  ])
+  expect(ask).not.toHaveBeenCalled()
 })
 
 it('明确首个空档的约定不需要再问模型。进度撤回正在处理时，即使已有可用空档也不能打扰', async () => {

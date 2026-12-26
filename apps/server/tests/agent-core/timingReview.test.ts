@@ -2,7 +2,7 @@ import { expect, it } from 'vitest'
 import { answerDiscussion, discuss } from '../../src/agent-core/discussion'
 import { receiveByResponsibility as send, wake, type Store } from '../../src/agent-core/durable'
 import { timingReview, withdrawTiming } from '../../src/agent-core/timingReview'
-import { advance, late, project, tomorrow } from './conditions'
+import { advance, late, project, tomorrow, twoProjects } from './conditions'
 import { evening, memory, monday } from './direct'
 import { at } from './week'
 
@@ -280,32 +280,7 @@ it('只纠正本次条件，重启后原来的截止时间不再触发邀请', a
 })
 
 it('在晨读约定上改口，不把原话传给毕业短片，也不重问同一空档', async () => {
-  const b = await project(owner)
-  b.facts.matters.push({ id: 'reading', title: '晨读', due: null, remaining: null, done: false })
-  const terms = {
-    matterId: 'reading',
-    step: '读完第一章',
-    minutes: 15,
-    until: at(4, 0),
-    when: 'conversation' as const,
-    timeZone: b.prefs.timeZone,
-  }
-  const offer = discuss(b.state, b.facts, monday + 1, terms)
-  b.facts = (
-    await answerDiscussion(
-      b.state,
-      offer,
-      monday + 1,
-      {
-        owner,
-        id: 'agree-reading',
-        text: '好',
-        replyTo: offer.discussion!.terms.id,
-      },
-      terms,
-      async () => ({ answer: 'accept' }),
-    )
-  ).facts
+  const b = await twoProjects(owner, 'conversation')
   const s = memory(b)
   const seen: string[] = []
   const ask = async (_: string, input: string) => {

@@ -4,7 +4,72 @@ import { read, schedule, type Book, type Edition, type Store } from './durable'
 import { remainingStatement } from './openMandates'
 import { candidates, timingChoice } from './references'
 import { receiptFor } from './responsibilities'
-import { applicableTimings, type Timing } from './timing'
+import { applicableTimings, currentTiming, type Timing } from './timing'
+import { checkInitiative, initiativeEdit, initiativeRules, type InitiativeEdit } from './initiative'
+
+// 只接受本人在设置中选定的范围，不把对话或模型判断当成设置操作。
+function describeInitiative({ book, revision }: Edition, goal: string | null, now: number) {
+  const { facts } = book
+  const item = facts.matters.find((m) => m.id === goal && m.due === null && !m.done)
+  if (goal !== null && !item) return
+  const rules = initiativeRules(facts, goal, now)
+  const invitation =
+    goal === null ? undefined : candidates(book, now).find((i) => i.matterId === goal)
+  return {
+    owner: facts.owner,
+    revision,
+    goal,
+    title: item?.title ?? null,
+    invitation: invitation
+      ? {
+          when: invitation.when,
+          firstAvailable: !!currentTiming(facts, invitation, now)?.firstQuote,
+        }
+      : null,
+    mode: rules[0]?.mode ?? 'consider',
+    rules,
+  }
+}
+
+export async function reviewInitiative(
+  store: Store,
+  owner: string,
+  goal: string | null,
+  now: number,
+) {
+  return describeInitiative(await read(store, owner, now), goal, now)
+}
+
+export async function editInitiative(
+  store: Store,
+  owner: string,
+  view: NonNullable<ReturnType<typeof describeInitiative>>,
+  input: InitiativeEdit,
+  now: number,
+) {
+  const parsed = initiativeEdit.safeParse(input)
+  if (!parsed.success || !Number.isSafeInteger(now) || !view) return false
+  const edit = parsed.data
+  const edition = await read(store, owner, now)
+  const { book, revision } = edition
+  const current = describeInitiative(edition, view.goal, now)
+  if (!current || !isDeepStrictEqual(current, view) || book.state.pending) return false
+  const { facts } = book
+  const temporary = 'remove' in edit ? edit.remove === 'temporary' : edit.until !== null
+  const active = (facts.initiative ?? []).filter((r) => r.until === null || r.until > now)
+  const remaining = active.filter((r) => r.goal !== view.goal || (r.until !== null) !== temporary)
+  if ('remove' in edit) {
+    if (remaining.length === active.length) return false
+  } else {
+    if (edit.until !== null && edit.until <= now) return false
+    remaining.push({ goal: view.goal, at: now, mode: edit.mode, until: edit.until })
+  }
+  checkInitiative(remaining, now)
+  facts.initiative = remaining
+  facts.version++
+  schedule(book, now, true)
+  return store.save(owner, revision, book)
+}
 
 // 有的交代先说条件，再回答是哪个项目。原话和选项的答复各自留在原回执中。
 function source(book: Book, rule: Timing, now: number) {

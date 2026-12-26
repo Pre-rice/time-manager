@@ -52,6 +52,36 @@ export async function project(owner = 'first', after?: Invitation['after']) {
   return data
 }
 
+export async function twoProjects(owner: string, when: Invitation['when'] = 'free') {
+  const b = await project(owner)
+  b.facts.matters.push({ id: 'reading', title: '晨读', due: null, remaining: null, done: false })
+  const terms = {
+    matterId: 'reading',
+    step: '读完第一章',
+    minutes: 15,
+    until: at(4, 0),
+    when,
+    timeZone: b.prefs.timeZone,
+  }
+  const offer = discuss(b.state, b.facts, monday + 1, terms)
+  b.facts = (
+    await answerDiscussion(
+      b.state,
+      offer,
+      monday + 1,
+      {
+        owner,
+        id: 'agree-reading',
+        text: '好',
+        replyTo: offer.discussion!.terms.id,
+      },
+      terms,
+      async () => ({ answer: 'accept' }),
+    )
+  ).facts
+  return b
+}
+
 export async function advance(
   store: Store,
   owner: string,
