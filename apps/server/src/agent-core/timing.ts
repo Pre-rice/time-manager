@@ -33,12 +33,19 @@ export function currentTiming(
   i: Pick<Invitation, 'id' | 'matterId'>,
   now: number,
 ) {
-  const rules = facts.timings?.filter((r) => r.goal === i.matterId) ?? []
-  return (
-    rules.find((r) => r.range === 'today' && r.until! > now) ??
-    rules.find((r) => r.range === 'once' && r.invitation === i.id) ??
-    rules.find((r) => r.range === 'ongoing')
-  )
+  return applicableTimings(facts, i.matterId, now, i.id)[0]
+}
+
+// 本人回看和执行采用同一顺序。今天的例外结束后，原本的本次安排和长期偏好仍在。
+export function applicableTimings(facts: Snapshot, goal: string, now: number, invitation?: string) {
+  const rules = facts.timings?.filter((r) => r.goal === goal) ?? []
+  return [
+    rules.find((r) => r.range === 'today' && r.until! > now),
+    rules.find(
+      (r) => r.range === 'once' && invitation !== undefined && r.invitation === invitation,
+    ),
+    rules.find((r) => r.range === 'ongoing'),
+  ].filter((r): r is Timing => !!r)
 }
 
 // 模型只解释说法，不能提供对象 ID。两个点名的事项中必须恰好有一个可接续的目标。

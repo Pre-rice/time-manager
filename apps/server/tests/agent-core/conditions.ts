@@ -1,4 +1,5 @@
 import type { Ask } from '../../src/agent-core/agreements'
+import type { Invitation } from '../../src/agent-core/commitments'
 import { receive, wake, wakeAt, type Store } from '../../src/agent-core/durable'
 import { discuss, answerDiscussion } from '../../src/agent-core/discussion'
 import { fresh, memory, monday, evening } from './direct'
@@ -10,8 +11,8 @@ export const late = at(2, 21, 15)
 export const tomorrow = at(3, 19)
 export const choose = async () => ({ picks: [1], reason: '有可用的空档' })
 
-// 本人原先已接受一次邀请，尚未说过要等什么。两个账号共用日历布局和事项编号。
-export async function project(owner = 'first') {
+// 两个账号共用日历布局和事项编号。前置条件须在接受邀请时就说清。
+export async function project(owner = 'first', after?: Invitation['after']) {
   const data = fresh(owner)
   const { facts, state } = data
   const course = paper({ due: at(2, 21) })
@@ -28,6 +29,7 @@ export async function project(owner = 'first') {
     minutes: 20,
     step: '选出片头的三个镜头',
     when: 'free' as const,
+    ...(after && { after }),
     timeZone: data.prefs.timeZone,
     until: at(4, 0),
   }

@@ -4,7 +4,7 @@ import { z } from 'zod'
 import { check, type Snapshot, type State } from './actions'
 import type { Ask } from './agreements'
 import { outstanding, type Exchange, type Invitation } from './commitments'
-import { currentTiming } from './timing'
+import { applicableTimings } from './timing'
 
 type Terms = Omit<Invitation, 'id' | 'original' | 'acceptance' | 'names'>
 
@@ -36,8 +36,15 @@ export function discuss(state: State, current: Snapshot, now: number, terms: Ter
         ? `等「${item.title}」确认完成后，`
         : `等「${item.title}」到截止时间后（改期就按新时间，提前做完也等到那时），`
   }
-  const preference = currentTiming(current, { id, matterId }, now)
-  const remembered = preference ? `仍按你说的「${preference.original}」来选时间。` : ''
+  // 新邀请不继承上一次的例外。今天的例外若先到期，也要说清之后按什么安排。
+  const [preference, later] = applicableTimings(current, matterId, now)
+  let remembered = preference ? `仍按你说的「${preference.original}」来选时间。` : ''
+  if (preference?.until && preference.until < until && later) {
+    const changeAt = createBusinessTimeZone(timeZone)
+      .format(new Date(preference.until * 60000))
+      .slice(0, 16)
+    remembered += `到 ${changeAt} 后恢复原来的约定「${later.original}」。`
+  }
   const agreement = `「${matter.title}」的下一步是${step}，预计 ${minutes} 分钟。在 ${end}（${timeZone}）之前，${condition}${scope}。`
   const original = agreement + remembered + '这样可以吗？'
   const invitation = {

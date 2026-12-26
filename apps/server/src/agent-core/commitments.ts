@@ -145,19 +145,27 @@ export function outstanding(state: State, facts: Snapshot, now: number) {
 }
 
 // 条件跟随同一事项的最新记录。已从待办中消失，不代表截止已过或已经完成。
-export function invitationCondition(facts: Snapshot, i: Invitation, now: number) {
+export function invitationCondition(facts: Snapshot, i: Invitation, now: number): {
+  ready: boolean
+  blockedBy?: '待澄清' | '原邀请' | '时机偏好'
+  next?: number
+  evidence?: string
+} {
   if (
     facts.pendingTimings?.some((p) =>
       p.options.some((o) => o.id === i.id && o.goal === i.matterId && o.until > now),
     )
   )
-    return { ready: false }
+    return { ready: false, blockedBy: '待澄清' }
   const preference = currentTiming(facts, i, now)
   const evidence: string[] = []
-  for (const after of [i.after, preference?.wait]) {
+  for (const [blockedBy, after] of [
+    ['原邀请', i.after],
+    ['时机偏好', preference?.wait],
+  ] as const) {
     if (!after) continue
     const result = checkCondition(facts, after, now, i.timeZone)
-    if (!result.ready) return result
+    if (!result.ready) return { ...result, blockedBy }
     if (result.evidence) evidence.push(result.evidence)
   }
   return { ready: true, ...(evidence.length && { evidence: evidence.join('。') }) }
