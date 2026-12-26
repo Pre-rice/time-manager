@@ -3,6 +3,7 @@ import { createBusinessTimeZone } from '@tm/shared'
 import { conflicts, riskKeys, type Conflict } from './conflicts'
 import {
   invitationKey,
+  invitationCondition,
   noticeKey,
   previousNotice,
   restriction,
@@ -27,6 +28,7 @@ import { checkInText, verifiedTopic, type CheckIn } from './checkIn'
 import type { PendingTiming } from './references'
 import { currentTiming, type Timing } from './timing'
 import { checkInitiative, initiativeRules, type Initiative } from './initiative'
+import type { Target } from './submissionContact'
 import {
   planSignal,
   signalText,
@@ -102,9 +104,21 @@ export type Action =
   | Conflict
   | SignalAction
 export type Part = Exclude<Action, { kind: 'read' }>
+type InvitationBasis = {
+  kind: 'invitation'
+  channel: 'conversation' | 'first' | 'optional'
+  step: string
+  minutes: number
+  start: number
+  acceptedAt?: number
+  timing?: Pick<Timing, 'turn' | 'range' | 'firstQuote'>
+  condition?: string
+  rule?: Initiative
+}
 export type Contact = {
   at: number
   text: string
+  basis?: { kind: 'submission'; target: Target } | InvitationBasis
   invitation?: string
   checkIn?: string
   alert?: string
@@ -702,9 +716,34 @@ function renderPart(
   }
   if (action.kind === 'invite') {
     const i = facts.invitations!.find((i) => i.matterId === action.matterId && i.id === action.id)!
+    const timing = currentTiming(facts, i, now)
+    const channel = state.pending!.exchange
+      ? 'conversation'
+      : timing?.firstQuote
+        ? 'first'
+        : 'optional'
+    const rule = channel === 'optional' && initiativeRules(facts, i.matterId, now)[0]
+    const condition = invitationCondition(facts, i, now).evidence
     return {
       at: now,
       invitation: i.id,
+      basis: {
+        kind: 'invitation',
+        channel,
+        step: i.step,
+        minutes: i.minutes,
+        start: action.start,
+        ...(i.acceptance && { acceptedAt: i.acceptance.at }),
+        ...(condition && { condition }),
+        ...(timing && {
+          timing: {
+            turn: timing.turn,
+            range: timing.range,
+            ...(timing.firstQuote && { firstQuote: timing.firstQuote }),
+          },
+        }),
+        ...(rule && { rule: { ...rule } }),
+      },
       subjects: subjects(facts, [i.matterId]),
       text: invitationText(i, action.start, facts.matters.find((m) => m.id === i.matterId)!.title),
     }

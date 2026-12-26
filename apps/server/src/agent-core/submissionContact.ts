@@ -23,6 +23,7 @@ export type ContactReview = Target & {
   decision: '照旧' | '停止' | '等待' | '今天暂停'
   until?: number
   restatement?: true
+  staleReply?: true
   clarify?: true
   awaitsControl?: true
   quote: string
@@ -48,6 +49,23 @@ export function activeReminders(book: Book, at: number, includeStopped = false) 
 
 export function sameContact(a: Target, b: Target) {
   return a.matterId === b.matterId && a.revision === b.revision && a.title === b.title
+}
+
+// 引用证明回复的是哪份作业。只有当时的许可也一致，才可以据此改约。
+export function checkAlertReply(book: Book, turn: Turn, c: ContactReview): ContactReview {
+  if (
+    !turn.replyToAlert ||
+    turn.focus !== c.matterId ||
+    c.confirmedAt !== undefined ||
+    !changesReminder(c)
+  )
+    return c
+  const basis = book.state.contacts[turn.replyToAlert - 1]?.basis
+  const reset = book.alertResets?.[c.matterId] ?? 0
+  if (turn.replyToAlert > reset && basis?.kind === 'submission' && sameContact(basis.target, c))
+    return c
+  const { matterId, title, revision, quote } = c
+  return { matterId, title, revision, quote, decision: '等待', clarify: true, staleReply: true }
 }
 
 export function missingContacts(entry: Book['inbox'][number]) {
@@ -196,7 +214,7 @@ export function commitContacts(
         ]
         facts.version++
         asking.push('「' + title + '」')
-        return ''
+        return c.staleReply ? '无法核实你回复的那条提醒是否适用当前约定。' : ''
       }
       if (c.decision === '照旧') {
         if (

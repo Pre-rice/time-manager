@@ -443,7 +443,7 @@ export async function readReminderDecision(
     ...(plan.checkVoice &&
       plan.checkVoice !== true &&
       plan.checkVoice.alertReply && {
-        正在回复的提交提醒: plan.focus,
+        正在回复的提醒所指作业: plan.focus,
       }),
   }
   const read = async (system: string, data: object) => {

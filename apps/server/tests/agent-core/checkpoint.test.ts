@@ -14,7 +14,11 @@ import { ModelUnavailable, recoveriesPerMinute } from '../../src/agent-core/resp
 import { accept, message, fresh, monday, evening } from './direct'
 import { courses, morning } from './dialogue'
 import { advance, late, project, tomorrow, twoProjects } from './conditions'
-import { editInitiative, reviewInitiative } from '../../src/agent-core/timingReview'
+import {
+  editInitiative,
+  reviewInitiative,
+  reviewInvitationContact,
+} from '../../src/agent-core/timingReview'
 import { ordinary } from './overview'
 import { cameraChoice, equipment, release, reservation } from './preparation'
 import { interrupt, keep, now as interruptedAt } from './interruption'
@@ -628,6 +632,13 @@ describe.skipIf(!local)('隔离库的约定、唤醒与回执', () => {
       expect((await store.load(owner)).book.state.contacts).toMatchObject([
         { at, text: expect.stringContaining(title) },
       ])
+      expect(await reviewInvitationContact(store, owner, 1, at)).toMatchObject({
+        at,
+        basis: {
+          channel: 'optional',
+          rule: { goal: owner === '甲' ? 'film' : 'reading', until: null },
+        },
+      })
     }
   })
   it('同库两人、同名同编号事项和相同进度，按各自约定选不同空档', async () => {

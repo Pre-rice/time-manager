@@ -746,6 +746,7 @@ export async function review(
     delete input.facts.signals
     delete input.facts.signalRule
     delete input.facts.initiative
+    for (const contact of input.contacts) delete contact.basis
     return decide(input)
   }
   const decision = await ordinary()

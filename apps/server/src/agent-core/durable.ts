@@ -41,6 +41,7 @@ import {
   reviewContacts,
   pendingSubmissions,
   changesReminder,
+  checkAlertReply,
   commitContacts,
   reminderRemainder,
   stopped,
@@ -160,6 +161,8 @@ export type Receipt = Incoming & {
   contactCount: number
 }
 export type Book = {
+  // 本人重定某份作业的提醒时，已发到第几条联系。只约束旧消息的引用。
+  alertResets?: Record<string, number>
   retryMinutes?: number[]
   modelReady?: { service: string; epoch: number; at: number }[]
   preparations?: Preparation[]
@@ -1221,7 +1224,7 @@ async function reviewIncoming(
     } else if (reminderRemainder(turn.text, checks) === undefined) return { book }
     if (!current.alerts && 'otherTopic' in review && review.otherTopic)
       current.otherTopic = review.otherTopic
-    current.alerts = checks
+    current.alerts = checks.map((c) => checkAlertReply(book, turn, c))
     if (!missingContacts(current)?.length) delete current.reviewRecovery
     schedule(book, time(), true)
     if (await store.save(turn.owner, revision, book))
@@ -1494,7 +1497,10 @@ export async function handleIncoming(
     const revised = book.facts.version === version + 1
     // 按最新存储中的本人操作筛选。原始判断仍用于分离整句里的其他交代。
     const superseded = book.inbox[index]!.superseded
-    const alerts = first.alerts?.filter((c) => !superseded?.some((t) => sameContact(c, t)))
+    // 旧存档中可能已有模型判断，提交前也要核对。
+    const alerts = first.alerts
+      ?.filter((c) => !superseded?.some((t) => sameContact(c, t)))
+      .map((c) => checkAlertReply(book, turn, c))
     const withdrawals = stopped(alerts)
     const numbered =
       !!first.reminderPlan &&
@@ -1517,7 +1523,7 @@ export async function handleIncoming(
               first.reminderPlan?.shared && { options: progressOptions }),
           },
         }),
-      ...(superseded && alerts && { alerts }),
+      ...(alerts && { alerts }),
       ...(numbered &&
         asking?.length && {
           reminderOptions: asking.map(({ matterId, title, revision }) => ({
@@ -1758,6 +1764,8 @@ export async function restoreSubmission(
     return false
   if (pending) book.facts.reminderQuestions = questions!.filter((q) => q !== pending)
   else book.facts.stoppedSubmissions = muted!.filter((s) => s.matterId !== matterId)
+  book.alertResets ??= {}
+  book.alertResets[matterId] = book.state.contacts.length
   book.facts.version++
   schedule(book, now, true)
   return store.save(owner, revision, book)
@@ -2011,6 +2019,15 @@ async function runWake(
   overview?.verify(turn.state, at)
   const { state, message } = deliver(book, turn.state, facts, at)
   if (mode === 'due' && !message) return
+  // 只在联系落库时记录当时的约定。学校换日期不换约，不能靠提醒正文或日期还原。
+  const alerts = state.contacts.slice(book.state.contacts.length).filter((c) => c.alert)
+  if (alerts.length) {
+    const targets = activeReminders(book, at, true)
+    for (const contact of alerts) {
+      const target = targets?.find((t) => t.matterId === contact.subjects[0]?.id)
+      if (target) contact.basis = { kind: 'submission', target }
+    }
+  }
   book.state = state
   overview?.finish(state, at, message)
   schedule(book, at)

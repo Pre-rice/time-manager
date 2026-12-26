@@ -7,6 +7,43 @@ import { receiptFor } from './responsibilities'
 import { applicableTimings, currentTiming, type Timing } from './timing'
 import { checkInitiative, initiativeEdit, initiativeRules, type InitiativeEdit } from './initiative'
 
+// 以本账号只追加的联系序号查询。当时的项目、约定与偏好可能都已不存在。
+export async function reviewInvitationContact(
+  store: Store,
+  owner: string,
+  position: number,
+  now: number,
+) {
+  if (!Number.isSafeInteger(position) || position < 1 || !Number.isSafeInteger(now)) return
+  const { book } = await read(store, owner, now)
+  const contact = book.state.contacts[position - 1]
+  if (!contact?.invitation || contact.at > now) return
+  const { at, text, invitation, basis } = contact
+  const record = { at, text, invitation }
+  if (basis?.kind !== 'invitation')
+    return { ...record, basis: null, reason: '这次邀请没有留下当时的依据，无法核实。' }
+  const { channel, rule, condition, minutes } = basis
+  let why: string
+  if (channel === 'conversation') why = '当时你来找我聊，我在对话里提到了这一步。'
+  else if (channel === 'first') why = '你约了在条件满足后的第一个空档叫你。'
+  else {
+    const scope = rule?.goal == null ? '所有项目' : '这个项目'
+    const duration = rule?.until == null ? '长期设置' : '临时设置'
+    why = rule
+      ? `当时按${scope}的${duration}，可以主动邀请你。`
+      : '当时这个项目沿用默认设置，可以主动邀请你。'
+  }
+  return {
+    ...record,
+    basis,
+    reason: [
+      why,
+      condition && condition + '。',
+      `当时的安排能留出这一步需要的 ${minutes} 分钟。`,
+    ].join(''),
+  }
+}
+
 // 只接受本人在设置中选定的范围，不把对话或模型判断当成设置操作。
 function describeInitiative({ book, revision }: Edition, goal: string | null, now: number) {
   const { facts } = book

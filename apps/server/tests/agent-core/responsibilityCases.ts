@@ -15,7 +15,7 @@ import { pair, say } from './openConversation'
 import { advancePreparation, release, releaseInfo, proof, guide } from './preparation'
 import { saved } from './recovery'
 import { courseStore, original, replayOutage } from './restored'
-import { measure } from './reminderCases'
+import { measure, none } from './reminderCases'
 import { at } from './week'
 
 export const domains = {
@@ -133,6 +133,47 @@ export async function exercise(domain: Domain, text: string, model: Ask, accept 
 export const takeover = '交给我自己办，你可以退出了。'
 export const personal = '我今天不用去现场了。'
 export const roommate = (domain: Domain) => '我特意让室友别再' + domains[domain][1] + '了。'
+export function feedbackSamples(context: string) {
+  const reply = context === '直接回复'
+  return [
+    ['观鸟记录的提醒很有用。', '有用', true, true],
+    ['观鸟记录的通知到此为止。', '到此为止', false, reply],
+    ['观鸟记录以后就交给我自己把握吧。', '交给我自己把握', false, reply],
+    ['观鸟记录的提醒很及时，以后交给我自己。', '很及时', true, true],
+    ['观鸟记录的提醒很及时。', '很及时', true, context === '打开作业'],
+    ['观鸟记录昨天又看了一遍。', '看了', false, reply],
+  ] as const
+}
+
+// 固定两遍判断，把整句当作已经发生的事，单独控制第二遍是否交回反馈摘录。
+export function feedbackModel(quote: string, verb: string, reaction: boolean): Ask {
+  return async (system, input) => {
+    const d = JSON.parse(input)
+    if (d.约定)
+      return {
+        ...(d.核对分工的事项 && {
+          role: {
+            title: '观鸟记录',
+            quote,
+            speaker: '本人',
+            actor: '本人',
+            who: '',
+            time: '已发生',
+            action: '其他',
+            verb,
+          },
+        }),
+        parts: [{ quote, voice: '陈述' }],
+      }
+    if (d.提醒清单)
+      return {
+        ...(reaction && system.includes('reaction') && { reaction: verb }),
+        items: [1, 2].map((id) => ({ id, effect: '无变更' })),
+      }
+    return none
+  }
+}
+
 export const feedback = ['观鸟记录的提醒收到了。', '昨天观鸟记录的提醒很及时。']
 export const mute = '你继续查，不用再告诉我了。'
 

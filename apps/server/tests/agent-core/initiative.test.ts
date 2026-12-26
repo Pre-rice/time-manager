@@ -1,9 +1,14 @@
 import { expect, it, vi } from 'vitest'
 import { settle } from '../../src/agent-core/actions'
-import { wake, wakeAt, type Store } from '../../src/agent-core/durable'
+import { schedule, wake, wakeAt, type Store } from '../../src/agent-core/durable'
+import { answerDiscussion, discuss } from '../../src/agent-core/discussion'
 import type { InitiativeEdit } from '../../src/agent-core/initiative'
 import { review } from '../../src/agent-core/review'
-import { editInitiative, reviewInitiative } from '../../src/agent-core/timingReview'
+import {
+  editInitiative,
+  reviewInitiative,
+  reviewInvitationContact,
+} from '../../src/agent-core/timingReview'
 import { advance, choose, late, project, tomorrow, twoProjects } from './conditions'
 import { evening, memory, monday } from './direct'
 
@@ -53,6 +58,14 @@ it.each([
       [tomorrow, [second]],
     ])
     expect((await reviewInitiative(s, user, first, tomorrow))?.mode).toBe('quiet')
+    expect(await reviewInvitationContact(s, user, 1, tomorrow)).toMatchObject({
+      reason: expect.stringContaining('这个项目的临时设置'),
+      basis: { rule: { goal: first, until: late } },
+    })
+    expect(await reviewInvitationContact(s, user, 2, tomorrow)).toMatchObject({
+      reason: expect.stringContaining('这个项目的长期设置'),
+      basis: { rule: { goal: second, until: null } },
+    })
   },
 )
 
@@ -85,6 +98,7 @@ it('安静到空档中途，精确到期唤醒。旧文字不能越过本人设�
   expect(wakeAt((await s.load(owner)).book)).toBe(evening + 5)
   expect(await wake(s, owner, evening + 5, ask)).toContain('毕业短片')
   expect(ask).toHaveBeenCalledOnce()
+  expect((await reviewInvitationContact(s, owner, 1, evening + 5))?.reason).toContain('默认设置')
 })
 
 it('本人在判断中途叫停，旧判断不能写出联系，下一空档也不打扰', async () => {
@@ -180,5 +194,87 @@ it('暂停后台邀请后，本人仍可在对话中接续，不能把这次答�
     exchange,
   )
   expect(settle(turn!.state, facts, evening, new Map()).message).toBeUndefined()
-  expect(settle(turn!.state, facts, evening, new Map(), exchange.id).message).toContain('毕业短片')
+  const result = settle(turn!.state, facts, evening, new Map(), exchange.id)
+  expect(result.message).toContain('毕业短片')
+  expect(result.state.contacts[0]?.basis).toMatchObject({ channel: 'conversation' })
+  expect(result.state.contacts[0]?.basis).not.toHaveProperty('rule')
+  const during = memory({ ...(await s.load(owner)).book, state: result.state })
+  expect((await reviewInvitationContact(during, owner, 1, evening))?.reason).toContain('在对话里')
+  const decide = vi.fn(async () => ({ kind: 'wait', reason: '已提过' }))
+  await review(result.state, facts, evening + 1, decide, undefined, { ...exchange, id: 'other' })
+  expect(decide).toHaveBeenCalledWith(
+    expect.objectContaining({
+      contacts: [expect.not.objectContaining({ basis: expect.anything() })],
+    }),
+  )
+  expect(result.state.contacts[0]?.basis).toMatchObject({ channel: 'conversation' })
+})
+
+it('同一项目换下一步，临时暂停结束后再联系，解释各自保留当时的设置和步骤', async () => {
+  let s = memory(await project(owner))
+  await set(s, null, consider)
+  const ask = vi.fn(choose)
+  expect(await wake(s, owner, evening, ask)).toContain('选出片头')
+  const history = (position: number) => reviewInvitationContact(s, owner, position, tomorrow + 2)
+  const first = await history(1)
+  expect(first).toMatchObject({
+    basis: { channel: 'optional', step: '选出片头的三个镜头', minutes: 20, acceptedAt: monday },
+    reason: expect.stringContaining('所有项目的长期设置'),
+  })
+  await set(s, null, quiet, evening + 1)
+  await set(s, 'film', consider, evening + 2)
+  await set(s, null, { ...quiet, until: tomorrow }, evening + 3)
+  const { book, revision } = await s.load(owner)
+  const now = evening + 4
+  const terms = {
+    step: '校对结尾字幕',
+    minutes: 15,
+    matterId: 'film',
+    timeZone: book.prefs.timeZone,
+    until: tomorrow + 60,
+    when: 'free' as const,
+  }
+  const proposal = discuss(book.state, book.facts, now, terms)
+  expect(proposal.discussion!.terms.original).toContain('暂停')
+  const replyTo = proposal.discussion!.terms.id
+  const result = await answerDiscussion(
+    book.state,
+    proposal,
+    now,
+    { owner, id: 'again', text: '好', replyTo },
+    terms,
+    async () => ({ answer: 'accept' }),
+  )
+  expect(result.result).toBe('accept')
+  book.facts = result.facts
+  schedule(book, now, true)
+  expect(await s.save(owner, revision, book)).toBe(true)
+  expect(await advance(s, owner, now, late, ask)).toEqual([])
+  s = memory(JSON.parse(JSON.stringify((await s.load(owner)).book)))
+  expect(await advance(s, owner, late, tomorrow, ask)).toEqual([
+    [tomorrow, expect.stringContaining(terms.step)],
+  ])
+  expect(ask).toHaveBeenCalledTimes(2)
+  await set(s, 'film', quiet, tomorrow + 1)
+  expect(await history(1)).toEqual(first)
+  expect(await history(2)).toMatchObject({
+    invitation: replyTo,
+    basis: {
+      step: terms.step,
+      minutes: 15,
+      acceptedAt: now,
+      rule: { goal: 'film', mode: 'consider' },
+    },
+    reason: expect.stringContaining('这个项目的长期设置'),
+  })
+  expect(await history(3)).toBeUndefined()
+  expect(await history(0)).toBeUndefined()
+  await expect(reviewInvitationContact(s, '乙', 1, tomorrow + 2)).rejects.toThrow('账号不符')
+  const old = (await s.load(owner)).book
+  delete old.state.contacts[0]!.basis
+  s = memory(old)
+  expect(await history(1)).toMatchObject({
+    basis: null,
+    reason: expect.stringContaining('无法核实'),
+  })
 })

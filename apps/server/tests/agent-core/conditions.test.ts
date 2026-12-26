@@ -2,7 +2,11 @@ import { expect, it, vi } from 'vitest'
 import { invitationCondition } from '../../src/agent-core/commitments'
 import { discuss, answerDiscussion } from '../../src/agent-core/discussion'
 import { receive, resume, wake, type Store } from '../../src/agent-core/durable'
-import { editInitiative, reviewInitiative } from '../../src/agent-core/timingReview'
+import {
+  editInitiative,
+  reviewInitiative,
+  reviewInvitationContact,
+} from '../../src/agent-core/timingReview'
 import { advance, choose, combined, conditions, late, project, tomorrow } from './conditions'
 import { evening, memory, monday } from './direct'
 import { arrange, night, warning } from './night'
@@ -466,6 +470,10 @@ it('普通邀请保持安静，明确首个空档仍按约定和实际前置条�
     [late, expect.stringContaining('毕业短片')],
   ])
   expect(ask).not.toHaveBeenCalled()
+  const record = await reviewInvitationContact(store, owner, 1, tomorrow)
+  expect(record?.basis).toMatchObject({ channel: 'first', timing: { firstQuote: '第一个空档' } })
+  expect(record?.basis).not.toHaveProperty('rule')
+  expect(record?.reason).toMatch(/第一个空档.*期末论文.*截止/)
 })
 
 it('明确首个空档的约定不需要再问模型。进度撤回正在处理时，即使已有可用空档也不能打扰', async () => {

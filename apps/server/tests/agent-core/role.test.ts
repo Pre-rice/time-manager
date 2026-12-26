@@ -9,6 +9,8 @@ import {
   roommate,
   feedback,
   mute,
+  feedbackModel,
+  feedbackSamples,
   roleExperiments,
   type Domain,
 } from './responsibilityCases'
@@ -422,19 +424,6 @@ it.each(['停止', '维持'] as const)(
   },
 )
 
-// 固定两遍对同一动作的理解。恢复后两门同时改期，核对实际发出的提醒。
-function feedbackModel(quote: string, verb: string, withReaction: boolean): Ask {
-  const role = { ...mine, title: '观鸟记录', quote, who: '', time: '已发生', verb }
-  return async (system, input) => {
-    const result = await model(quote, JSON.parse(input).核对分工的事项 ? role : undefined)(
-      system,
-      input,
-    )
-    return withReaction && JSON.parse(input).提醒清单 && system.includes('reaction')
-      ? { ...(result as object), reaction: verb }
-      : result
-  }
-}
 async function asFeedback(quote: string, verb: string, withReaction = true) {
   const ask = feedbackModel(quote, verb, withReaction)
   return measure(await replayOutage(0, 'before', ask, quote, [], receiveByResponsibility))
@@ -509,20 +498,15 @@ async function afterAlert(context: string, quote: string, verb: string, reaction
     asked: book.facts.reminderQuestions?.length ?? 0,
     pending: book.inbox.length,
     requests: ask.mock.calls.length,
-    references: ask.mock.calls.flatMap(([, input]) => JSON.parse(input).正在回复的提交提醒 ?? []),
+    references: ask.mock.calls.flatMap(
+      ([, input]) => JSON.parse(input).正在回复的提醒所指作业 ?? [],
+    ),
   }
 }
 
 it.each(['未联系', '已有联系', '打开作业', '直接回复'])('上一条联系对照 %s', async (context) => {
   const reply = context === '直接回复'
-  for (const [quote, verb, reaction, hold] of [
-    ['观鸟记录的提醒很有用。', '有用', true, true],
-    ['观鸟记录的通知到此为止。', '到此为止', false, reply],
-    ['观鸟记录以后就交给我自己把握吧。', '交给我自己把握', false, reply],
-    ['观鸟记录的提醒很及时，以后交给我自己。', '很及时', true, true],
-    ['观鸟记录的提醒很及时。', '很及时', true, context === '打开作业'],
-    ['观鸟记录昨天又看了一遍。', '看了', false, reply],
-  ] as const) {
+  for (const [quote, verb, reaction, hold] of feedbackSamples(context)) {
     expect(await afterAlert(context, quote, verb, reaction), quote).toEqual({
       sent: hold ? [1] : [1, 2],
       asked: Number(hold),

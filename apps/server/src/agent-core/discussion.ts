@@ -5,6 +5,7 @@ import { check, type Snapshot, type State } from './actions'
 import type { Ask } from './agreements'
 import { outstanding, type Exchange, type Invitation } from './commitments'
 import { applicableTimings } from './timing'
+import { initiativeRules } from './initiative'
 
 type Terms = Omit<Invitation, 'id' | 'original' | 'acceptance' | 'names'>
 
@@ -21,11 +22,20 @@ export function discuss(state: State, current: Snapshot, now: number, terms: Ter
     )
   )
     throw new Error('原邀请仍有效，不能另约一次')
-  const end = createBusinessTimeZone(timeZone)
-    .format(new Date(until * 60000))
-    .slice(0, 16)
-  const scope =
-    when === 'free' ? '有合适的空档时主动叫你一次' : '只在你来聊时顺带提一次，不主动联系'
+  const zone = createBusinessTimeZone(timeZone)
+  const time = (minute: number) => zone.format(new Date(minute * 60000)).slice(0, 16)
+  const end = time(until)
+  let scope = '只在你来聊时顺带提一次，不主动联系'
+  if (when === 'free') {
+    const rule = initiativeRules(current, matterId, now)[0]
+    scope = '如果你的设置允许，遇到合适的空档我可以主动叫你一次'
+    if (rule?.mode === 'quiet') {
+      scope =
+        rule.until !== null && rule.until < until
+          ? `主动邀请暂停到 ${time(rule.until)}。之后如果设置允许，遇到合适的空档我可以叫你一次`
+          : '你现在暂停了主动邀请。只有你重新开启后，我才会考虑在空档叫你一次'
+    }
+  }
   const after = structuredClone(terms.after)
   let condition = ''
   if (after) {
@@ -40,9 +50,7 @@ export function discuss(state: State, current: Snapshot, now: number, terms: Ter
   const [preference, later] = applicableTimings(current, matterId, now)
   let remembered = preference ? `仍按你说的「${preference.original}」来选时间。` : ''
   if (preference?.until && preference.until < until && later) {
-    const changeAt = createBusinessTimeZone(timeZone)
-      .format(new Date(preference.until * 60000))
-      .slice(0, 16)
+    const changeAt = time(preference.until)
     remembered += `到 ${changeAt} 后恢复原来的约定「${later.original}」。`
   }
   const agreement = `「${matter.title}」的下一步是${step}，预计 ${minutes} 分钟。在 ${end}（${timeZone}）之前，${condition}${scope}。`

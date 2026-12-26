@@ -398,13 +398,16 @@ export async function changeReminders(
   facts.stoppedSubmissions = (facts.stoppedSubmissions ?? []).filter(
     (s) => !selected.has(s.matterId),
   )
-  for (const { matterId, decision } of choices)
+  book.alertResets ??= {}
+  for (const { matterId, decision } of choices) {
+    book.alertResets[matterId] = book.state.contacts.length
     if (decision !== '继续')
       facts.stoppedSubmissions.push({
         matterId,
         chosenAt: now,
         ...(decision === '今天暂停' && { until: current.dayEnd }),
       })
+  }
   for (const entry of book.inbox) {
     entry.superseded = [
       ...(entry.superseded ?? []).filter((t) => !selected.has(t.matterId)),
