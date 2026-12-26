@@ -748,7 +748,7 @@ async function understandReply(
   if (scope.progress === null)
     return { ...checked, matterId: scope.reading!.matterId, outcome: { kind: 'none', reply: '' } }
   // 已经不能写到原作业的自报，无须再花一次判断。独立核实的停查仍然生效。
-  const matterId = first.quoted!.matterId
+  const matterId = first.progressAtArrival!.item.id
   if (
     !isDeepStrictEqual(
       first.progressAtArrival,
@@ -771,8 +771,16 @@ async function understandReply(
     [],
   )
   if (result.outcome.kind === 'invalid') return invalidReply
+  if (
+    scope.named === 'retract' &&
+    result.matterId === matterId &&
+    result.outcome.kind === 'retract' &&
+    !result.outcome.restore &&
+    result.outcome.turn === first.adjacentReport
+  )
+    return { ...checked, matterId, outcome: result.outcome }
   const outcome =
-    result.outcome.kind === 'report' && result.matterId === matterId
+    scope.named !== 'retract' && result.outcome.kind === 'report' && result.matterId === matterId
       ? result.outcome
       : askProgress(first.progressAtArrival!.item.title)
   return { ...checked, matterId, outcome }

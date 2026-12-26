@@ -5,6 +5,7 @@ import { durationOf } from './duration'
 import { clauseBody } from './intentReview'
 import { matchingTerms } from './openMandates'
 import type { Preparation } from './preparation'
+import { roleSubject } from './role'
 import { sharedSubject } from './sharedReading'
 import { matterId } from './submission'
 import { namesIn, offersStopReading, pendingScope, simpleControl } from './turnReading'
@@ -82,7 +83,59 @@ function stillReadingOnly(book: Book, entry: Pending) {
 
 // 引用只能确定进度的对象。整条原话必须能逐段核对，才能在模型回答前排除其他约定。
 // 复用已有的完整自报和单项停查核对。这里不写进度，也不决定是否撤销许可。
-export type ReplyScope = { progress: string | null; reading?: { matterId: string; quote: string } }
+export type ReplyScope = {
+  progress: string | null
+  reading?: { matterId: string; quote: string }
+  named?: 'report' | 'retract'
+}
+
+// 本人完整点名并只说自己的进度，不能因此停联或恢复提醒。否认提交只可更正紧邻的已交自报。
+function namedProgress(book: Book, entry: Pending): ReplyScope | undefined {
+  const { turn, progressAtArrival: subject, adjacentReport } = entry
+  if (
+    !subject ||
+    entry.reminderPlan?.question ||
+    entry.preparations?.length ||
+    /[?？]/.test(turn.text)
+  )
+    return
+  const check = roleSubject(book, entry)
+  const { title, id } = subject.item
+  if (
+    check === true ||
+    check.duty !== '提交提醒' ||
+    check.matterId !== id ||
+    !turn.text.includes(title)
+  )
+    return
+  const progress = turn.text
+  if (
+    confirmsProgress(progress, title, 'finished') ||
+    confirmsProgress(progress, title, 'submitted')
+  )
+    return { progress, named: 'report' }
+  const prior = book.receipts.at(-1)
+  if (
+    !adjacentReport ||
+    !prior ||
+    prior.turn.id !== adjacentReport ||
+    prior.turn.owner !== turn.owner ||
+    prior.turn.conversation !== turn.conversation ||
+    !turn.conversation?.trim() ||
+    prior.at > entry.at ||
+    prior.matterId !== id ||
+    prior.outcome.kind !== 'report' ||
+    !subject.reports.some((p) => p.turn === adjacentReport && p.status === 'submitted')
+  )
+    return
+  const statement = clauseBody(progress).replace(/^(?:刚才)?(?:我)?说错了[，,]\s*/, '')
+  if (
+    statement.startsWith(title) &&
+    /^我?(?:还没(?:有)?|没(?:有)?|尚未|未)(?:提|上)?交$/.test(statement.slice(title.length).trim())
+  )
+    return { progress, named: 'retract' }
+  return
+}
 
 // 这里的证据只能排除无关事项。涉及提醒或邀请时仍须独立核对原句，不能走进度的简化流程。
 export type PendingImpact = {
@@ -140,7 +193,7 @@ function courseImpact(book: Book, entry: Pending, quote: string) {
 export function replyScope(book: Book, entry: Pending): ReplyScope | PendingImpact | undefined {
   const { turn, quoted, progressAtArrival: subject } = entry
   if (turn.owner !== book.facts.owner || entry.signal || turn.replyToTiming) return
-  if (!quoted) return invitationImpact(book, entry)
+  if (!quoted) return invitationImpact(book, entry) ?? namedProgress(book, entry)
   if (
     !turn.replyToCheckIn ||
     quoted.choice ||
@@ -217,15 +270,18 @@ export function pendingSubmissionScope(book: Book, entry: Pending): string[] | u
   if (!scope) return
   const held = 'subject' in scope && !scope.invitation ? [scope.subject] : []
   if (!scope.progress) return held
+  const id = entry.progressAtArrival!.item.id
   if (
-    confirmsProgress(scope.progress, '', 'finished') &&
+    confirmsProgress(
+      scope.progress,
+      entry.quoted ? '' : entry.progressAtArrival!.item.title,
+      'finished',
+    ) &&
     !entry.progressAtArrival!.reports.some((p) => p.status === 'submitted') &&
-    !book.facts.progress?.some(
-      (p) => p.matterId === entry.quoted!.matterId && p.status === 'submitted',
-    )
+    !book.facts.progress?.some((p) => p.matterId === id && p.status === 'submitted')
   )
     return held
-  return [...held, entry.quoted!.matterId]
+  return [...held, id]
 }
 
 // 每句都要在收件时和执行时指向同一项。缺少依据的旧记录保持等待。
@@ -234,7 +290,7 @@ export function pendingReadings(book: Book) {
   for (const entry of book.inbox) {
     const scope = currentReplyScope(book, entry)
     if (scope) {
-      if (scope.progress) held.add(entry.quoted!.matterId)
+      if (scope.progress) held.add(entry.progressAtArrival!.item.id)
       if ('subject' in scope) held.add(scope.subject)
       else if (scope.reading) held.add(scope.reading.matterId)
       continue

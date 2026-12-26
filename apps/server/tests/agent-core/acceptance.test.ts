@@ -10,7 +10,7 @@ import {
 import type { Ask } from '../../src/agent-core/agreements'
 import { dayInputs, runDays } from './acceptance'
 
-const withoutRole: Ask = async (_system, input) => {
+const fixed: Ask = async (_system, input) => {
   const data = JSON.parse(input)
   if (data.约定) {
     if (data.本人原话 !== dayInputs.pause)
@@ -56,30 +56,18 @@ const withoutRole: Ask = async (_system, input) => {
           : { kind: 'none' }
   return { scope: 'current', date: false, follow }
 }
-// 只有分工入口额外要求解释是谁在说自己的进度。原有各项判断沿用同一份回答。
-const fixed: Ask = async (system, input) => {
-  const answer = await withoutRole(system, input)
-  const { 本人原话: quote, 核对分工的事项: title } = JSON.parse(input)
-  if (!title || (quote !== dayInputs.report && quote !== dayInputs.correction)) return answer
-  return {
-    ...(answer as object),
-    role: {
-      title,
-      quote,
-      speaker: '本人',
-      actor: '本人',
-      who: '我',
-      time: '已发生',
-      action: '其他',
-      verb: quote === dayInputs.report ? '已经提交了' : '还没提交',
-    },
-  }
-}
 
-it('遗漏分工时，进度更正的回执也会带出追问。不能用后一句保留提醒消除尚未解决的问题', async () => {
-  const r = await runDays('持续失败', withoutRole, undefined, receiveByResponsibility)
-  expect(r.reminderQuestions).toEqual(['report', 'correction'])
-  expect(r.checks.按时改期).toBe(false)
+it('整句进度和紧邻更正都只核对进度，不再等模型解释本人和助理的分工', async () => {
+  const ask = vi.fn(fixed)
+  const r = await runDays('持续失败', ask, undefined, receiveByResponsibility)
+  const before = await runDays('持续失败', fixed, undefined, receiveTogether)
+  expect(r.reminderQuestions).toEqual([])
+  expect(r.checks).toMatchObject({ 进度更正: true, 按时改期: true, 收件: false })
+  expect(r.calls).toBe(before.calls - 4)
+  expect(r.faults).toBe(before.faults)
+  expect(
+    ask.mock.calls.map(([, input]) => JSON.parse(input)).filter((d) => d.约定 || d.提醒清单),
+  ).toEqual([])
 })
 
 const variants = [
