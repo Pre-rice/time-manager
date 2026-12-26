@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { getRequestListener } from '@hono/node-server'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { MockLanguageModelV4 } from 'ai/test'
 import { eq } from 'drizzle-orm'
 import { agentTaskResponseSchema } from '@tm/shared/contracts'
@@ -950,24 +950,47 @@ describe.skipIf(!hasDatabase)('学校提交精确批准与持久状态（真实D
     const f = await setup()
     const workspace = { id: randomUUID(), path: 'D:\\Learn' }
     const devices = new AgentDevicesService(f.deps)
-    const enrolled = await devices.register(f.actor.userId, {
-      name: '本机',
-      kind: 'local',
-      capabilities: {
-        platform: 'win32',
-        protocolVersion: 1,
-        runnerVersion: '0.1.0',
-        opensReviewFiles: true,
-        tools: {
-          executor: 'windows-job',
-          enforcement: 'partial',
-          fileAccess: 'workspace-write',
-          approval: 'ask',
+    const register = () =>
+      devices.register(f.actor.userId, {
+        name: '本机',
+        kind: 'local',
+        capabilities: {
+          platform: 'win32',
+          protocolVersion: 1,
+          runnerVersion: '0.1.0',
+          opensReviewFiles: true,
+          tools: {
+            executor: 'windows-job',
+            enforcement: 'partial',
+            fileAccess: 'workspace-write',
+            approval: 'ask',
+          },
+          programs: [],
+          workspaces: [{ ...workspace, available: true, reason: null }],
         },
-        programs: [],
-        workspaces: [{ ...workspace, available: true, reason: null }],
-      },
-    })
+      })
+    const origin = 'https://assistant.example'
+    const open = vi.fn(async (_target: unknown) => {})
+    // 设备编号决定审核端口。仅在端口已占用或受系统保留时更换测试设备。
+    let identity
+    for (let attempt = 1; ; attempt++) {
+      const enrolled = await register()
+      identity = await devices.authenticate('Bearer ' + enrolled.token)
+      try {
+        const close = await listenForReviewFiles(
+          identity.id,
+          [origin],
+          reviewDeviceKey(identity.credentialHash, f.deps.env.SESSION_SECRET),
+          open,
+        )
+        onTestFinished(close)
+        break
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code
+        if (attempt >= 5 || (code !== 'EACCES' && code !== 'EADDRINUSE')) throw error
+        await devices.revoke(f.actor.userId, identity.id)
+      }
+    }
     const attemptId = randomUUID()
     const published = {
       id: f.artifactId,
@@ -975,7 +998,7 @@ describe.skipIf(!hasDatabase)('学校提交精确批准与持久状态（真实D
       workItemId: f.work.id,
       workRevision: f.work.revision,
       memoryFingerprint: '',
-      deviceId: enrolled.device.id,
+      deviceId: identity.id,
       toolCallId: 'publish',
       spec: {
         kind: 'local_tool' as const,
@@ -1010,7 +1033,7 @@ describe.skipIf(!hasDatabase)('学校提交精确批准与持久状态（真实D
       createdAt: beforePublication,
     })
     const target = {
-      deviceId: enrolled.device.id,
+      deviceId: identity.id,
       workspaceId: workspace.id,
       workspace,
       policy: published.spec.policy,
@@ -1222,7 +1245,6 @@ describe.skipIf(!hasDatabase)('学校提交精确批准与持久状态（真实D
       await toolRun.execute!(scope, { toolCallId: 'scope', messages: [], context: {} }),
     ).toMatchObject({ courseExperience: expectedExperience })
     expect(JSON.stringify(await context.initial(target))).toContain(localArtifactId)
-    const identity = await devices.authenticate('Bearer ' + enrolled.token)
     const [listed] = await f.service.list(f.actor.userId, f.taskId)
     const grant = listed?.files[0]?.localReview
     expect(grant).toBeDefined()
@@ -1263,15 +1285,7 @@ describe.skipIf(!hasDatabase)('学校提交精确批准与持久状态（真实D
       artifacts: [],
     })
     expect((await history.conversation(other.userId)).tasks).toEqual([])
-    const origin = 'https://assistant.example'
-    const open = vi.fn(async (_target: unknown) => {})
-    const close = await listenForReviewFiles(
-      identity.id,
-      [origin],
-      reviewDeviceKey(identity.credentialHash, f.deps.env.SESSION_SECRET),
-      open,
-    )
-    try {
+    {
       const reviewUrl = `http://127.0.0.1:${grant!.port}/review-pdf`
       const request = (ticket: string, requestOrigin = origin) =>
         fetch(reviewUrl, {
@@ -1288,8 +1302,6 @@ describe.skipIf(!hasDatabase)('学校提交精确批准与持久状态（真实D
         size: draft.files[0]!.size,
         sha256: draft.files[0]!.sha256,
       })
-    } finally {
-      close()
     }
     const url = '/api/v1/agent/school-submissions/' + draft.id + '/open-file'
     const app = createApp(f.deps)

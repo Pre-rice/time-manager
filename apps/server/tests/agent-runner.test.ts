@@ -796,6 +796,8 @@ describe('本地 runner 的真实环境与连接边界', () => {
         '保护失败',
       )
     },
+    // 加密、解密、拒绝无效密文分别启动一个 Windows PowerShell 进程。
+    120_000,
   )
   it.skipIf(process.platform !== 'win32')(
     '同一绑定不能启动两个 runner，释放后可以重启',
