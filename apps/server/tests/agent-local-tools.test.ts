@@ -6,6 +6,7 @@ import {
   open,
   readFile,
   readdir,
+  realpath,
   rm,
   stat,
   writeFile,
@@ -29,7 +30,7 @@ const roots: string[] = []
 afterEach(async () => {
   for (const root of roots.splice(0)) {
     if (
-      dirname(resolve(root)) !== resolve(tmpdir()) ||
+      dirname(resolve(root)) !== (await realpath(tmpdir())) ||
       !basename(root).startsWith('tm-local-tools-')
     )
       throw new Error('本地工具测试清理路径越界')
@@ -38,12 +39,13 @@ afterEach(async () => {
   }
 })
 async function fixture() {
-  const root = await mkdtemp(join(tmpdir(), 'tm-local-tools-'))
+  // Windows 的 TEMP 可能是短路径，批准范围和文件监听都以真实路径为准。
+  const root = await mkdtemp(join(await realpath(tmpdir()), 'tm-local-tools-'))
   roots.push(root)
   const workspace = join(root, 'workspace')
   await mkdir(workspace)
   const environment: ToolEnvironment = {
-    workspace: await (await import('node:fs/promises')).realpath(workspace),
+    workspace: await realpath(workspace),
     stateDirectory: join(root, 'state'),
     policy: { fileAccess: 'workspace-write', approval: 'ask' },
     skillRoots: [join(root, 'skills')],

@@ -1,7 +1,16 @@
 import type { RequestListener } from 'node:http'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { once } from 'node:events'
-import { mkdtemp, mkdir, open, readFile, rm, writeFile, appendFile } from 'node:fs/promises'
+import {
+  mkdtemp,
+  mkdir,
+  open,
+  readFile,
+  realpath,
+  rm,
+  writeFile,
+  appendFile,
+} from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
@@ -34,7 +43,7 @@ afterEach(async () => {
   for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true })
 })
 async function temporary() {
-  const root = await mkdtemp(join(tmpdir(), 'tm-runner-test-'))
+  const root = await mkdtemp(join(await realpath(tmpdir()), 'tm-runner-test-'))
   roots.push(root)
   return root
 }

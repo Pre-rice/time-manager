@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { getRequestListener } from '@hono/node-server'
@@ -71,7 +71,7 @@ afterEach(async () => {
 async function setup(replies: Reply[], approval: 'ask' | 'never' = 'ask') {
   const actor = await createTestActor()
   actors.push(actor)
-  const root = await mkdtemp(join(tmpdir(), 'tm-durable-tools-'))
+  const root = await mkdtemp(join(await realpath(tmpdir()), 'tm-durable-tools-'))
   roots.push(root)
   await writeFile(join(root, 'test-owner.json'), JSON.stringify({ userId: actor.userId }))
   let requests = 0
