@@ -14,7 +14,7 @@ const SOURCE = 'fudan_elearning' as const
  * 解析课程列表。
  *
  * ⚠️ Canvas 对**不在可访问期内**的课程只回一个壳：
- * `{id, access_restricted_by_date: true}`（实测踩到，课程 90006）。
+ * `{id, access_restricted_by_date: true}`，不含课程名称与学期。
  * 这种条目**跳过** —— 它本来就不该被同步，也不是错误，所以既不算失败也不报错。
  */
 export function parseCourses(raw: unknown): ElearningCourse[] {

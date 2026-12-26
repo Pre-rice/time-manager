@@ -32,7 +32,7 @@ export interface ElearningCourse {
    * 从 `course_code` 里抠出的**教学班号**（如 `CS99901.04`）。
    *
    * 它和教务那边 `lessonCode` 是同一个东西 —— 这是两条数据源之间
-   * **唯一可靠的连接点**（实测：Canvas 的 `CS99901.04 数据结构` ↔ 教务的 `CS99901.04`）。
+   * **唯一可靠的连接点**（示例：Canvas 的 `CS99901.04 数据结构` ↔ 教务的 `CS99901.04`）。
    * 抠不出来时为 `null`（**不猜**）。
    */
   lessonCode: string | null
