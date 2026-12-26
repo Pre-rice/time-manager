@@ -205,7 +205,7 @@ export const indirectReport = /[“”‘’「」"『』？?]|(?:说|表示|告
 export const deniesSubmission = /(?:没(?:有)?|未)(?:提|上)?交/
 
 // 做完能放行后续邀请，已交还会停止催交。只核对模型提议的状态与完整自报，不从中截词执行。
-function confirmsProgress(text: string, title: string, status: 'finished' | 'submitted') {
+export function confirmsProgress(text: string, title: string, status: 'finished' | 'submitted') {
   const statement = text
     .trim()
     .replace(/[，,。.!！；;]+$/, '')

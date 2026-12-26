@@ -3,7 +3,13 @@ import type { Ask } from './agreements'
 import type { Lookup } from './inquiry'
 import type { ReadPublic } from './preparation'
 import { handleIncoming, read, reviewQueued, wake, wakeAt, type Store, type Book } from './durable'
-import { recoveryFor, requestLimit, retryAt, suspendedService } from './responsibilities'
+import {
+  modelOutages,
+  recoveryFor,
+  requestLimit,
+  retryAt,
+  suspendedService,
+} from './responsibilities'
 import { inboxStatus } from './handoff'
 
 export type RecoveryStatus = { owner: string; service: string; epoch: number; at: number }
@@ -11,8 +17,8 @@ export type RecoveryStatus = { owner: string; service: string; epoch: number; at
 // 存储在写入时同步维护这个索引。扫描不需要读出每个账号的对话记录。
 export function waitingServices(book: Book) {
   const services = new Set<string>()
-  for (const { outage, requests } of book.inbox) {
-    if (!outage || (requests ?? 0) >= requestLimit) continue
+  for (const { outage, resume } of modelOutages(book)) {
+    if (!resume) continue
     if (book.modelReady?.some((r) => r.service === outage.service && r.epoch >= outage.epoch))
       continue
     services.add(outage.service)
@@ -40,12 +46,8 @@ export async function serviceReady(
     let epoch = recoveredThrough
     if (observedAt !== undefined) {
       epoch = 0
-      for (const { outage, requests } of book.inbox) {
-        if (
-          outage?.service === service &&
-          outage.epoch <= recoveredThrough &&
-          (requests ?? 0) < requestLimit
-        ) {
+      for (const { outage, resume } of modelOutages(book)) {
+        if (outage.service === service && outage.epoch <= recoveredThrough && resume) {
           if (outage.at > at) return false
           epoch = Math.max(epoch, outage.epoch)
         }
@@ -53,7 +55,10 @@ export async function serviceReady(
       if (!epoch) return false
     }
     if (
-      !book.inbox.length ||
+      (!book.inbox.length &&
+        !book.preparations?.some(
+          (p) => p.waiting?.service === service || p.step.kind === 'running',
+        )) ||
       book.modelReady?.some((r) => r.service === service && r.epoch >= epoch)
     )
       return false

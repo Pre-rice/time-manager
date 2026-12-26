@@ -1,7 +1,8 @@
 import type { Ask } from '../../src/agent-core/agreements'
 import { receiveTogether, wake, type Store, type Turn } from '../../src/agent-core/durable'
 import { ModelUnavailable } from '../../src/agent-core/responsibilities'
-import { work, workAt } from '../../src/agent-core/worker'
+import type { PublicQuery } from '../../src/agent-core/preparation'
+import { serviceReady, work, workAt } from '../../src/agent-core/worker'
 import { late, choose } from './conditions'
 import { evening, memory } from './direct'
 import { owner } from './mixedWeek'
@@ -41,7 +42,7 @@ export function model(service: Service) {
     const data = JSON.parse(input)
     const text = data.本人这次说 as string | undefined
     calls.push(
-      data.在办委托
+      data.在办委托 || data.当前准备的本人交代
         ? '委托'
         : data.约定
           ? '分段'
@@ -54,8 +55,17 @@ export function model(service: Service) {
                 : '对话',
     )
     if (service === '不可用') throw new ModelUnavailable('flash', 1, until)
+    if (service === '漏读') {
+      if (data.约定) return { parts: [{ quote: data.本人原话, voice: '其他交代' }] }
+      if (data.提醒清单) return { items: [1, 2, 3].map((id) => ({ id, effect: '无变更' })) }
+    }
     if (data.选项) return choose()
     if (data.资料) return { result: '符合', reason: '本人须提前到场', cite: [2] }
+    if (data.当前准备的本人交代)
+      return {
+        quote: text,
+        change: service === '正常' && text?.includes(stopCamp) ? '停止准备' : '没有改变',
+      }
     if (data.在办委托)
       return {
         items: [1, 2].map((id) =>
@@ -69,13 +79,28 @@ export function model(service: Service) {
   return { calls, ask: Object.assign(ask, { service: 'flash' }) }
 }
 
-export async function finishDay(store: Store, ask: Ask, end = late + 1) {
+export const published = (q: PublicQuery) =>
+  q.matterId === 'project'
+    ? releaseInfo(q)
+    : { ...q, kind: 'published' as const, paragraphs: ['本届报名', proof] }
+
+export async function finishDay(store: Store, ask: Ask, restore?: { at: number; ask: Ask }) {
   await move(store, now, [0, 1, 2])
-  const s = await restart(store)
+  let s = await restart(store)
+  let minute = now
+  const end = late + 1
   const reads: string[] = []
   const sent: string[] = []
   for (let i = 0; i < 48; i++) {
     const next = workAt(await saved(s))
+    if (restore && (next === null || next >= restore.at)) {
+      minute = restore.at
+      s = await restart(s)
+      if (!(await serviceReady(s, owner, 'flash', 1, minute))) throw Error('没有登记恢复')
+      ask = restore.ask
+      restore = undefined
+      continue
+    }
     if (next === null || next > end) {
       const b = await saved(s)
       const contacts = b.state.contacts.slice(1)
@@ -84,24 +109,26 @@ export async function finishDay(store: Store, ask: Ask, end = late + 1) {
       return {
         reads,
         recorded: b.state.readings.map((r) => r.matterId),
+        readAt: b.state.readings.map((r) => r.at - now),
+        decisions: b.preparations?.map((p) => p.decisions),
+        jobs: b.preparations?.map((p) => p.step.kind),
         sent: contacts.flatMap((c) =>
           c.subjects.map((o) => [ids.includes(o.id) ? ids.indexOf(o.id) + 1 : o.id, c.at - now]),
         ),
         pending: b.inbox.map((e) => e.turn.id),
         asks: b.receipts
-          .filter((r) => r.outcome.kind === 'clarify' || r.reply.includes('是否继续查阅'))
+          .filter((r) => r.outcome.kind === 'clarify' || r.reply.includes('？'))
           .map((r) => r.turn.id),
         held: b.preparations?.filter((p) => p.hold).map((p) => p.matterId),
         progress: b.facts.progress?.map((p) => [ids.indexOf(p.matterId) + 1, p.status]) ?? [],
         stopped: b.facts.stoppedSubmissions?.map((t) => ids.indexOf(t.matterId) + 1) ?? [],
       }
     }
-    const event = await work(s, owner, Math.max(now, next), ask, undefined, {
+    minute = Math.max(minute, next)
+    const event = await work(s, owner, minute, ask, undefined, {
       readPublic: async (q) => {
         reads.push(q.matterId)
-        return q.matterId === 'project'
-          ? releaseInfo(q)
-          : { ...q, kind: 'published', paragraphs: ['本届报名', proof] }
+        return published(q)
       },
     })
     if (event?.kind === 'contact') sent.push(event.text)

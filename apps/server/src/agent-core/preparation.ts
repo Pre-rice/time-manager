@@ -7,6 +7,7 @@ import { conditions, type Proposal } from './mandate'
 import { remainingStatement } from './openMandates'
 import { stopped } from './submissionContact'
 import { pendingReadings, readingPaused } from './pendingReadings'
+import { ModelUnavailable, restoredAt, suspendedService } from './responsibilities'
 import type { Ask } from './agreements'
 import type { Book, Store } from './durable'
 
@@ -31,6 +32,7 @@ type Step =
   | { kind: 'end'; reason: string }
 
 export type Preparation = {
+  waiting?: { service: string; epoch: number; at: number; retryAfter: number }
   hold?: string
   confirmation?: string
   mandate?: string[]
@@ -169,6 +171,7 @@ function* scheduled(book: Book) {
       !Number.isSafeInteger(job.next)
     )
       continue
+    const wait = job.waiting
     const at =
       job.step.kind === 'share'
         ? Math.max(
@@ -176,7 +179,9 @@ function* scheduled(book: Book) {
             book.facts.quietUntil ?? 0,
             followUp(book.facts, job.matterId)?.at ?? 0,
           )
-        : job.next
+        : wait
+          ? Math.max(job.next, restoredAt(book, wait) ?? wait.retryAfter)
+          : job.next
     if (access(book, job, at)) yield { job, at }
   }
 }
@@ -284,7 +289,12 @@ const nonempty = z.string().refine((t) => t.trim().length > 0)
 const published = z
   .array(z.union([nonempty, z.strictObject({ text: nonempty, requires: nonempty })]))
   .min(1)
-type Result = { step: Step; later?: number; evidence?: Excerpt[] }
+type Result = {
+  step: Step
+  later?: number
+  evidence?: Excerpt[]
+  waiting?: NonNullable<Preparation['waiting']>
+}
 async function lookup(
   read: ReadPublic,
   query: PublicQuery,
@@ -372,6 +382,14 @@ export async function prepare(
   } else {
     if (step.kind === 'decide' && !sources.length && !job.evidence.length) return save('无可用来源')
     if (!ask) return save('未配置准备模型')
+    // 公开资料已经取得。服务明确要求稍后再试时，只延后依赖模型的步骤，不占判断次数。
+    const outage = suspendedService(book, ask.service, now)
+    if (outage?.retryAfter !== undefined) {
+      job.waiting = { ...outage, retryAfter: outage.retryAfter }
+      await store.save(owner, revision, book)
+      return
+    }
+    delete job.waiting
     const title = facts.matters.find((m) => m.id === job.matterId)!.title
     run = async () => ({ step: await decide(ask, step.kind, title, draft, sources) })
     job.decisions++
@@ -414,9 +432,28 @@ export async function prepare(
   let result: Result
   try {
     result = await run(start)
-  } catch {
-    await save(step.kind === 'read' ? '读取失败' : '判断失败')
-    throw Error('本次准备中断，未自动重试')
+  } catch (error) {
+    // 只接续被同一服务明确拒绝的判断。读取失败、响应丢失等情况不重试，已登记次数不退。
+    if (
+      step.kind === 'read' ||
+      !(error instanceof ModelUnavailable) ||
+      error.service !== ask?.service ||
+      error.retryAfter === undefined ||
+      error.retryAfter <= start ||
+      book.modelReady?.some((r) => r.service === error.service && r.epoch >= error.epoch)
+    ) {
+      await save(step.kind === 'read' ? '读取失败' : '判断失败')
+      throw Error('本次准备中断，未自动重试')
+    }
+    result = {
+      step: job.decisions < job.limit ? step : end('判断预算已用完'),
+      waiting: {
+        service: error.service,
+        epoch: error.epoch,
+        at: start,
+        retryAfter: error.retryAfter,
+      },
+    }
   }
   // 冲突时重做的只有本地合入。不能重复读取或重复调用模型，也不能覆盖新写入的提醒。
   for (let i = 0; i < 3; i++) {
@@ -425,6 +462,7 @@ export async function prepare(
     if (at >= expires) return save('结果已过期')
     const p = current(saved.book, at)
     if (!p) return
+    if (result.waiting) p.waiting = result.waiting
     p.evidence.push(...(result.evidence ?? []))
     p.questions = draft.questions
     if (draft.selected) p.selected = draft.selected

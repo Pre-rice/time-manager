@@ -4,7 +4,7 @@ import type { Book, Turn } from './durable'
 import { active } from './actions'
 import { boundary, clauseAt, matchingTerms, remainingStatement } from './openMandates'
 import { namesIn, possibleChange, readMessage, simpleControl, type Reading } from './turnReading'
-import { stillReadingOnly } from './pendingReadings'
+import { pendingSubmissionScope } from './pendingReadings'
 import {
   clauseBody,
   actionEvidence,
@@ -51,8 +51,8 @@ export function sameContact(a: Target, b: Target) {
 }
 
 export function missingContacts(entry: Book['inbox'][number]) {
-  // 已核对整句只涉及查阅，不额外请求两次提醒判断。对话仍须按序处理。
-  if (entry.readingOnly) return
+  // 整句仅涉及自报或查阅，不额外请求两次提醒判断。对话仍须按序处理。
+  if (entry.readingOnly || entry.replyScope) return
   return entry.targets?.filter((t) => !entry.alerts?.some((c) => sameContact(c, t)))
 }
 
@@ -117,7 +117,7 @@ export function submissionHolds(book: Book, { entry, ids }: Waiting) {
     (entry.turn.focus || entry.quoted || entry.signal || entry.turn.replyToTiming)
   const current = activeReminders(book, entry.at)
   const unchanged = stillUnchanged(book, entry, current)
-  const unrelated = stillReadingOnly(book, entry)
+  const scope = pendingSubmissionScope(book, entry)
   const held = new Set<string>()
   for (const m of book.facts.matters) {
     if (!m.submission) continue
@@ -127,7 +127,8 @@ export function submissionHolds(book: Book, { entry, ids }: Waiting) {
     }
     if (unchanged.some((c) => c.matterId === m.id)) continue
     if (
-      unrelated &&
+      scope &&
+      !scope.includes(m.id) &&
       entry.targets?.some((t) => t.matterId === m.id && current?.some((c) => sameContact(t, c)))
     )
       continue

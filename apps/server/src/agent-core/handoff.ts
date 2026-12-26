@@ -14,7 +14,7 @@ import {
   type Store,
 } from './durable'
 import { recoveryFor, completeTurn, requestLimit, restoredAt } from './responsibilities'
-import { pausedTitles, pauseNotice, readingStop, stillReadingOnly } from './pendingReadings'
+import { pendingSubmissionScope, pausedTitles, pauseNotice, readingStop } from './pendingReadings'
 import {
   activeReminders,
   missingContacts,
@@ -350,7 +350,7 @@ function reminderSettings({ book, revision }: Edition, now: number) {
   )
   if (!targets?.length) return
   const messages = inbox.map(({ turn, at }) => ({ id: turn.id, text: turn.text, at }))
-  const relevant = inbox.filter((e) => !stillReadingOnly(book, e))
+  const relevant = inbox.map((entry) => ({ entry, scope: pendingSubmissionScope(book, entry) }))
   const zone = createBusinessTimeZone(book.prefs.timeZone)
   const dayEnd =
     zone.businessDayRange(zone.businessDate(new Date(now * 60000))).end.getTime() / 60000
@@ -361,8 +361,9 @@ function reminderSettings({ book, revision }: Edition, now: number) {
     )
     const status = pending ? '待澄清' : !stopped ? '按约定' : stopped.until ? '今天暂停' : '已停止'
     const awaiting = relevant
-      .filter((e) => !e.superseded?.some((t) => sameContact(t, target)))
-      .map((e) => e.turn.id)
+      .filter(({ scope }) => !scope || scope.includes(target.matterId))
+      .filter(({ entry }) => !entry.superseded?.some((t) => sameContact(t, target)))
+      .map(({ entry }) => entry.turn.id)
     return { ...target, status, awaiting }
   })
   return { owner: facts.owner, revision, dayEnd, items, messages }

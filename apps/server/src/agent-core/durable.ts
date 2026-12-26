@@ -48,7 +48,14 @@ import {
   type ReminderChoice,
   type Target,
 } from './submissionContact'
-import { currentReading, skipMandates, isChat, pendingScope, type Reading } from './turnReading'
+import {
+  currentReading,
+  skipMandates,
+  isChat,
+  pendingScope,
+  offersStopReading,
+  type Reading,
+} from './turnReading'
 import {
   planReminders,
   readReminderBatch,
@@ -61,10 +68,13 @@ import {
   readMessages,
   rememberTopics,
 } from './messageEvidence'
-import { conditions, restrict, suspendForRevision } from './mandate'
+import { conditions, restrict, revisionOf, suspendForRevision } from './mandate'
 import {
   pendingReadings,
   readingOnly,
+  currentReplyScope,
+  replyScope,
+  type ReplyScope,
   samePreparation,
   pausedTitles,
   pauseNotice,
@@ -101,6 +111,8 @@ export type Turn = Exchange & {
 }
 type Recovery = { at: number; attempts: number; limitedUntil?: number; reclaimAt?: number }
 type Incoming = {
+  replyScope?: ReplyScope
+  reviewPreparations?: true
   checkVoice?: VoiceCheck
   readingAnswer?: string
   requests?: number
@@ -656,6 +668,12 @@ async function enqueue(store: Store, turn: Turn, now: number, protocol: Protocol
       if (subject) entry.reminderPlan.shared = { subject: structuredClone(subject) }
     }
     if (protocol === 'roles') {
+      const scope = replyScope(book, entry)
+      if (scope) entry.replyScope = scope
+      else if (!direct && preparations?.length && (quoted || signal || turn.focus || timing)) {
+        entry.reviewPreparations = true
+        delete entry.independent
+      }
       const check = roleSubject(book, entry)
       if (check !== true && check.duty === '提交提醒') entry.reminderPlan!.checkVoice = check
       else entry.checkVoice = check
@@ -665,6 +683,79 @@ async function enqueue(store: Store, turn: Turn, now: number, protocol: Protocol
     if (await store.save(turn.owner, revision, book)) return { book, inserted: true }
   }
   throw new Error('记录持续变化，本次消息尚未收下')
+}
+
+const invalidReply = {
+  answer: '',
+  outcome: { kind: 'invalid', reply: '还没核对清楚这次答复，相关约定暂缓。' } as const,
+}
+
+async function understandReply(
+  before: Book,
+  first: Incoming,
+  ask: Ask,
+): ReturnType<typeof interpret> {
+  const scope = currentReplyScope(before, first)
+  if (!scope) return invalidReply
+  const controls: Control[] = []
+  let answer = ''
+  if (scope.reading) {
+    const { matterId, quote } = scope.reading
+    const job = before.preparations?.find(
+      (p) => p.matterId === matterId && samePreparation(first, p),
+    )
+    const title = before.facts.matters.find((m) => m.id === matterId)?.title
+    if (!title || !job?.confirmation) return invalidReply
+    if (job.step.kind === 'end') {
+      answer = '「' + title + '」的查阅已结束。'
+    } else {
+      const change = await revisionOf(ask, title, conditions(job), job.notify, quote)
+      if (!change) return invalidReply
+      controls.push({
+        matterId,
+        title,
+        grant: job.grant,
+        confirmation: job.confirmation,
+        quote,
+        action:
+          change.change === '停止准备' && offersStopReading(change.quote, title)
+            ? '停止准备'
+            : '待确认',
+      })
+    }
+  }
+  const checked = { answer, ...(controls.length && { controls }) }
+  if (scope.progress === null)
+    return { ...checked, matterId: scope.reading!.matterId, outcome: { kind: 'none', reply: '' } }
+  // 已经不能写到原作业的自报，无须再花一次判断。独立核实的停查仍然生效。
+  const matterId = first.quoted!.matterId
+  if (
+    !isDeepStrictEqual(
+      first.progressAtArrival,
+      progressSubject(before.facts, first.turn, first.quoted),
+    )
+  ) {
+    return {
+      ...checked,
+      matterId,
+      outcome: { kind: 'clarify', reply: '这期间记录变了，还没记下进度。现在做到哪一步了？' },
+    }
+  }
+  // 只核对自报。即使模型把答复理解为新请求，也不能借此修改别的约定。
+  const result = await interpret(
+    before.facts,
+    before.prefs,
+    first.at,
+    statement({ ...first.turn, text: scope.progress }, first.quoted),
+    ask,
+    [],
+  )
+  if (result.outcome.kind === 'invalid') return invalidReply
+  const outcome =
+    result.outcome.kind === 'report' && result.matterId === matterId
+      ? result.outcome
+      : askProgress(first.progressAtArrival!.item.title)
+  return { ...checked, matterId, outcome }
 }
 
 async function understandTurn(
@@ -678,6 +769,44 @@ async function understandTurn(
     ? (first.reminderPlan.rest ?? first.turn.text)
     : reminderRemainder(first.turn.text, first.alerts)
   if (text === undefined) throw Error('无法核对提交提醒的原话')
+  if (first.replyScope) return understandReply(before, first, ask)
+  // 引用、页面指向和选择来源都不能排除另一个委托。先用完整原话核对，
+  // 避免提醒分段误吃撤回。两个判断争用同一段原话时，不拼接出新的交代。
+  if (first.reviewPreparations) {
+    const jobs =
+      before.preparations?.filter((j) => j.step.kind !== 'end' && j.step.kind !== 'paused') ?? []
+    const focus = first.quoted?.matterId ?? first.turn.focus
+    if (
+      jobs.length &&
+      !(jobs.length === 1 && jobs[0]!.matterId === focus && text === first.turn.text)
+    ) {
+      const controls = await openMandates(before, first.turn, ask, focus, undefined, true)
+      if (!controls) return invalidReply
+      if (controls.length) {
+        const rest = remainingStatement(text, controls)
+        if (rest === undefined) return invalidReply
+        const result = await understandRemainder(before, first, now, ask, rest, reading)
+        if (
+          result.controls?.length ||
+          result.outcome.kind === 'preparation' ||
+          result.outcome.kind === 'propose'
+        )
+          return invalidReply
+        return { ...result, controls }
+      }
+    }
+  }
+  return understandRemainder(before, first, now, ask, text, reading)
+}
+
+async function understandRemainder(
+  before: Book,
+  first: Incoming,
+  now: number,
+  ask: Ask,
+  text: string,
+  reading?: Reading,
+): ReturnType<typeof interpret> {
   const turn = { ...first.turn, text }
   const shared = first.reminderPlan?.shared
   if (first.quoted && (first.quoted.choice || shared?.disputedProgress)) {
@@ -1379,6 +1508,8 @@ export async function handleIncoming(
     delete receipt.readingAnswer
     delete receipt.preparationDayEnd
     delete receipt.readingOnly
+    delete receipt.replyScope
+    delete receipt.reviewPreparations
     delete receipt.narrative
     delete receipt.otherTopic
     delete receipt.progressAtArrival
@@ -1787,7 +1918,7 @@ async function runWake(
       : undefined
   let claimed: number | undefined
   const turn =
-    ask && invitations
+    ask && invitations && !suspendedService(book, ask.service, now)
       ? await deliberate(ready, facts, now, book.prefs.timeZone, {
           ...(overview && { overview: overview.decide }),
           // 先保存没有邀请结果时的下次唤醒。崩溃后仍按约定继续，不重花本次判断。

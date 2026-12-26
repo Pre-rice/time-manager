@@ -41,13 +41,28 @@ export function restoredAt(book: Book, fault: Outage) {
   )?.at
 }
 
+// 收件和资料判断都可能先遇到停服。已无余量的任务仍能证明停服，但不用为它查询恢复状态。
+export function* modelOutages(book: Book) {
+  for (const { outage, requests } of book.inbox)
+    if (outage) yield { outage, resume: (requests ?? 0) < requestLimit }
+  for (const p of book.preparations ?? [])
+    if (p.waiting)
+      yield {
+        outage: p.waiting,
+        resume:
+          (p.step.kind === 'decide' || p.step.kind === 'verify') &&
+          p.decisions < p.limit &&
+          book.facts.grants.some((g) => g.id === p.grant),
+      }
+}
+
 // 仅在服务明确拒绝受理的时段共享故障。超时、单次中断、未知路由都不能压住另一条首轮判断。
 export function suspendedService(book: Book, service: string | undefined, now: number) {
   if (!service) return
   const ready = book.modelReady?.find((r) => r.service === service)
   let latest: Outage | undefined
-  for (const { outage } of book.inbox) {
-    if (outage?.service !== service || outage.at > now || (ready && ready.epoch >= outage.epoch))
+  for (const { outage } of modelOutages(book)) {
+    if (outage.service !== service || outage.at > now || (ready && ready.epoch >= outage.epoch))
       continue
     if (
       !latest ||
