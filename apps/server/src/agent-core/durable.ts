@@ -106,6 +106,8 @@ import {
 export type Turn = Exchange & {
   focus?: string
   conversation?: string
+  // 本账号只追加的联系记录序号，从 1 开始。收件时与 focus 一并核对。
+  replyToAlert?: number
   replyToCheckIn?: string
   replyToTiming?: string
   replyToSignal?: string
@@ -195,6 +197,7 @@ function existing(book: Book, turn: Turn) {
     entry &&
     (entry.turn.text !== turn.text ||
       entry.turn.focus !== turn.focus ||
+      entry.turn.replyToAlert !== turn.replyToAlert ||
       entry.turn.replyToCheckIn !== turn.replyToCheckIn ||
       entry.turn.replyToTiming !== turn.replyToTiming ||
       entry.turn.replyToSignal !== turn.replyToSignal ||
@@ -572,6 +575,24 @@ async function enqueue(store: Store, turn: Turn, now: number, protocol: Protocol
     const { book, revision } = await read(store, turn.owner, now)
     const receipt = existing(book, turn)
     if (receipt || book.inbox.some((r) => r.turn.id === turn.id)) return { book, inserted: false }
+    if (turn.replyToAlert !== undefined) {
+      const index = turn.replyToAlert
+      const contact = book.state.contacts[index - 1]
+      if (
+        protocol !== 'roles' ||
+        !Number.isSafeInteger(index) ||
+        index < 1 ||
+        !contact?.alert ||
+        contact.at > now ||
+        contact.subjects.length !== 1 ||
+        !turn.focus ||
+        contact.subjects[0]?.id !== turn.focus ||
+        turn.replyToCheckIn !== undefined ||
+        turn.replyToTiming !== undefined ||
+        turn.replyToSignal !== undefined
+      )
+        throw new Error('无法核对所回复的提交提醒')
+    }
     const source = turn.replyToSignal === undefined ? undefined : related(book, turn, now)
     if (turn.replyToSignal !== undefined && !source) throw new Error('无法核对所回复的来源消息')
     const timing =

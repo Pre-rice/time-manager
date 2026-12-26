@@ -14,7 +14,9 @@ import {
 } from './responsibilityCases'
 import { comparisons, measure, none } from './reminderCases'
 import { courseStore, replayOutage } from './restored'
-import { memory } from './direct'
+import { memory, monday } from './direct'
+import { feed, sample } from './evidence'
+import { at } from './week'
 import { pair, say } from './openConversation'
 import { owner } from './mixedWeek'
 import { release, releaseInfo } from './preparation'
@@ -421,16 +423,115 @@ it.each(['停止', '维持'] as const)(
 )
 
 // 固定两遍对同一动作的理解。恢复后两门同时改期，核对实际发出的提醒。
-async function asFeedback(quote: string, verb: string, withReaction = true) {
+function feedbackModel(quote: string, verb: string, withReaction: boolean): Ask {
   const role = { ...mine, title: '观鸟记录', quote, who: '', time: '已发生', verb }
-  const ask: Ask = async (system, input) => {
-    const result = await model(quote, role)(system, input)
-    return withReaction && JSON.parse(input).提醒清单
+  return async (system, input) => {
+    const result = await model(quote, JSON.parse(input).核对分工的事项 ? role : undefined)(
+      system,
+      input,
+    )
+    return withReaction && JSON.parse(input).提醒清单 && system.includes('reaction')
       ? { ...(result as object), reaction: verb }
       : result
   }
+}
+async function asFeedback(quote: string, verb: string, withReaction = true) {
+  const ask = feedbackModel(quote, verb, withReaction)
   return measure(await replayOutage(0, 'before', ask, quote, [], receiveByResponsibility))
 }
+
+async function alerted() {
+  const { courses, store } = await courseStore()
+  const { courseId, assignmentId } = courses[1]!
+  await feed(
+    store,
+    { ...sample, courseId, assignmentId, revision: 2, due: at(3, 18), checked: monday + 1 },
+    monday + 1,
+  )
+  expect(await wake(store, owner, monday + 1)).toContain('观鸟记录')
+  return { courses, store }
+}
+
+it('本人回复须对应已发记录，不能改换引用、指向另一份或兼作其他答复', async () => {
+  const { store } = await alerted()
+  const book = await saved(store)
+  const focus = book.state.contacts[0]!.subjects[0]!.id
+  const quote = '观鸟记录的提醒很及时。'
+  const message = { ...say(quote), focus, replyToAlert: 1 }
+  const ask = vi.fn(feedbackModel(quote, '很及时', true))
+  for (const edit of [
+    { replyToAlert: 2 },
+    { replyToAlert: 0 },
+    { focus: 'other' },
+    { replyToSignal: 'other' },
+  ])
+    await expect(
+      receiveByResponsibility(store, { ...message, ...edit }, monday + 2, ask),
+    ).rejects.toThrow('无法核对')
+  await expect(receiveByResponsibility(store, message, monday, ask)).rejects.toThrow('无法核对')
+  expect(await saved(store)).toEqual(book)
+  expect(ask).not.toHaveBeenCalled()
+  await receiveByResponsibility(store, message, monday + 2, ask)
+  await expect(
+    receiveByResponsibility(store, { ...message, replyToAlert: 2 }, monday + 3, ask),
+  ).rejects.toThrow('不一致')
+})
+
+// 先实际触发一次改期。仅在直接回复组把已发记录的序号交给收件入口。
+async function afterAlert(context: string, quote: string, verb: string, reaction: boolean) {
+  const prior = context !== '未联系'
+  const { courses, store } = await (prior ? alerted() : courseStore())
+  const contacts = (await saved(store)).state.contacts
+  const ask = vi.fn(feedbackModel(quote, verb, reaction))
+  const message = {
+    ...say(quote),
+    ...((context === '打开作业' || context === '直接回复') && {
+      focus: contacts.at(-1)!.subjects[0]!.id,
+    }),
+    ...(context === '直接回复' && { replyToAlert: contacts.length }),
+  }
+  await receiveByResponsibility(store, message, monday + 2, ask)
+  const s = memory(JSON.parse(JSON.stringify(await saved(store))))
+  for (const [i, { courseId, assignmentId }] of courses.entries()) {
+    const revision = i === 1 && prior ? 3 : 2
+    await feed(
+      s,
+      { ...sample, courseId, assignmentId, revision, due: at(2, 18), checked: monday + 3 },
+      monday + 3,
+    )
+  }
+  await wake(s, owner, monday + 3)
+  const book = await saved(s)
+  return {
+    sent: book.state.contacts
+      .filter((c) => c.at === monday + 3)
+      .map((c) => courses.findIndex((m) => c.text.includes(m.title)) + 1),
+    asked: book.facts.reminderQuestions?.length ?? 0,
+    pending: book.inbox.length,
+    requests: ask.mock.calls.length,
+    references: ask.mock.calls.flatMap(([, input]) => JSON.parse(input).正在回复的提交提醒 ?? []),
+  }
+}
+
+it.each(['未联系', '已有联系', '打开作业', '直接回复'])('上一条联系对照 %s', async (context) => {
+  const reply = context === '直接回复'
+  for (const [quote, verb, reaction, hold] of [
+    ['观鸟记录的提醒很有用。', '有用', true, true],
+    ['观鸟记录的通知到此为止。', '到此为止', false, reply],
+    ['观鸟记录以后就交给我自己把握吧。', '交给我自己把握', false, reply],
+    ['观鸟记录的提醒很及时，以后交给我自己。', '很及时', true, true],
+    ['观鸟记录的提醒很及时。', '很及时', true, context === '打开作业'],
+    ['观鸟记录昨天又看了一遍。', '看了', false, reply],
+  ] as const) {
+    expect(await afterAlert(context, quote, verb, reaction), quote).toEqual({
+      sent: hold ? [1] : [1, 2],
+      asked: Number(hold),
+      pending: 0,
+      requests: 3,
+      references: reply ? [2, 2] : [],
+    })
+  }
+})
 
 it.each([
   ['观鸟记录的提醒我不需要了。', '不需要了'],

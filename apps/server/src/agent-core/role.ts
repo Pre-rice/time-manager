@@ -4,11 +4,11 @@ import type { Book } from './durable'
 import { matterId } from './submission'
 import { disputedRestriction } from './restriction'
 
-export type VoiceCheck = true | { matterId: string; title: string; duty: Duty }
+export type VoiceCheck = true | { matterId: string; title: string; duty: Duty; alertReply?: true }
 type Duty = '提交提醒' | '资料查阅' | '项目邀请'
 type Effect = '照旧' | '停止' | '只停转达' | '重申' | '其他变更'
 
-// 收件时确定唯一点名的既有约定。多项、指定上下文、重名、同件事有多种约定仍走原核对。
+// 指定上下文中只接纳已核实的提交提醒回复，且原话须独立点名同一项。
 export function roleSubject(book: Book, entry: Book['inbox'][number]): VoiceCheck {
   const { turn, reminderPlan: plan } = entry
   if (
@@ -17,7 +17,7 @@ export function roleSubject(book: Book, entry: Book['inbox'][number]): VoiceChec
     entry.readingAnswer ||
     plan?.shared ||
     turn.replyToTiming ||
-    turn.focus ||
+    (turn.focus && !turn.replyToAlert) ||
     turn.replyToCheckIn
   )
     return true
@@ -27,6 +27,7 @@ export function roleSubject(book: Book, entry: Book['inbox'][number]): VoiceChec
   if (matches.size !== 1) return true
   const [id] = matches
   const reminder = entry.targets?.findIndex((t) => t.matterId === id) ?? -1
+  if (turn.replyToAlert && (id !== turn.focus || reminder < 0)) return true
   const prep = entry.preparations?.some((p) => p.matterId === id)
   const invite = book.facts.invitations?.some((i) => i.matterId === id)
   if (Number(reminder >= 0) + Number(!!prep) + Number(!!invite) !== 1) return true
@@ -35,7 +36,12 @@ export function roleSubject(book: Book, entry: Book['inbox'][number]): VoiceChec
       ? plan?.names?.[reminder]?.task
       : book.facts.matters.find((m) => m.id === id)?.title
   if (!title || !named(title)) return true
-  return { matterId: id!, title, duty: prep ? '资料查阅' : invite ? '项目邀请' : '提交提醒' }
+  return {
+    matterId: id!,
+    title,
+    duty: prep ? '资料查阅' : invite ? '项目邀请' : '提交提醒',
+    ...(turn.replyToAlert && { alertReply: true as const }),
+  }
 }
 
 const schema = z.strictObject({
@@ -96,7 +102,7 @@ export function conflicts(
   title: string,
   text: string,
   effect: Effect,
-  reaction?: unknown,
+  { reaction, alertReply }: { reaction?: unknown; alertReply?: boolean } = {},
 ) {
   const r = schema.safeParse(value).data
   if (!r || r.title !== title || r.quote !== text || !title || !text.includes(title)) return true
@@ -132,6 +138,18 @@ export function conflicts(
       r.action !== '其他' ||
       !pastReminder(rest, reaction, r.verb)
     )
+
+  // 直接回复这条提醒时，第一遍称本人在说过去，第二遍却没能摘出反馈。
+  // 引用只证明指向，不证明消息是评价。转述、否认和假设仍按原文核对。
+  if (
+    alertReply &&
+    effect === '照旧' &&
+    r.speaker === '本人' &&
+    r.time === '已发生' &&
+    !r.who &&
+    disputedRestriction(text, [title], '非本人指令')
+  )
+    return true
 
   const changes =
     r.speaker === '本人' && r.actor === '助理' && r.time === '现在或以后' && r.action !== '其他'

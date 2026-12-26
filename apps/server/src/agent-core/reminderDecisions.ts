@@ -369,7 +369,7 @@ function reconcile(
               : decisions[i] === '停止' || decisions[i] === '今天暂停'
                 ? '停止'
                 : '照旧',
-            reaction,
+            { reaction, alertReply: !!check.alertReply },
           )
         : disputed(plan, parts, i, decisions[i]!)
     if (uncertain.has(i) || verified[i] !== decisions[i] || conflict)
@@ -436,7 +436,16 @@ export async function readReminderDecision(
         ? '\n本人在回复其他问题或谈论另一事项，无法据此确定清单里的某份作业。不要把省略的称呼解释成清单编号或全部。'
         : ''
   const shared = plan.shared && sharedPrompt(plan.shared.subject)
-  const input = { 当前作业: plan.focus, 上次追问: question, 当前事项: shared?.context }
+  const input = {
+    当前作业: plan.focus,
+    上次追问: question,
+    当前事项: shared?.context,
+    ...(plan.checkVoice &&
+      plan.checkVoice !== true &&
+      plan.checkVoice.alertReply && {
+        正在回复的提交提醒: plan.focus,
+      }),
+  }
   const read = async (system: string, data: object) => {
     const value = await ask(
       system + context + (shared?.instruction ?? ''),
