@@ -240,12 +240,17 @@ export async function runDays(variant: Variant, ask: Ask, drive?: Drive, accept 
   const extraQuestions = book.receipts
     .filter((r) => r.outcome.kind === 'clarify' && !(unclear && r.turn.id === 'form'))
     .map((r) => r.turn.id)
+  // 一条进度回执也可能另问是否还要提醒。单列，保留原有完整度口径。
+  const reminderQuestions = book.receipts
+    .filter((r) => r.alerts?.some((a) => a.clarify))
+    .map((r) => r.turn.id)
   const match = Object.values(checks).every(Boolean)
   return {
     name: variant,
     version: 1,
     match,
     extraQuestions,
+    reminderQuestions,
     complete: match && !extraQuestions.length,
     checks,
     decisions,

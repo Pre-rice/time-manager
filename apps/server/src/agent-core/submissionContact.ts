@@ -103,6 +103,7 @@ function stillUnchanged(book: Book, entry: Book['inbox'][number], current?: Targ
   return entry.unchanged.filter(
     (t) =>
       !entry.alerts?.some((a) => a.matterId === t.matterId) &&
+      !entry.superseded?.some((s) => sameContact(s, t)) &&
       current.some((c) => sameContact(c, t)) &&
       kept?.some((k) => sameContact(t, k) && t.quote === k.quote),
   )
@@ -116,6 +117,8 @@ export function submissionHolds(book: Book, { entry, ids }: Waiting) {
     !entry.reminderPlan &&
     (entry.turn.focus || entry.quoted || entry.signal || entry.turn.replyToTiming)
   const current = activeReminders(book, entry.at)
+  // 本人直接重定后，永久停止的条目已不在活跃名单里，仍须核对是否同一版。
+  const replaced = entry.superseded && activeReminders(book, entry.at, true)
   const unchanged = stillUnchanged(book, entry, current)
   const scope = pendingSubmissionScope(book, entry)
   const held = new Set<string>()
@@ -129,12 +132,13 @@ export function submissionHolds(book: Book, { entry, ids }: Waiting) {
     if (
       scope &&
       !scope.includes(m.id) &&
+      !entry.alerts?.some((a) => a.matterId === m.id && a.decision !== '照旧') &&
       entry.targets?.some((t) => t.matterId === m.id && current?.some((c) => sameContact(t, c)))
     )
       continue
     // 本人看过这批原话后重新指定了提醒。停联、暂停和提交进度仍由履约时的事实决定。
     if (
-      entry.superseded?.some((t) => t.matterId === m.id && current?.some((c) => sameContact(c, t)))
+      entry.superseded?.some((t) => t.matterId === m.id && replaced?.some((c) => sameContact(c, t)))
     )
       continue
     const verified = entry.alerts?.find((c) => c.matterId === m.id && c.decision === '照旧')

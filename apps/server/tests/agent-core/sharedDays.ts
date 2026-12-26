@@ -1,5 +1,11 @@
 import type { Ask } from '../../src/agent-core/agreements'
-import { receive, receiveByScope, receiveTogether, type Store } from '../../src/agent-core/durable'
+import {
+  receive,
+  receiveByScope,
+  receiveTogether,
+  receiveByResponsibility,
+  type Store,
+} from '../../src/agent-core/durable'
 import { inboxStatus } from '../../src/agent-core/handoff'
 import { ModelUnavailable } from '../../src/agent-core/responsibilities'
 import { workAt, work, serviceReady } from '../../src/agent-core/worker'
@@ -162,7 +168,7 @@ export async function sharedDays(variant: Variant, ask: Ask, send = receiveToget
     .map((r) => r.turn.id)
   return {
     variant,
-    entry: send === receiveTogether ? '共用' : '分开',
+    entry: send === receiveTogether ? '共用' : send === receiveByResponsibility ? '按分工' : '分开',
     match,
     complete: match && !extraQuestions.length,
     checks,

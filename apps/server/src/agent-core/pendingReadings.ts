@@ -1,9 +1,13 @@
 import { isDeepStrictEqual } from 'node:util'
 import type { Book } from './durable'
 import { confirmsProgress } from './checkIn'
+import { durationOf } from './duration'
+import { clauseBody } from './intentReview'
 import { matchingTerms } from './openMandates'
 import type { Preparation } from './preparation'
-import { namesIn, offersStopReading, pendingScope } from './turnReading'
+import { sharedSubject } from './sharedReading'
+import { matterId } from './submission'
+import { namesIn, offersStopReading, pendingScope, simpleControl } from './turnReading'
 
 type Pending = Book['inbox'][number]
 
@@ -80,12 +84,65 @@ function stillReadingOnly(book: Book, entry: Pending) {
 // 复用已有的完整自报和单项停查核对。这里不写进度，也不决定是否撤销许可。
 export type ReplyScope = { progress: string | null; reading?: { matterId: string; quote: string } }
 
-export function replyScope(book: Book, entry: Pending): ReplyScope | undefined {
-  const { turn, quoted, progressAtArrival: subject } = entry
+// 这里的证据只能排除无关事项。涉及提醒或邀请时仍须独立核对原句，不能走进度的简化流程。
+export type PendingImpact = {
+  progress: string | null
+  subject: string
+  quote: string
+  invitation?: string
+}
+
+function invitationImpact(book: Book, entry: Pending): PendingImpact | undefined {
+  const saved = entry.reminderPlan?.shared?.subject
+  if (saved?.kind !== 'invitation' || !isDeepStrictEqual(saved, sharedSubject(book, entry))) return
+  const { title, invitation } = saved
+  const text = entry.turn.text
+  const duration = durationOf(text, [title])
+  if (duration?.range !== 'today' || !duration.leading || title.length < 2 || /[?？]/.test(text))
+    return
+  const [before, after, extra] = clauseBody(text).split(title)
+  if (after === undefined || extra !== undefined) return
+  const clause = (before + '〇' + after).replace(duration.token, '')
+  if (!/^(?:〇先?别提|先?别提〇)了?$/.test(clause)) return
   if (
-    turn.owner !== book.facts.owner ||
+    book.school?.tasks.some((task) => task.title.includes(title) || title.includes(task.title)) ||
+    book.facts.matters.some((m) => m.id !== invitation.matterId && m.title.includes(title))
+  )
+    return
+  return { subject: invitation.matterId, invitation: invitation.id, quote: text, progress: null }
+}
+
+// 同时核对课名和作业名。只据此暂缓该项，不能替本人作出停止或维持的决定。
+function courseImpact(book: Book, entry: Pending, quote: string) {
+  if (!entry.targets || /[?？]/.test(quote)) return
+  const clause = clauseBody(quote.trim())
+  const matches = book.school?.tasks.filter((task) => {
+    if (!task.course || task.title.length < 2) return false
+    return ['的', ' · '].some((separator) => {
+      const name = task.course + separator + task.title
+      return (
+        clause.startsWith(name) && simpleControl.exec(clause.slice(name.length))?.[1] === '提醒'
+      )
+    })
+  })
+  if (matches?.length !== 1) return
+  const task = matches[0]!
+  const id = matterId(task)
+  if (
+    id === entry.quoted?.matterId ||
+    !entry.targets.some((t) => t.matterId === id && t.title === task.course + ' · ' + task.title) ||
+    namesIn(book).some((n) => n.id !== id && n.lines.some((line) => line.includes(task.title)))
+  )
+    return
+  return id
+}
+
+export function replyScope(book: Book, entry: Pending): ReplyScope | PendingImpact | undefined {
+  const { turn, quoted, progressAtArrival: subject } = entry
+  if (turn.owner !== book.facts.owner || entry.signal || turn.replyToTiming) return
+  if (!quoted) return invitationImpact(book, entry)
+  if (
     !turn.replyToCheckIn ||
-    !quoted ||
     quoted.choice ||
     !subject ||
     subject.item.id !== quoted.matterId ||
@@ -94,12 +151,14 @@ export function replyScope(book: Book, entry: Pending): ReplyScope | undefined {
     !book.receipts.some(
       (r) =>
         r.turn.id === turn.replyToCheckIn &&
+        r.turn.owner === turn.owner &&
+        r.at <= entry.at &&
         r.turn.conversation === turn.conversation &&
         r.outcome.kind === 'add' &&
+        r.outcome.question.id === turn.replyToCheckIn &&
+        r.outcome.question.matterId === quoted.matterId &&
         r.matterId === quoted.matterId,
     ) ||
-    entry.signal ||
-    turn.replyToTiming ||
     !book.state.contacts.some(
       (c) =>
         c.checkIn === turn.replyToCheckIn &&
@@ -113,10 +172,10 @@ export function replyScope(book: Book, entry: Pending): ReplyScope | undefined {
   const progress = (s: string) =>
     confirmsProgress(s, '', 'finished') || confirmsProgress(s, '', 'submitted')
   if (progress(turn.text)) return { progress: turn.text }
-  if (!entry.preparations?.length) return
-  // 停查须是首句、末句或完整原话。剩余原话必须全部是对所引询问的回答。
+  // 独立交代须是首句、末句或完整原话。剩余原话必须全部是对所引询问的回答。
   const raw = turn.text
   function reading(quote: string) {
+    if (!entry.preparations?.length) return
     const stop = stopClause(book, entry, quote)
     const matterId =
       stop && exclusive(book, entry, quote, { title: stop.title, matterId: stop.job.matterId })
@@ -138,14 +197,16 @@ export function replyScope(book: Book, entry: Pending): ReplyScope | undefined {
     if (!quote.trim() || !progress(report)) continue
     const stop = reading(quote)
     if (stop) return { progress: report, reading: stop }
+    const subject = courseImpact(book, entry, quote)
+    if (subject) return { progress: report, subject, quote }
   }
   return
 }
 
 export function currentReplyScope(book: Book, entry: Pending) {
-  return entry.replyScope && isDeepStrictEqual(entry.replyScope, replyScope(book, entry))
-    ? entry.replyScope
-    : undefined
+  if (entry.replyScope && entry.impact) return
+  const saved = entry.replyScope ?? entry.impact
+  return saved && isDeepStrictEqual(saved, replyScope(book, entry)) ? saved : undefined
 }
 
 // 做完不等于交了。只要不涉及更正以往的提交自报，写完与否不改变提交提醒和改期警示。
@@ -154,7 +215,8 @@ export function pendingSubmissionScope(book: Book, entry: Pending): string[] | u
   if (stillReadingOnly(book, entry)) return []
   const scope = currentReplyScope(book, entry)
   if (!scope) return
-  if (!scope.progress) return []
+  const held = 'subject' in scope && !scope.invitation ? [scope.subject] : []
+  if (!scope.progress) return held
   if (
     confirmsProgress(scope.progress, '', 'finished') &&
     !entry.progressAtArrival!.reports.some((p) => p.status === 'submitted') &&
@@ -162,8 +224,8 @@ export function pendingSubmissionScope(book: Book, entry: Pending): string[] | u
       (p) => p.matterId === entry.quoted!.matterId && p.status === 'submitted',
     )
   )
-    return []
-  return [entry.quoted!.matterId]
+    return held
+  return [...held, entry.quoted!.matterId]
 }
 
 // 每句都要在收件时和执行时指向同一项。缺少依据的旧记录保持等待。
@@ -173,7 +235,8 @@ export function pendingReadings(book: Book) {
     const scope = currentReplyScope(book, entry)
     if (scope) {
       if (scope.progress) held.add(entry.quoted!.matterId)
-      if (scope.reading) held.add(scope.reading.matterId)
+      if ('subject' in scope) held.add(scope.subject)
+      else if (scope.reading) held.add(scope.reading.matterId)
       continue
     }
     const id = stillReadingOnly(book, entry)

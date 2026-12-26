@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { receiveByResponsibility as send } from '../../src/agent-core/durable'
+import { receiveByResponsibility as send, waitingFor } from '../../src/agent-core/durable'
 import { changeReminders, inboxStatus } from '../../src/agent-core/handoff'
 import { serviceReady, work, workAt } from '../../src/agent-core/worker'
 import { ModelUnavailable } from '../../src/agent-core/responsibilities'
@@ -19,7 +19,7 @@ import { owner } from './mixedWeek'
 import { say } from './openConversation'
 import { saved } from './recovery'
 import { ids } from './reminderClarification'
-import { mixed } from './sharedReading'
+import { mixed, stop } from './sharedReading'
 
 const changes = [
   [1, 0],
@@ -346,20 +346,68 @@ it.each([true, false])('本人另选一项继续、一项停止，后来的原�
   if (later) await send(s, checkIn(mixed, 'later'), now, ask)
   expect(await changeReminders(s, owner, form, choices, now)).toBe(false)
   expect(await finishDay(s, ask)).toMatchObject({
-    sent: later ? [] : changes.slice(0, 2),
-    reads: later ? [] : ['project'],
+    sent: later ? [changes[1]] : changes.slice(0, 2),
+    reads: ['project'],
     stopped: [3],
     pending: later ? ['reply', 'later'] : ['reply'],
   })
   expect(calls).toEqual(['委托'])
 })
 
+it('原入口跨课程交代遇上停服，全部等待', async () => {
+  expect(await day(checkIn(mixed), '不可用')).toMatchObject({
+    sent: [],
+    reads: [],
+    pending: ['reply'],
+  })
+})
+
+it('先交代停联再说已交，两门都要等，另一门按时报', async () => {
+  const s = await startDay()
+  const { ask } = model('不可用')
+  await send(s, checkIn(stop + '交了。'), now, ask)
+  const store = await restart(s)
+  const { ids: waiting } = waitingFor(await saved(store))[0]!
+  expect(waiting).toEqual(new Set(ids.slice(0, 2)))
+  expect((await inboxStatus(store, owner, now)).reminders?.items.map((i) => i.awaiting)).toEqual([
+    ['reply'],
+    ['reply'],
+    [],
+  ])
+  expect(await finishDay(store, ask)).toMatchObject({
+    sent: [changes[2]],
+    reads: both,
+    progress: [],
+    stopped: [],
+    pending: ['reply'],
+  })
+})
+
+it.each(['同名事项', '收件证据错位', '换账号', '更名'])(
+  '跨课原话在重启后重新核对 %s',
+  async (change) => {
+    const s = await startDay()
+    const { ask } = model('不可用')
+    await send(s, checkIn(mixed), now, ask)
+    const b = await saved(s)
+    if (change === '收件证据错位') b.inbox[0]!.impact!.subject = ids[2]!
+    if (change === '同名事项') b.facts.matters.find((m) => m.id === 'project')!.title = '古建调研'
+    if (change === '更名') b.school!.tasks.find((t) => t.title === '古建调研')!.course = '城市史'
+    if (change === '换账号') b.receipts.find((r) => r.turn.id === 'ask')!.turn.owner = 'other'
+    const store = await restart(memory(b))
+    expect((await inboxStatus(store, owner, now)).pending[0]!.submissions).toHaveLength(3)
+    expect(await finishDay(store, ask)).toMatchObject({ sent: [], reads: [] })
+  },
+)
+
 it.each(['正常', '漏读', '不可用'] as const)('跨课程撤回保留原有独立判断，%s', async (service) => {
   const r = await day(checkIn(mixed), service, send)
   if (service === '不可用') {
     expect(r).toMatchObject({
-      sent: [],
-      reads: [],
+      sent: changes.slice(1),
+      reads: both,
+      recorded: both,
+      stopped: [],
       pending: ['reply'],
       progress: [],
       calls: ['分段'],
@@ -383,6 +431,11 @@ it.each([
   '写完了，冬令营别查了。那份也别催。',
   '写完了，冬令营别查了？',
   '写完了，冬令营别查了，又想查了。',
+  '写完了，室友说' + stop,
+  '写完了，建筑史的古建调研不用提醒我提交了？',
+  mixed + '其他也别催。',
+  '写完了，古建调研不用提醒我提交了。',
+  '写完了，建筑史的古建调研提醒都取消。',
 ])('还有不能独立核实的原话，停服时不以引用缩小范围 %s', async (message) => {
   const r = await day(checkIn(message), '不可用', send)
   expect(r).toMatchObject({

@@ -74,6 +74,7 @@ import {
   readingOnly,
   currentReplyScope,
   replyScope,
+  type PendingImpact,
   type ReplyScope,
   samePreparation,
   pausedTitles,
@@ -111,6 +112,7 @@ export type Turn = Exchange & {
 }
 type Recovery = { at: number; attempts: number; limitedUntil?: number; reclaimAt?: number }
 type Incoming = {
+  impact?: PendingImpact
   replyScope?: ReplyScope
   reviewPreparations?: true
   checkVoice?: VoiceCheck
@@ -668,9 +670,27 @@ async function enqueue(store: Store, turn: Turn, now: number, protocol: Protocol
       if (subject) entry.reminderPlan.shared = { subject: structuredClone(subject) }
     }
     if (protocol === 'roles') {
+      // 允许维持已约的那一项，不替代原句的两遍判断，也不解除此前的待澄清。
+      if (
+        targets &&
+        !turn.focus &&
+        !quoted &&
+        !signal &&
+        !timing &&
+        !entry.reminderPlan?.question
+      ) {
+        const kept = unchangedReminders(book, turn.text, targets)
+        if (kept) entry.unchanged = kept
+      }
       const scope = replyScope(book, entry)
-      if (scope) entry.replyScope = scope
-      else if (!direct && preparations?.length && (quoted || signal || turn.focus || timing)) {
+      if (scope && 'subject' in scope) entry.impact = scope
+      else if (scope) entry.replyScope = scope
+      if (
+        !entry.replyScope &&
+        !direct &&
+        preparations?.length &&
+        (quoted || signal || turn.focus || timing)
+      ) {
         entry.reviewPreparations = true
         delete entry.independent
       }
@@ -696,7 +716,7 @@ async function understandReply(
   ask: Ask,
 ): ReturnType<typeof interpret> {
   const scope = currentReplyScope(before, first)
-  if (!scope) return invalidReply
+  if (!scope || 'subject' in scope) return invalidReply
   const controls: Control[] = []
   let answer = ''
   if (scope.reading) {
@@ -1509,6 +1529,7 @@ export async function handleIncoming(
     delete receipt.preparationDayEnd
     delete receipt.readingOnly
     delete receipt.replyScope
+    delete receipt.impact
     delete receipt.reviewPreparations
     delete receipt.narrative
     delete receipt.otherTopic
@@ -1767,13 +1788,18 @@ function reviewAt(book: Book) {
 }
 
 export function waitingFor(book: Book) {
-  return book.inbox.map((entry) => ({
-    ids: entry.signal
+  return book.inbox.map((entry) => {
+    const ids = entry.signal
       ? new Set(book.facts.signals?.find((s) => s.key === entry.signal)?.options.map((o) => o.id))
-      : pendingScope(book, entry.turn.text, entry.quoted?.matterId ?? entry.turn.focus),
-    at: entry.at,
-    entry,
-  }))
+      : pendingScope(book, entry.turn.text, entry.quoted?.matterId ?? entry.turn.focus)
+    // 引用只能补足自报的对象。另一句点名的事项也要等。空集合代表范围不明。
+    if (entry.impact && ids.size) {
+      const scope = currentReplyScope(book, entry)
+      if (scope && 'subject' in scope) ids.add(scope.subject)
+      else ids.clear()
+    }
+    return { ids, at: entry.at, entry }
+  })
 }
 
 export function schedule(book: Book, now: number, resumed = false) {

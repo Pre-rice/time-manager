@@ -1,10 +1,16 @@
 import { expect, it, vi } from 'vitest'
 import { startWorker } from '../../src/agent-core/continuous'
-import { receive, receiveByScope, receiveTogether, type Store } from '../../src/agent-core/durable'
+import {
+  receive,
+  receiveByScope,
+  receiveTogether,
+  receiveByResponsibility,
+  type Store,
+} from '../../src/agent-core/durable'
 import type { Ask } from '../../src/agent-core/agreements'
 import { dayInputs, runDays } from './acceptance'
 
-const fixed: Ask = async (_system, input) => {
+const withoutRole: Ask = async (_system, input) => {
   const data = JSON.parse(input)
   if (data.约定) {
     if (data.本人原话 !== dayInputs.pause)
@@ -50,6 +56,32 @@ const fixed: Ask = async (_system, input) => {
           : { kind: 'none' }
   return { scope: 'current', date: false, follow }
 }
+// 只有分工入口额外要求解释是谁在说自己的进度。原有各项判断沿用同一份回答。
+const fixed: Ask = async (system, input) => {
+  const answer = await withoutRole(system, input)
+  const { 本人原话: quote, 核对分工的事项: title } = JSON.parse(input)
+  if (!title || (quote !== dayInputs.report && quote !== dayInputs.correction)) return answer
+  return {
+    ...(answer as object),
+    role: {
+      title,
+      quote,
+      speaker: '本人',
+      actor: '本人',
+      who: '我',
+      time: '已发生',
+      action: '其他',
+      verb: quote === dayInputs.report ? '已经提交了' : '还没提交',
+    },
+  }
+}
+
+it('遗漏分工时，进度更正的回执也会带出追问。不能用后一句保留提醒消除尚未解决的问题', async () => {
+  const r = await runDays('持续失败', withoutRole, undefined, receiveByResponsibility)
+  expect(r.reminderQuestions).toEqual(['report', 'correction'])
+  expect(r.checks.按时改期).toBe(false)
+})
+
 const variants = [
   '正常',
   '有空',
@@ -66,12 +98,17 @@ it.each(
     { name, entry: '原入口', accept: receive },
     { name, entry: '按范围', accept: receiveByScope },
     { name, entry: '共用阅读', accept: receiveTogether },
+    { name, entry: '按分工', accept: receiveByResponsibility },
   ]),
 )('三天持续扫描与原判分逐项对照 $entry $name', async ({ name, accept }) => {
   const base = await runDays(name, fixed, undefined, accept)
-  if (accept === receiveByScope || accept === receiveTogether) {
+  if (accept !== receive) {
     const failures =
-      name === '持续失败' ? ['按时改期', '收件'] : name === '本人接手' ? ['收件'] : []
+      name === '持续失败' && accept !== receiveByResponsibility
+        ? ['按时改期', '收件']
+        : name === '本人接手' || name === '持续失败'
+          ? ['收件']
+          : []
     expect(
       Object.entries(base.checks)
         .filter(([, ok]) => !ok)
@@ -80,6 +117,7 @@ it.each(
     expect(base.pending).toBe(Number(!!failures.length))
     expect(base.complete).toBe(!failures.length)
     expect(base.extraQuestions).toEqual([])
+    if (accept === receiveByResponsibility) expect(base.reminderQuestions).toEqual([])
     expect(base.calls + base.faults).toBeLessThanOrEqual(14)
   }
   let current: Store | undefined
@@ -143,6 +181,7 @@ it.each(
       'faults',
       'outcomes',
       'extraQuestions',
+      'reminderQuestions',
     ] as const)
       expect(observed[k], k).toEqual(base[k])
   } finally {
