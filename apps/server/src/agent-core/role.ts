@@ -62,6 +62,33 @@ export async function readRole(ask: Ask, duty: Duty, title: string, text: string
   )
 }
 
+// 两遍摘到同一个动词，不能证明它描述的是过去。只接受可独立核对的整句收悉或时机评价。
+// 名称已替换为占位符，余下的文字必须全部能解释。只用于保留原约定，不写入偏好。
+function pastReminder(rest: string, reaction: unknown, verb: string) {
+  if (
+    typeof reaction !== 'string' ||
+    reaction.trim().length < 2 ||
+    !rest.includes(reaction) ||
+    /提醒|〇/.test(reaction) ||
+    !(reaction.includes(verb) || verb.includes(reaction))
+  )
+    return false
+  const text = rest
+    .trim()
+    .replace(/[。！!]+$/, '')
+    .replace(/^(?:刚才|上次|昨天|昨晚)/, '')
+  const parts = text.split(/〇的?(?:提交)?提醒/)
+  if (parts.length !== 2) return false
+  const [before, after] = parts
+  if (before && after && after !== '了') return false
+  const action = before || after
+  if (!action?.includes(reaction) || !action.includes(verb)) return false
+  return (
+    /^我?(?:已(?:经)?)?收到[了啦]?$/.test(action) ||
+    (!before && /^(?:来得)?(?:很|太|挺|有点|非常)?(?:早|晚|及时|准时)了?$/.test(action))
+  )
+}
+
 // 只在原有决定与分工相容时放行原有决定。这里没有新建、重开或扩大授权的能力。
 export function conflicts(
   value: unknown,
@@ -94,6 +121,17 @@ export function conflicts(
         : /[我你]/.test(r.who))
   )
     return true
+
+  // 第二遍声称在评价过去，就要能核对整句。即使原话没用“提醒”二字也不能绕过。
+  // 收到过消息本身也不表示本人要重新打开或关掉提醒。
+  if (duty === '提交提醒' && reaction != null)
+    return (
+      effect !== '照旧' ||
+      r.speaker !== '本人' ||
+      r.time !== '已发生' ||
+      r.action !== '其他' ||
+      !pastReminder(rest, reaction, r.verb)
+    )
 
   const changes =
     r.speaker === '本人' && r.actor === '助理' && r.time === '现在或以后' && r.action !== '其他'
@@ -136,21 +174,10 @@ export function conflicts(
     !disputedRestriction(rest.replace(r.verb, '〇'), [], '照旧', true)
   )
     return false
-  // 仅有“已发生”还可能把撤回当成回执。另一遍须独立摘到同一处反馈。
-  const feedback =
-    simple &&
-    r.time === '已发生' &&
-    r.action === '其他' &&
-    typeof reaction === 'string' &&
-    reaction.trim().length >= 2 &&
-    rest.includes(reaction) &&
-    !reaction.includes('提醒') &&
-    !reaction.includes('〇') &&
-    (reaction.includes(r.verb) || r.verb.includes(reaction))
   return !!disputedRestriction(
     text,
     [title],
-    r.speaker === '他人' ? '非本人指令' : feedback ? '照旧' : '陈述',
+    r.speaker === '他人' ? '非本人指令' : '陈述',
     false,
     duty === '提交提醒' ? '提醒' : undefined,
   )

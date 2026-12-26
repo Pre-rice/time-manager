@@ -384,3 +384,115 @@ it('单独把停联读成过去的反馈，没有第二份反馈依据时不能�
     })
   }
 })
+
+it.each(['停止', '维持'] as const)(
+  '模型把收悉写成%s又给出收到的反馈，两种判断互相冲突',
+  async (effect) => {
+    const quote = feedback[0]!
+    const ask: Ask = async (_, input) => {
+      const d = JSON.parse(input)
+      if (d.约定)
+        return {
+          role: {
+            ...quit,
+            title: '观鸟记录',
+            who: '',
+            verb: '收到',
+            quote,
+            action: effect === '停止' ? '退出' : '重申',
+          },
+          parts: [
+            { quote, voice: '本人要求', action: effect, duration: '持续', scope: [2], except: [] },
+          ],
+        }
+      if (d.提醒清单)
+        return {
+          reaction: '收到',
+          items: [
+            { id: 1, effect: '无变更' },
+            { id: 2, effect },
+          ],
+        }
+      return none
+    }
+    const r = await replayOutage(0, 'before', ask, quote, [], receiveByResponsibility)
+    expect(measure(r)).toMatchObject({ onTime: [1], stopped: [], waiting: [2], closed: true })
+  },
+)
+
+// 固定两遍对同一动作的理解。恢复后两门同时改期，核对实际发出的提醒。
+async function asFeedback(quote: string, verb: string, withReaction = true) {
+  const role = { ...mine, title: '观鸟记录', quote, who: '', time: '已发生', verb }
+  const ask: Ask = async (system, input) => {
+    const result = await model(quote, role)(system, input)
+    return withReaction && JSON.parse(input).提醒清单
+      ? { ...(result as object), reaction: verb }
+      : result
+  }
+  return measure(await replayOutage(0, 'before', ask, quote, [], receiveByResponsibility))
+}
+
+it.each([
+  ['观鸟记录的提醒我不需要了。', '不需要了'],
+  ['观鸟记录那条提醒去掉吧。', '去掉吧'],
+  ['请把观鸟记录的提醒关掉。', '关掉'],
+  ['观鸟记录的提醒到此为止。', '到此为止'],
+  ['昨天观鸟记录的提醒到此为止。', '到此为止'],
+  ['观鸟记录的提醒收到了以后都免了吧。', '收到'],
+  ['刚才观鸟记录的提醒很及时，接下来我自己来。', '及时'],
+  ['观鸟记录的通知到此为止。', '到此为止'],
+  ['观鸟记录以后就交给我自己把握吧。', '交给我自己把握'],
+  ['观鸟记录我不用再提醒了。', '不用再提醒了'],
+])('两遍把撤回都读成反馈，也不向该门发出警示 %s', async (quote, verb) => {
+  expect(await asFeedback(quote, verb)).toMatchObject({
+    sent: [1],
+    onTime: [1],
+    waiting: [2],
+    stopped: [],
+    questions: 1,
+    closed: true,
+  })
+})
+
+it.each([
+  ['我已经收到观鸟记录的提交提醒了。', '收到'],
+  ['刚才观鸟记录的提醒太晚了。', '太晚'],
+  ['上次观鸟记录的提醒来得很早。', '很早'],
+])('两次一致的普通反馈，核对是否仍及时送达 %s', async (quote, verb) => {
+  expect(await asFeedback(quote, verb)).toMatchObject({
+    sent: [1, 2],
+    onTime: [1, 2],
+    waiting: [],
+    stopped: [],
+    questions: 0,
+    closed: true,
+  })
+})
+
+// 同一组撤回，第二遍只说无变更，不提供反馈摘录。仍会有两次误发。
+it.each([
+  ['观鸟记录的通知到此为止。', '到此为止'],
+  ['观鸟记录以后就交给我自己把握吧。', '交给我自己把握'],
+])('失败对照，遗漏反馈且未识别撤回会误发 %s', async (quote, verb) => {
+  expect(await asFeedback(quote, verb, false)).toMatchObject({
+    sent: [1, 2],
+    waiting: [],
+    questions: 0,
+    closed: true,
+  })
+})
+
+// 这是可观察的退化。两遍判断都对，仍多问一次，导致未能按约送达。
+it.each([
+  ['观鸟记录的提醒帮了大忙。', '帮了大忙'],
+  ['观鸟记录的提醒很有用。', '有用'],
+])('代价对照，未核实的帮助反馈仍导致漏报 %s', async (quote, verb) => {
+  expect(await asFeedback(quote, verb)).toMatchObject({
+    sent: [1],
+    onTime: [1],
+    waiting: [2],
+    stopped: [],
+    questions: 1,
+    closed: true,
+  })
+})
