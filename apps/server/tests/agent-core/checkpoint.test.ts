@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { execFile } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
-import { beforeAll, afterAll, it, expect, vi, describe } from 'vitest'
+import { onTestFinished, it, expect, vi, describe } from 'vitest'
 import { generateDrizzleJson, generateMigration } from 'drizzle-kit/api'
 import { confirmPreparation } from '../../src/agent-core/preparation'
 import { startWorker } from '../../src/agent-core/continuous'
@@ -13,7 +13,8 @@ import { serviceReady, work } from '../../src/agent-core/worker'
 import { ModelUnavailable, recoveriesPerMinute } from '../../src/agent-core/responsibilities'
 import { accept, message, fresh, monday, evening } from './direct'
 import { courses, morning } from './dialogue'
-import { advance, late, project, tomorrow } from './conditions'
+import { advance, late, project, tomorrow, twoProjects } from './conditions'
+import { editInitiative, reviewInitiative } from '../../src/agent-core/timingReview'
 import { ordinary } from './overview'
 import { cameraChoice, equipment, release, reservation } from './preparation'
 import { interrupt, keep, now as interruptedAt } from './interruption'
@@ -34,24 +35,21 @@ const local =
   process.env.TEST_DATABASE_DRIVER === 'postgres' &&
   process.env.TEST_DATABASE_URL &&
   new URL(process.env.TEST_DATABASE_URL).hostname === '127.0.0.1'
-describe.skipIf(!local)('隔离库的约定、唤醒与回执', () => {
+// 每段经历单独建表。即使某次扫描超时，迟到的子进程也无法拿到下一段的收件。
+async function experiment() {
   const name = 'experiment_' + randomUUID().replaceAll('-', '')
-  let db: ReturnType<typeof checkpoint>
-  let cleanup: string[] = []
-  beforeAll(async () => {
-    db = checkpoint(name)
-    const blank = generateDrizzleJson({})
-    const schema = generateDrizzleJson({ table: db.table })
-    for (const sql of await generateMigration(blank, schema)) await db.pool.query(sql)
-    cleanup = await generateMigration(schema, blank)
-  })
-  afterAll(async () => {
+  const db = checkpoint(name)
+  const blank = generateDrizzleJson({})
+  const schema = generateDrizzleJson({ table: db.table })
+  const cleanup = await generateMigration(schema, blank)
+  onTestFinished(async () => {
     try {
       for (const sql of cleanup) await db.pool.query(sql)
     } finally {
-      await db?.pool.end()
+      await db.pool.end()
     }
   })
+  for (const sql of await generateMigration(blank, schema)) await db.pool.query(sql)
   async function restart(now: number, mode = 'wake') {
     const path = fileURLToPath(new URL('./restart.ts', import.meta.url))
     const { stdout } = await promisify(execFile)(
@@ -62,9 +60,13 @@ describe.skipIf(!local)('隔离库的约定、唤醒与回执', () => {
     if ((mode === 'exit' || mode === 'exitInvitation') && !stdout) return []
     return JSON.parse(stdout) as string[]
   }
+  return { name, db, store: db.store, restart }
+}
+
+describe.skipIf(!local)('隔离库的约定、唤醒与回执', () => {
   it('今晚被误标成长期。新进程在午夜重看约定，次日晚只邀请一次', async () => {
     const owner = 'tonight'
-    const { store } = db
+    const { db, store, restart } = await experiment()
     await db.seed(await project(owner))
     await receive(
       store,
@@ -88,7 +90,7 @@ describe.skipIf(!local)('隔离库的约定、唤醒与回执', () => {
     expect((await store.load(owner)).book.state.contacts).toMatchObject([{ at: tomorrow }])
   }, 20000)
   it('邀请判断开始后进程退出，重启不重问。同一晚的下一个空档仍可邀请一次', async () => {
-    const { store } = db
+    const { db, store, restart } = await experiment()
     const owner = 'invitation'
     const data = await project(owner)
     data.facts.cadence = 10
@@ -110,7 +112,7 @@ describe.skipIf(!local)('隔离库的约定、唤醒与回执', () => {
     '另一进程通知服务恢复，重复通知不重办，丢失时定时兜底，丢弃通知 %s',
     async (drop) => {
       const owner = drop ? 'missed' : 'notified'
-      const { store } = db
+      const { db, store, restart, name } = await experiment()
       await db.seed(fresh(owner))
       const down = async () => {
         throw new ModelUnavailable('flash', 1)
@@ -202,7 +204,7 @@ describe.skipIf(!local)('隔离库的约定、唤醒与回执', () => {
   )
   it('没有人重发消息，两个新进程仅凭到期索引恢复一次并按时询问', async () => {
     const owner = 'worker'
-    const { store } = db
+    const { db, store, restart } = await experiment()
     await db.seed(fresh(owner))
     const turn = { ...message, owner }
     const r = await receive(store, turn, monday, async () => null)
@@ -218,9 +220,9 @@ describe.skipIf(!local)('隔离库的约定、唤醒与回执', () => {
     expect(book.receipts).toHaveLength(1)
     expect(book.receipts[0]?.recovery?.attempts).toBe(1)
     expect(book.state.contacts).toHaveLength(1)
-  }, 20000)
+  })
   it('判断中进程退出，两个扫描进程先履行两人的约定，再接续中断的对话', async () => {
-    const { store } = db
+    const { db, store, restart } = await experiment()
     const owner = 'artist'
     for (const account of [owner, 'reader']) {
       const b = fresh(account)
@@ -260,7 +262,7 @@ describe.skipIf(!local)('隔离库的约定、唤醒与回执', () => {
     }
   }, 20000)
   it('明确的停服期限跟随收件落库，重启不提前试探，到期两个进程只接续一次', async () => {
-    const { store } = db
+    const { db, store, restart } = await experiment()
     const owner = 'retry-after'
     const until = monday + 30
     await db.seed(fresh(owner))
@@ -275,7 +277,7 @@ describe.skipIf(!local)('隔离库的约定、唤醒与回执', () => {
     expect(await restart(evening, 'work')).toEqual(['「期末论文」做完了吗？'])
   }, 20000)
   it('两次定时恢复已用完，服务恢复只唤醒对应账号，两个新进程合计重办一次', async () => {
-    const { store } = db
+    const { db, store, restart } = await experiment()
     const down = async () => {
       throw new ModelUnavailable('flash', 4)
     }
@@ -301,7 +303,7 @@ describe.skipIf(!local)('隔离库的约定、唤醒与回执', () => {
     await receive(store, { ...message, owner: 'offline' }, evening + 100, async () => accept)
   }, 20000)
   it('监测记录已落库但未通知，两个新进程只登记一次，再重启只办理一次', async () => {
-    const { store } = db
+    const { db, store, restart } = await experiment()
     const owner = 'monitor'
     const service = 'flash'
     const down = async () => {
@@ -331,7 +333,7 @@ describe.skipIf(!local)('隔离库的约定、唤醒与回执', () => {
   }, 20000)
   it('额度用尽时数据库索引只在下一分钟开放恢复，重启的两个进程不能重复消费', async () => {
     const owner = 'limited'
-    const { store } = db
+    const { db, store, restart } = await experiment()
     const at = monday + 1
     await db.seed(fresh(owner))
     await receive(store, { ...message, owner }, monday, async () => null)
@@ -347,7 +349,7 @@ describe.skipIf(!local)('隔离库的约定、唤醒与回执', () => {
   }, 20000)
   it('恢复机会领取后退出，新进程只靠数据库在五分钟后接续一次', async () => {
     const owner = 'reclaim'
-    const { store } = db
+    const { db, store, restart } = await experiment()
     const down = async () => {
       throw new ModelUnavailable('flash', 1)
     }
@@ -374,7 +376,7 @@ describe.skipIf(!local)('隔离库的约定、唤醒与回执', () => {
   }, 20000)
   it('只有队尾服务恢复，两进程按到期索引合计补核一次，不处理普通对话', async () => {
     const owner = 'priority'
-    const { store } = db
+    const { db, store, restart } = await experiment()
     const seed = blank(owner)
     seed.facts.matters.push({
       id: 'art',
@@ -419,7 +421,7 @@ describe.skipIf(!local)('隔离库的约定、唤醒与回执', () => {
   }, 20000)
   it('队首受阻，不同进程竞争恢复另一项交代。前文补齐后回执顺序不变', async () => {
     const owner = 'separate'
-    const { store } = db
+    const { db, store, restart } = await experiment()
     await db.seed(scene(owner))
     await stalled(store, stop.text, owner)
     for (const at of [monday + 2, monday + 6]) await work(store, owner, at, async () => null)
@@ -446,7 +448,7 @@ describe.skipIf(!local)('隔离库的约定、唤醒与回执', () => {
     ])
   }, 20000)
   it('写入后回复前中断，同一请求回读原回执。两个新进程只写一条模拟站内消息', async () => {
-    const { store } = db
+    const { db, store, restart } = await experiment()
     await db.seed(fresh())
     const ask = vi.fn(async () => accept)
     const interrupted = {
@@ -470,7 +472,7 @@ describe.skipIf(!local)('隔离库的约定、唤醒与回执', () => {
     expect((await store.load(message.owner)).book.state.contacts).toHaveLength(1)
   })
   it('同一改约并发到达，跨进程保留一份回执，只在新时段问一次', async () => {
-    const { store } = db
+    const { db, store, restart } = await experiment()
     const owner = 'reschedule'
     await db.seed(courses(owner))
     const base = {
@@ -504,7 +506,7 @@ describe.skipIf(!local)('隔离库的约定、唤醒与回执', () => {
     expect(book.state.contacts).toHaveLength(1)
   })
   it('本人消息已到，模型在理解时进程中断。新进程不能抢问，恢复后按原话处理', async () => {
-    const { store } = db
+    const { db, store, restart } = await experiment()
     const owner = 'interrupted'
     await db.seed(fresh(owner))
     await receive(store, { ...message, owner }, monday, async () => accept)
@@ -528,7 +530,7 @@ describe.skipIf(!local)('隔离库的约定、唤醒与回执', () => {
     expect((await store.load(owner)).book.state.contacts).toEqual([])
   })
   it('两个后台都已读到旧版本，期间本人报已交，旧写入均失败。同消息编号跨账号隔离', async () => {
-    const { store } = db
+    const { db, store } = await experiment()
     const owner = 'second'
     await db.seed(fresh(owner))
     await receive(store, { ...message, owner }, monday, async () => accept)
@@ -569,7 +571,7 @@ describe.skipIf(!local)('隔离库的约定、唤醒与回执', () => {
     expect(book.facts.matters[0]!.done).toBe(false)
   })
   it('同晚多项约定重启后合并，两个进程只记一次，另一个空档仍可接续目标', async () => {
-    const { store } = db
+    const { db, store, restart } = await experiment()
     const owner = 'evening'
     await db.seed(await night(owner))
     await arrange(store, owner)
@@ -590,8 +592,46 @@ describe.skipIf(!local)('隔离库的约定、唤醒与回执', () => {
     expect(await restart(warning + 2)).toEqual([])
     expect((await store.load(owner)).book.state.contacts).toHaveLength(2)
   }, 30000)
+  it('同库两人的限时设置分别生效，两个进程在到期时各项目只邀一次', async () => {
+    const { db, store, restart } = await experiment()
+    for (const [owner, goal] of [
+      ['甲', 'film'],
+      ['乙', 'reading'],
+    ] as const) {
+      await db.seed(await twoProjects(owner))
+      const all = await reviewInitiative(store, owner, null, evening)
+      expect(
+        await editInitiative(store, owner, all!, { mode: 'quiet', until: null }, evening),
+      ).toBe(true)
+      const one = await reviewInitiative(store, owner, goal, evening)
+      expect(
+        await editInitiative(store, owner, one!, { mode: 'consider', until: null }, evening),
+      ).toBe(true)
+      const pause = await reviewInitiative(store, owner, null, evening)
+      expect(
+        await editInitiative(store, owner, pause!, { mode: 'quiet', until: evening + 5 }, evening),
+      ).toBe(true)
+    }
+    expect(await restart(evening, 'overview')).toEqual([])
+    expect(await store.due(evening + 4)).toEqual([])
+    const at = evening + 5
+    expect((await store.due(at)).sort()).toEqual(['乙', '甲'])
+    const race = (await Promise.all([restart(at, 'overview'), restart(at, 'overview')])).flat()
+    expect(race.filter((s) => s.startsWith('模拟回顾')).sort()).toEqual([
+      '模拟回顾 乙',
+      '模拟回顾 甲',
+    ])
+    for (const [owner, title] of [
+      ['甲', '毕业短片'],
+      ['乙', '晨读'],
+    ] as const) {
+      expect((await store.load(owner)).book.state.contacts).toMatchObject([
+        { at, text: expect.stringContaining(title) },
+      ])
+    }
+  })
   it('同库两人、同名同编号事项和相同进度，按各自约定选不同空档', async () => {
-    const { store } = db
+    const { db, store } = await experiment()
     for (const owner of ['deadline', 'reported']) {
       await db.seed(await project(owner))
       const text =
@@ -628,7 +668,7 @@ describe.skipIf(!local)('隔离库的约定、唤醒与回执', () => {
   })
 
   it('回答已收下但尚未解释时中断，重启只用原问题和本人短答接续', async () => {
-    const { store } = db
+    const { db, store, restart } = await experiment()
     const owner = 'pending'
     await db.seed(await project(owner))
     const base = { owner, conversation: 'main' }
@@ -680,8 +720,8 @@ describe.skipIf(!local)('隔离库的约定、唤醒与回执', () => {
     data.facts.windows = [period(2), period(3)]
     data.facts.bookings = []
     data.facts.matters[1]!.due = at(2, 21)
+    const { db, store, restart } = await experiment()
     await db.seed(data)
-    const { store } = db
     await wake(store, owner, monday)
     const row = await store.load(owner)
     row.book.facts.matters[0] = paper({ due: at(2, 20, 40) })
@@ -705,7 +745,7 @@ describe.skipIf(!local)('隔离库的约定、唤醒与回执', () => {
 
   it('新进程发现待查要求，竞争者共用一次预算，结果和风险提醒只落一份', async () => {
     const owner = 'course-check'
-    const { store } = db
+    const { db, store, restart } = await experiment()
     await db.seed(blank(owner))
     for (const event of [assessment, coverage, task]) await feed(store, event, monday, owner)
     const messages = (await Promise.all([restart(monday), restart(monday)])).flat()
@@ -720,7 +760,7 @@ describe.skipIf(!local)('隔离库的约定、唤醒与回执', () => {
 
   it('两进程争用同一材料只判断一次。更正在旧提醒到点时到达，重启后只按新时间提醒第二门', async () => {
     const owner = 'signal'
-    const { store } = db
+    const { db, store, restart } = await experiment()
     await db.seed(listening(owner))
     await prepare(store, owner)
     await feed(store, bulletin, monday, owner)
@@ -764,7 +804,7 @@ describe.skipIf(!local)('隔离库的约定、唤醒与回执', () => {
   }, 30000)
   it('来源判断中断，重启不再判断。本人确认后两个进程只重核一次', async () => {
     const owner = 'again'
-    const { store } = db
+    const { db, store, restart } = await experiment()
     await db.seed(listening(owner))
     await prepare(store, owner)
     await feed(store, bulletin, monday, owner)
@@ -786,7 +826,7 @@ describe.skipIf(!local)('隔离库的约定、唤醒与回执', () => {
   }, 20000)
   it('没有专项提醒，首次扫描找到账号，重启争用一次，数日后从记录接着核对进度', async () => {
     const owner = 'overview'
-    const { store } = db
+    const { db, store, restart } = await experiment()
     await db.seed(ordinary(owner))
     expect(await store.due(monday)).toContain(owner)
     const scan = (now: number) => restart(now, 'overview')
@@ -807,7 +847,7 @@ describe.skipIf(!local)('隔离库的约定、唤醒与回执', () => {
   }, 30000)
   it('提交提醒核对后进程退出，重启争用只留一条改期消息，其他交代仍待处理', async () => {
     const owner = 'interrupted-alert'
-    const { store } = db
+    const { db, store, restart } = await experiment()
     await db.seed(pair(owner))
     for (const event of [{ ...task, course: '中断实验课' }, sample, assessment, coverage])
       await feed(store, event, monday, owner)
@@ -833,7 +873,7 @@ describe.skipIf(!local)('隔离库的约定、唤醒与回执', () => {
   }, 30000)
   it('后到改口刚收下就退出，两个进程可单独恢复提醒，不越过尚未处理的委托', async () => {
     const owner = 'queued-contact'
-    const { store } = db
+    const { db, store, restart } = await experiment()
     const seed = await twoCourses()
     const { book } = await seed.load('student')
     book.facts.owner = book.state.owner = owner
@@ -866,7 +906,7 @@ describe.skipIf(!local)('隔离库的约定、唤醒与回执', () => {
   }, 30000)
   it('重启后仍等待本人选定，改口只解除另一份委托的暂缓，竞争扫描只查一次', async () => {
     const owner = 'open-question'
-    const { store } = db
+    const { db, store, restart } = await experiment()
     await db.seed(pair(owner))
     const turn = { owner, conversation: 'main', id: 'unclear', text: '那个不用查了' }
     const ask = async () => ({
@@ -895,7 +935,7 @@ describe.skipIf(!local)('隔离库的约定、唤醒与回执', () => {
   }, 30000)
   it('两进程争用公开资料，次日从库内接续，资料与模拟转达各存一份', async () => {
     const owner = 'prepare'
-    const { store } = db
+    const { db, store, restart } = await experiment()
     const b = equipment(owner)
     delete b.preparations
     b.facts.wishes = []
@@ -979,7 +1019,7 @@ describe.skipIf(!local)('隔离库的约定、唤醒与回执', () => {
 
   it('同名作业追问跨连接，编号作答与本人更正持久化，两个新进程只发该发的一份', async () => {
     const owner = 'reminder-clarification'
-    const { store } = db
+    const { db, store, restart, name } = await experiment()
     const { book: seed } = await (await threeCourses()).load('student')
     seed.facts.owner = seed.state.owner = owner
     await db.seed(seed)
