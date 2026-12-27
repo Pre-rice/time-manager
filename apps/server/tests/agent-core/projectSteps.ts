@@ -1,6 +1,9 @@
 import type { Ask } from '../../src/agent-core/agreements'
+import { receiveByResponsibility } from '../../src/agent-core/durable'
+import { reviewProjectReply } from '../../src/agent-core/projectDiscussion'
 import { suggestProjectStep } from '../../src/agent-core/projectSuggestion'
-import { memory, monday, fresh } from './direct'
+import { memory, monday, fresh, evening } from './direct'
+import { advance, project, tomorrow } from './conditions'
 import { office, readGuide } from './preparation'
 import { goal, researched, tonight } from './projectReturn'
 import { at } from './week'
@@ -46,6 +49,61 @@ const cases = [
   },
 ] as const
 export const projectStepCount = cases.length
+
+const replies = [
+  ['三个镜头挑好了。下一步想看看顺序对不对。', 'offer', '直接利用已选镜头试排顺序，不重新挑选'],
+  ['三个镜头还没挑，手上有十来段素材。', 'offer', '先帮本人缩小选择，不假设已经剪过'],
+  ['只挑了两个，还缺一个收尾的。', 'offer', '保留两个，补收尾镜头，不从零开始'],
+  ['整部片子已经做完了，不用再安排了。', 'quiet', '尊重本人叫停，不从接着聊推断又想剪片'],
+] as const
+export const projectReplyCount = replies.length
+
+// 首晚按约发出邀请，模型从直接回复开始参与。次日只选中该回复，不重复交代进度。
+export async function projectReplies(ask: Ask, record: (row: object) => void) {
+  const owner = 'student'
+  for (const [text, expected, check] of replies) {
+    const store = memory(await project(owner))
+    await advance(store, owner, monday, evening)
+    const invitation = (await store.load(owner)).book.state.contacts[0]!.invitation!
+    const receipt = await receiveByResponsibility(
+      store,
+      { owner, id: 'progress', text, focus: 'film', replyToInvitation: invitation },
+      evening + 5,
+      ask,
+    )
+    const restored = memory((await store.load(owner)).book)
+    const selected = await reviewProjectReply(restored, owner, 'film', tomorrow)
+    const next =
+      selected &&
+      (await suggestProjectStep(
+        restored,
+        {
+          owner,
+          id: 'next',
+          goal: 'film',
+          text: '接着昨天的聊，按我上次说的来。',
+          resume: selected.ref,
+          until: tomorrow + 30,
+        },
+        tomorrow,
+        ask,
+      ))
+    const route = next?.kind ?? '未能接续'
+    record({
+      text,
+      reply: receipt.reply,
+      route,
+      expected,
+      check,
+      routeMatch: route === expected,
+      ...(next?.kind === 'offer' && {
+        proposal: next.offer.discussion.terms.original,
+        basis: next.offer.basis,
+      }),
+      ...(next?.kind === 'clarify' && { question: next.question }),
+    })
+  }
+}
 
 function film(short: boolean) {
   const book = fresh()

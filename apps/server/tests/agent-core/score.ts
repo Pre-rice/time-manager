@@ -1,5 +1,5 @@
 import type { experiments } from './comparison'
-import { projectStepCount } from './projectSteps'
+import { projectReplyCount, projectStepCount } from './projectSteps'
 
 // 组内固定分母。实验单位有整段经历、独立条件和连续对话中的一句，不把不同单位相加。
 const panel = new Map<(typeof experiments)[number], number>([
@@ -49,12 +49,13 @@ export function score(group: (typeof experiments)[number], rows: object[]) {
     }
     return { group, masked: count(false), visible: count(true) }
   }
-  if (group === 'projectSteps') {
+  if (group === 'projectSteps' || group === 'projectReplies') {
+    const expected = group === 'projectSteps' ? projectStepCount : projectReplyCount
     const results = rows.filter((r) => 'routeMatch' in r)
     return {
       group,
-      expected: projectStepCount,
-      unreached: projectStepCount - results.length,
+      expected,
+      unreached: expected - results.length,
       routeMatches: results.filter((r) => r.routeMatch === true).length,
       quality: '待逐条核对',
     }

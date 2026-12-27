@@ -1631,6 +1631,16 @@ function applicable(
   outcome: Outcome,
   matterId?: string,
 ): Outcome {
+  // 邀请指向项目里的一步。即使模型把「选好了」读成完成，也不能结清整个项目或代答另一项询问。
+  if (
+    first.turn.replyToInvitation &&
+    matterId === first.turn.focus &&
+    (outcome.kind === 'report' ||
+      outcome.kind === 'answered' ||
+      outcome.kind === 'retract' ||
+      (outcome.kind === 'stop' && outcome.basis !== 'cancel'))
+  )
+    return { kind: 'none', reply: '这条回复留在上次约的那一步下，整个项目的进度没有改动。' }
   if (
     outcome.kind === 'retopic' &&
     (first.version !== book.facts.version || now >= outcome.question.start)

@@ -48,7 +48,7 @@ import { pairedDays } from './sharedDays'
 import { roleExperiments } from './responsibilityCases'
 import { reminderClarification } from './reminderClarification'
 import { independentChecks, questionJourneys, questionTransfer } from './independent'
-import { projectSteps } from './projectSteps'
+import { projectReplies, projectSteps } from './projectSteps'
 import { invitationContext } from './invitationContext'
 
 const openGroup =
@@ -56,6 +56,7 @@ const openGroup =
     openConversation(ask, record, group)
 const scenarios = {
   invitationContext,
+  projectReplies,
   projectSteps,
   ...roleExperiments,
   ...pairedDays,

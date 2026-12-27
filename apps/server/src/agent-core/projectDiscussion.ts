@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { answerDiscussion, discuss, describeStep } from './discussion'
 import type { Ask } from './agreements'
@@ -15,10 +16,79 @@ import {
   type ReturnEdit,
 } from './projectReturn'
 
-// 保存的提议只指向一条已转达的原文。重新打开或答应时不能拿新材料顶替。
+// 仅供本人在项目里选择。把同一邀请下的连续补充一起展示，不能让最后一句「谢谢」盖过进度。
+export function projectReply(book: Book, goal: string, now: number) {
+  const { facts, state } = book
+  if (!book.prefs.allowed || book.inbox.length || state.pending || !Number.isSafeInteger(now))
+    return
+  const item = facts.matters.find((m) => m.id === goal && !m.done && m.due === null)
+  if (!item || facts.progress?.some((p) => p.matterId === goal)) return
+  const related = book.receipts.filter((r) => r.turn.focus === goal || r.matterId === goal)
+  const last = related.at(-1)
+  if (
+    !last ||
+    last.turn.focus !== goal ||
+    last.turn.owner !== facts.owner ||
+    !last.turn.replyToInvitation ||
+    last.at > now
+  )
+    return
+  const invitation = facts.invitations?.find(
+    (i) => i.matterId === goal && i.id === last.turn.replyToInvitation,
+  )
+  if (!invitation) return
+  const sent = state.contacts.find(
+    (c) => c.invitation === invitation.id && c.subjects.length === 1 && c.subjects[0]?.id === goal,
+  )
+  if (
+    !sent ||
+    sent.at > last.at ||
+    sent.basis?.kind !== 'invitation' ||
+    sent.basis.step !== invitation.step
+  )
+    return
+  const boundary = related.findLastIndex(
+    ({ turn }) =>
+      turn.owner !== facts.owner ||
+      turn.focus !== goal ||
+      turn.conversation !== last.turn.conversation ||
+      turn.replyToInvitation !== invitation.id,
+  )
+  const thread = related.slice(boundary + 1)
+  if (thread.some((r) => r.at < sent.at || r.at > now)) return
+  const replies = thread.map(({ at, turn }) => ({ at, text: turn.text }))
+  // 草稿只存引用。换约、纠正、同名项目或原话变化后，不能用旧答复接受新的建议。
+  const ref = createHash('sha256')
+    .update(
+      JSON.stringify([
+        facts.owner,
+        goal,
+        item.title,
+        invitation.id,
+        invitation.step,
+        last.turn.conversation,
+        thread.map((r) => r.turn.id),
+        replies,
+      ]),
+    )
+    .digest('hex')
+  return { ref, step: invitation.step, replies }
+}
+
+export async function reviewProjectReply(store: Store, owner: string, goal: string, now: number) {
+  return projectReply((await read(store, owner, now)).book, goal, now)
+}
+
+// 重新打开或答应时不能拿新材料顶替。
 function support(book: Book, draft: StepDraft, now: number) {
   const { source, goal, result } = draft
   if (result.kind !== 'offer') return
+  if (draft.resume !== undefined) {
+    const reply = projectReply(book, goal, now)
+    if (!reply || reply.ref !== draft.resume) return
+    const cited = reply.replies[result.cite - 1]
+    if (!source && cited) return { kind: '本人原话' as const, ...cited, step: reply.step }
+  }
   if (!source) return result.quote ? { kind: '本人原话' as const, text: result.quote } : undefined
   const saved = sharedExcerpts(book, goal, source.position, now)
   if (!saved || !isDeepStrictEqual(saved.reference, source)) return
