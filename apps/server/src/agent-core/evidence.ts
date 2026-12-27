@@ -210,15 +210,58 @@ export function ingest(book: Book, input: Evidence, now: number) {
   return true
 }
 
-function gap(school: School, t: Task, now: number) {
+// 交给调度器的可读范围和本人能看到的缺口使用同一份判定。
+function needFor(school: School, t: Task, now: number) {
   const baseline = school.samples.find((s) => matches(s, t))
   if (baseline && baseline.revision >= t.revision) return
   const read = school.courses.find((c) => c.courseId === t.courseId)?.read
-  if (!read || read.until <= now) return
+  if (!read) return '没有查阅授权'
+  if (read.until <= now) return '查阅授权已到期'
   const used = school.attempts.filter((a) => a.grant === read.grant)
   const prior = used.find((a) => matches(a, t) && a.revision === t.revision)
-  if (prior?.result || (!prior && used.length >= read.reads)) return
+  if (prior?.result)
+    return prior.result === 'unavailable'
+      ? '未能核实'
+      : prior.result === 'interrupted'
+        ? '上次查阅中断'
+        : '上次查阅已失效'
+  if (!prior && used.length >= read.reads) return '查阅次数已用完'
   return { read, prior }
+}
+
+function gap(school: School, t: Task, now: number) {
+  const need = needFor(school, t, now)
+  return typeof need === 'string' ? undefined : need
+}
+
+// coverage 是约定，不是课程作业清单。单条样本也可能先于带名称的任务到达。
+export function submissionScope(book: Book, now: number) {
+  const school = book.school
+  if (!school) return { withoutTasks: [], unmatched: [], gaps: [] }
+  const { tasks } = school
+  const courses = new Set(tasks.map((t) => t.courseId))
+  const known = new Set(tasks.map(matterId))
+  const gaps: { matterId: string; reason: string }[] = []
+  for (const task of tasks) {
+    const need = needFor(school, task, now)
+    if (!need) continue
+    let reason = book.inbox.length ? '等待处理收件' : '待核实'
+    if (typeof need === 'string') reason = need
+    else if (need.prior) reason = need.prior.expires <= now ? '查阅已超时' : '等待查阅结果'
+    gaps.push({ matterId: matterId(task), reason })
+  }
+  const withoutTasks = school.courses.filter((c) => !courses.has(c.courseId)).map((c) => c.courseId)
+  const unmatched = school.samples
+    .filter((s) => !known.has(matterId(s)))
+    .map(({ courseId, assignmentId, checked, submitted, due, lock }) => ({
+      courseId,
+      assignmentId,
+      checked,
+      submitted,
+      due,
+      lock,
+    }))
+  return { withoutTasks, unmatched, gaps }
 }
 
 export function nextCheck(book: Book, now: number) {

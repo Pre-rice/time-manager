@@ -16,6 +16,7 @@ import {
 import { recoveryFor, completeTurn, requestLimit, restoredAt } from './responsibilities'
 import { pausedTitles, pauseNotice, readingStop } from './pendingReadings'
 import { preparationProgress } from './preparation'
+import { submissionScope } from './evidence'
 import {
   activeReminders,
   missingContacts,
@@ -448,6 +449,55 @@ export async function changeReminders(
 
 export async function inboxStatus(store: Store, owner: string, now: number) {
   return describe(await read(store, owner, now), now)
+}
+
+// 只读同一版快照。本人自报、平台记录、作业清单完整性是三件事。
+export async function reviewSubmissions(store: Store, owner: string, now: number) {
+  const snapshot = await read(store, owner, now)
+  const scope = submissionScope(snapshot.book, now)
+  const rows = describe(snapshot, now).submissions
+  const zone = createBusinessTimeZone(snapshot.book.prefs.timeZone)
+  const dayEnd =
+    zone.businessDayRange(zone.businessDate(new Date(now * 60000))).end.getTime() / 60000
+  const pending = rows.filter((r) => r.platform === '未提交')
+  const today = pending.filter((r) => r.due !== null && r.due < dayEnd && !r.expired)
+  const unknown = rows.filter((r) => r.platform === '未核实')
+  const reasons = new Map(scope.gaps.map((g) => [g.matterId, g.reason]))
+  const checked = rows.length - unknown.length
+  const reported = pending.filter((r) => r.reported?.status === 'submitted')
+  const time = (minute: number) => zone.format(new Date(minute * 60000)).slice(0, 16)
+  const text = [
+    ...today.map(
+      (r) =>
+        `「${r.title}」${r.deadline}时间为 ${time(r.due!)}（${time(r.evidence.checked!)} 核实时显示未提交）。`,
+    ),
+    ...reported.map((r) =>
+      r.mismatch
+        ? `「${r.title}」你说已交，之后核实时平台仍显示未提交，请核对提交回执。`
+        : `「${r.title}」你说已交，还没有更新的平台记录可以确认。`,
+    ),
+    !rows.length && '还没有可按名称核对的作业记录。',
+    checked &&
+      (pending.length
+        ? `上次核对的 ${checked} 份作业中，有 ${pending.length} 份显示未提交。`
+        : `上次核对的 ${checked} 份作业均显示已提交。`),
+    ...unknown.map((r) => `「${r.title}」提交状态不明（${reasons.get(r.matterId) ?? '未核实'}）。`),
+    scope.withoutTasks.length &&
+      `另有 ${scope.withoutTasks.length} 门课设置过约定，但没有作业清单。`,
+    scope.unmatched.length && `另有 ${scope.unmatched.length} 条平台记录尚未关联作业名称。`,
+    ...scope.unmatched.flatMap((s) => {
+      const limit = Math.min(s.due ?? Infinity, s.lock ?? Infinity)
+      if (s.submitted || limit <= now || limit >= dayEnd) return []
+      const label = limit === s.due ? '应交' : '入口关闭'
+      return [
+        `课程 ${s.courseId} 的作业 ${s.assignmentId} 在 ${time(s.checked)} 核实时显示未提交，${label}时间为 ${time(limit)}。`,
+      ]
+    }),
+    '目前无法确认所有课程的作业都已列出。',
+  ]
+    .filter(Boolean)
+    .join('\n')
+  return { text, rows, today, ...scope }
 }
 
 // 概览不带原话、来源细节和操作凭据。本人展开后再从最新版本获取完整选项。
