@@ -3,6 +3,7 @@ import { wake, receive, type Store } from '../../src/agent-core/durable'
 import { matterId, type Query } from '../../src/agent-core/evidence'
 import { observe, type Lookup } from '../../src/agent-core/inquiry'
 import { remainingWork } from '../../src/agent-core/availability'
+import { inboxStatus } from '../../src/agent-core/handoff'
 import { advance } from './conditions'
 import { memory, monday } from './direct'
 import { at } from './week'
@@ -20,6 +21,75 @@ async function setup() {
 const run = (store: Store, lookup: Lookup, now = monday) =>
   wake(store, owner, now, undefined, () => now, lookup)
 const load = async (store: Store) => (await store.load(owner)).book
+
+it('最后一次催交落库后重启，待处理为空仍可核对时限，改期后不展示旧催交正文', async () => {
+  const s = memory(blank())
+  await feed(s, { ...coverage, read: null, reminder: { original: '提前一小时提醒', lead: 60 } })
+  await feed(s, task)
+  await feed(s, sample)
+  const time = sample.due - 60
+  expect(await wake(s, owner, time)).toContain('留出上传')
+  const store = memory(JSON.parse(JSON.stringify(await load(s))))
+  const before = await store.load(owner)
+  const status = await inboxStatus(store, owner, time + 1)
+  expect(status.summary.count).toBe(0)
+  expect(status.submissions).toMatchObject([
+    {
+      platform: '未提交',
+      due: sample.due,
+      expired: false,
+      lastAlertRecordedAt: time,
+      evidence: { checked: monday, lock: sample.lock },
+    },
+  ])
+  expect(await store.load(owner)).toEqual(before)
+  expect(await wake(store, owner, time + 1)).toBeUndefined()
+  const updated = { ...sample, revision: 2, checked: time + 2, due: time + 100, lock: time + 40 }
+  await feed(store, updated, time + 2)
+  const rows = (await inboxStatus(store, owner, time + 3)).submissions
+  expect(rows).toMatchObject([
+    {
+      platform: '未提交',
+      due: time + 40,
+      deadline: '入口关闭',
+      lastAlertRecordedAt: time,
+      evidence: { checked: time + 2, due: time + 100 },
+    },
+  ])
+  expect(JSON.stringify(rows)).not.toContain('留出上传')
+  expect((await inboxStatus(store, owner, time + 40)).submissions[0]!.expired).toBe(true)
+})
+
+it('本人说交了、平台仍显示未交、平台确认和查新失败分别展示，查阅本身不触发查新', async () => {
+  const s = await setup()
+  const rows = async (t: number) => (await inboxStatus(s, owner, t)).submissions
+  expect(await rows(monday)).toMatchObject([
+    { platform: '未核实', due: null, evidence: { assessment: assessment.at } },
+  ])
+  await feed(s, sample)
+  await receive(
+    s,
+    { owner, id: 'submitted', focus: matterId(task), text: '交了' },
+    monday + 1,
+    async () => ({
+      date: false,
+      scope: 'current',
+      follow: { kind: 'report', status: 'submitted' },
+    }),
+  )
+  expect(await rows(monday + 1)).toMatchObject([
+    { reported: { status: 'submitted' }, platform: '未提交', mismatch: false },
+  ])
+  await feed(s, { ...sample, revision: 2, checked: monday + 2 }, monday + 2)
+  expect(await rows(monday + 2)).toMatchObject([{ mismatch: true }])
+  await feed(s, { ...sample, revision: 3, checked: monday + 3, submitted: true }, monday + 3)
+  expect(await rows(monday + 3)).toMatchObject([{ platform: '已提交', mismatch: false }])
+  await feed(s, { ...task, revision: 4 }, monday + 4)
+  expect(await rows(monday + 4)).toMatchObject([
+    { platform: '未核实', evidence: { checked: monday + 3, unavailable: true } },
+  ])
+  expect((await load(s)).school!.attempts).toEqual([])
+})
 
 it('查证落账后、读取前撤权，既不请求也不追发。普通来源不能给自己授权', async () => {
   const store = await setup()

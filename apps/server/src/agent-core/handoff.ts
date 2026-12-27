@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from 'node:util'
 import { createBusinessTimeZone } from '@tm/shared'
 import { alertAt } from './actions'
-import { submissionRecord } from './submission'
+import { submissionMismatch, submissionRecord } from './submission'
 import { unresolvedSignals } from './attribution'
 import {
   read,
@@ -56,14 +56,17 @@ function describe({ book, revision }: Edition, now: number) {
   const reminders = activeReminders(book, now) ?? []
   const active = new Set(reminders.map((t) => t.matterId))
   // 时限和来源属于事项。只从同一版事实计算一次，再逐句核对哪些原话仍挡住它。
+  const record = (m: (typeof facts.matters)[number]) => ({
+    matterId: m.id,
+    title: m.title,
+    due: m.due,
+    ...submissionRecord(m, local),
+    expired: m.due !== null && m.due <= now,
+  })
   const submissionsAtRisk = facts.matters
     .filter((m) => m.submission && !m.done && book.inbox.length)
     .map((m) => ({
-      matterId: m.id,
-      title: m.title,
-      due: m.due,
-      ...submissionRecord(m, local),
-      expired: m.due !== null && m.due <= now,
+      ...record(m),
       alertAt: alertAt(state, facts, m),
     }))
   const holdsById = new Map<string, number[]>()
@@ -276,6 +279,37 @@ function describe({ book, revision }: Edition, now: number) {
     signals,
     get preparations() {
       return preparationProgress(book, now)
+    },
+    // 本人主动回看。即使没有待办收件，也能按现有来源核对作业。只列历史提醒时间，不重放原话。
+    get submissions() {
+      const alerts = new Map<string, number>()
+      for (const c of state.contacts) {
+        if (c.alert) for (const s of c.subjects) alerts.set(s.id, c.at)
+      }
+      const reports = new Map(facts.progress?.map((p) => [p.matterId, p]))
+      return facts.matters
+        .flatMap((m) => {
+          const s = m.submission
+          if (!s) return []
+          const report = reports.get(m.id)
+          const platform =
+            s.unavailable || s.checked === null ? '未核实' : s.submitted ? '已提交' : '未提交'
+          return [
+            {
+              ...record(m),
+              platform,
+              ...(report && { reported: { at: report.at, status: report.status } }),
+              mismatch: !!submissionMismatch(facts, m),
+              lastAlertRecordedAt: alerts.get(m.id),
+            },
+          ]
+        })
+        .sort(
+          (a, b) =>
+            Number(a.platform === '已提交') - Number(b.platform === '已提交') ||
+            Number(a.expired) - Number(b.expired) ||
+            (a.due ?? Infinity) - (b.due ?? Infinity),
+        )
     },
     blockedReminders,
     reminders: settings,

@@ -17,6 +17,14 @@ const now = Number(process.argv[3])
 async function scan() {
   const events: string[] = []
   const errors: unknown[] = []
+  if (process.argv[4] === 'exitAfterSave') {
+    const save = store.save
+    store.save = async (owner, revision, book) => {
+      const saved = await save(owner, revision, book)
+      if (saved && book.state.contacts.some((c) => c.alert)) process.exit(0)
+      return saved
+    }
+  }
   await runWorker(store, {
     clock: () => now,
     next: async () => false,
@@ -141,7 +149,7 @@ try {
         await pool.query("select pg_notify($1, '')", [process.argv[2]])
     }
     console.log('[]')
-  } else if (['scan', 'exit'].includes(process.argv[4]!)) await scan()
+  } else if (['scan', 'exit', 'exitAfterSave'].includes(process.argv[4]!)) await scan()
   else await replay()
 } finally {
   await pool.end()

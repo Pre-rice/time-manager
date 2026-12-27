@@ -41,6 +41,8 @@ import { lab } from './campus'
 import { earlier, initial, later, twoCourses } from './recovery'
 import { pair } from './openConversation'
 import { checkpoint } from './checkpoint'
+import { auditContacts } from '../../src/agent-core/contactAudit'
+import { move, setup } from './sharedDays'
 import { arrange, night, warning } from './night'
 import { outstanding } from '../../src/agent-core/commitments'
 import { paper } from './priorities'
@@ -76,13 +78,36 @@ async function experiment() {
       ['--import', 'tsx', path, name, String(now), mode],
       { windowsHide: true },
     )
-    if ((mode === 'exit' || mode === 'exitInvitation') && !stdout) return []
+    if (mode.startsWith('exit') && !stdout) return []
     return JSON.parse(stdout) as string[]
   }
   return { name, db, store: db.store, restart }
 }
 
 describe.skipIf(!local)('隔离库的约定、唤醒与回执', () => {
+  it('三门改期落库后进程退出，重启没有补发，也没有观察到原来的返回', async () => {
+    const { db, store, restart } = await experiment()
+    const owner = 'student'
+    const initial = await setup()
+    await db.seed((await initial.load(owner)).book)
+    expect(await restart(evening)).toEqual(['「生态学 · 观鸟记录」做完了吗？'])
+    await move(store, evening + 1, [0, 1, 2])
+    expect(await restart(evening + 1, 'exitAfterSave')).toEqual([])
+    expect(await restart(evening + 1, 'scan')).toEqual([])
+    const { book } = await store.load(owner)
+    expect(book.state.contacts.filter((c) => c.alert)).toHaveLength(3)
+    expect(auditContacts(book.state, []).batches[1]).toMatchObject({
+      at: evening + 1,
+      matters: ids,
+      results: [],
+    })
+    const status = await inboxStatus(store, owner, evening + 2)
+    expect(status.summary.count).toBe(0)
+    expect(status.submissions.map((s) => [s.matterId, s.due, s.lastAlertRecordedAt])).toEqual(
+      ids.map((id) => [id, at(3, 22), evening + 1]),
+    )
+  })
+
   it('两个数据库连接并发改选只有一份生效。相同项目编号不串号，清除重选不会复活旧提议', async () => {
     const { db, store, name } = await experiment()
     const other = checkpoint(name)
