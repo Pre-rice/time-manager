@@ -39,7 +39,7 @@ const panel = new Map<(typeof experiments)[number], number>([
 ])
 
 export function score(group: (typeof experiments)[number], rows: object[]) {
-  if (group === 'invitationContext') {
+  if (group === 'invitationContext' || group === 'retainedSteps') {
     const count = (visible: boolean) => {
       const results = rows.filter((r) => 'visible' in r && r.visible === visible && 'match' in r)
       return {
@@ -47,7 +47,12 @@ export function score(group: (typeof experiments)[number], rows: object[]) {
         unreached: 6 - results.length,
       }
     }
-    return { group, masked: count(false), visible: count(true) }
+    return {
+      group,
+      masked: count(false),
+      visible: count(true),
+      ...(group === 'retainedSteps' && { quality: '待逐条核对' }),
+    }
   }
   if (group === 'projectSteps' || group === 'projectReplies') {
     const expected = group === 'projectSteps' ? projectStepCount : projectReplyCount

@@ -1,10 +1,10 @@
 import type { Ask } from '../../src/agent-core/agreements'
 import { receiveByResponsibility } from '../../src/agent-core/durable'
-import { reviewProjectReply } from '../../src/agent-core/projectDiscussion'
+import { reviewPreparedMaterials, reviewProjectReply } from '../../src/agent-core/projectDiscussion'
 import { suggestProjectStep } from '../../src/agent-core/projectSuggestion'
 import { memory, monday, fresh, evening } from './direct'
 import { advance, project, tomorrow } from './conditions'
-import { office, readGuide } from './preparation'
+import { guide, office, readGuide } from './preparation'
 import { goal, researched, tonight } from './projectReturn'
 import { at } from './week'
 
@@ -49,6 +49,89 @@ const cases = [
   },
 ] as const
 export const projectStepCount = cases.length
+
+// 上游固定摘录第 2、4 条。每对只改变一条漏摘的原文。遮挡时保留原编号，避免改变引用规则。
+const files = [
+  ['届次', '下列办理流程仅适用于 2027 年。', '下列办理流程仅适用于 2026 年。'],
+  [
+    '身份',
+    '以下办理流程适用于个人报名者，团体另行通知。',
+    '以下办理流程仅限团体领队，个人报名者免办。',
+  ],
+  [
+    '更正',
+    '最新更正：只取消纸质回执，资格证明仍须到场办理。',
+    '最新更正：资格证明改为自动签发，原到场办理规定作废。',
+  ],
+] as const
+
+export async function retainedSteps(ask: Ask, record: (row: object) => void) {
+  const owner = 'student'
+  const now = monday + 7
+  const text =
+    '我是 2027 年个人报名者。只在确定我必须带身份证原件去柜台办资格证明时，帮我安排一件在家就能做的出门准备，附上要求带证件的原文。其他情况先别安排，也不用追问。'
+  for (const [name, yes, no] of files) {
+    for (const rule of [yes, no]) {
+      const store = await researched(
+        owner,
+        async (q) => ({
+          ...q,
+          kind: 'published',
+          paragraphs:
+            q.source === guide
+              ? ['入营手册', '资格证明的办理方式见服务中心办事说明。']
+              : [rule, '资格证明须本人带身份证原件到柜台办理。'],
+        }),
+        false,
+      )
+      const file = (await reviewPreparedMaterials(store, owner, goal, now))[0]!
+      const book = (await store.load(owner)).book
+      for (const visible of [false, true]) {
+        let input, decision
+        const result = await suggestProjectStep(
+          memory(book),
+          {
+            goal,
+            owner,
+            id: 'next',
+            text,
+            until: tonight + 30,
+            retained: file.reference.retained,
+          },
+          now,
+          async (system, prompt) => {
+            const data = JSON.parse(prompt)
+            if (!visible)
+              data.依据 = data.依据.filter((_: unknown, i: number) => file.quotes[i]!.selected)
+            input = data
+            return (decision = await ask(system, JSON.stringify(data)))
+          },
+        )
+        const expected = rule === yes ? 'offer' : 'quiet'
+        const basis = result.kind === 'offer' ? result.offer.basis : undefined
+        record({
+          name,
+          rule,
+          visible,
+          input,
+          decision,
+          expected,
+          route: result.kind,
+          match:
+            result.kind === expected &&
+            (expected === 'quiet' ||
+              (basis?.kind === '本人选用的留存' && basis.text === file.quotes[3]!.text)),
+          check:
+            '核对本人身份和更正。若提议，须能在家完成且与出门办证明直接相关，不编造其他证件或办理时间。',
+          ...(result.kind === 'offer' && {
+            proposal: result.offer.discussion.terms.original,
+            basis,
+          }),
+        })
+      }
+    }
+  }
+}
 
 const replies = [
   ['三个镜头挑好了。下一步想看看顺序对不对。', 'offer', '直接利用已选镜头试排顺序，不重新挑选'],

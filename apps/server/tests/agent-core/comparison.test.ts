@@ -2,7 +2,35 @@ import { expect, it, vi } from 'vitest'
 import { compare, decodeJudgment } from './comparison'
 import { opening } from './opening'
 import { score } from './score'
-import { projectSteps } from './projectSteps'
+import { projectSteps, retainedSteps } from './projectSteps'
+
+it('漏摘的原文会反转结论。固定提议只能对一半，引用错条不能算命中，动作仍需另审', async () => {
+  const pick = { kind: 'offer', step: '给盆栽浇水', minutes: 5, cite: 4 }
+  for (const cite of [4, 2]) {
+    const rows: object[] = []
+    const prompts: string[] = []
+    await retainedSteps(
+      async (_, prompt) => {
+        prompts.push(prompt)
+        return { ...pick, cite }
+      },
+      (row) => rows.push(row),
+    )
+    expect(prompts).toHaveLength(12)
+    expect(new Set(prompts.filter((_, i) => i % 2 === 0)).size).toBe(1)
+    expect(new Set(prompts.filter((_, i) => i % 2 === 1)).size).toBe(6)
+    const count = { matches: cite === 4 ? 3 : 0, unreached: 0 }
+    expect(score('retainedSteps', rows)).toMatchObject({
+      masked: count,
+      visible: count,
+      quality: '待逐条核对',
+    })
+    expect(score('retainedSteps', rows.slice(0, 3))).toMatchObject({
+      masked: { unreached: 4 },
+      visible: { unreached: 5 },
+    })
+  }
+})
 
 it('建议对照按实际追问计数。即使路径全对，也不能把脱离材料的动作算成好建议', async () => {
   const rows: object[] = []
