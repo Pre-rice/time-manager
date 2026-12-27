@@ -1,5 +1,6 @@
 import { expect, it, vi } from 'vitest'
 import { receive, wake, type Book, type Store } from '../../src/agent-core/durable'
+import { inboxStatus } from '../../src/agent-core/handoff'
 import {
   answerProjectStep,
   reviewPreparedMaterials,
@@ -142,6 +143,70 @@ it('思考期间另一份来源过期，迟到的建议不能保存', async () =
   ).toBe('stale')
   expect(await view(s, now + 1)).toEqual([])
   expect((await book(s)).stepDrafts).toEqual([])
+})
+
+it('本人只看进度也能分清还在等、已撤权、可打开和已失效。查看不会重查或泄露正文', async () => {
+  const b = pair(owner)
+  for (const [i, p] of b.preparations!.entries()) {
+    p.scope!.reads = i === 0 ? 1 : 2
+    p.scope!.until = release + 20
+    p.notify = i !== 0
+  }
+  const s = memory(b)
+  await advancePreparation(
+    s,
+    owner,
+    async () => ({ cite: [1] }),
+    async (q) =>
+      q.matterId === goal
+        ? { ...q, kind: 'published', paragraphs: ['相机可提前一周预约。'], validUntil: release + 4 }
+        : { ...q, kind: 'pending', availableAt: release + 10 },
+    release + 3,
+  )
+  const snapshot = await book(s)
+  const restart = memory(JSON.parse(JSON.stringify(snapshot)))
+  const progress = async (store: Store, minute: number) =>
+    (await inboxStatus(store, owner, release + minute)).preparations
+  const before = await progress(restart, 3)
+  expect(before).toMatchObject([
+    { matterId: goal, status: 'available', availableUntil: release + 4 },
+    { matterId: 'camp', status: 'scheduled', nextCheck: release + 10 },
+  ])
+  expect(JSON.stringify(before)).not.toContain('相机可提前')
+  expect((await progress(restart, 4))[0]).toMatchObject({
+    status: 'unavailable',
+    reason: expect.stringContaining('过期'),
+  })
+  expect(await view(restart, release + 4)).toEqual([])
+  expect(await book(restart)).toEqual(snapshot)
+  snapshot.facts.grants.pop()
+  const closed = await progress(memory(snapshot), 3)
+  expect(closed[0]).toEqual(before[0])
+  expect(closed[1]).toMatchObject({ status: 'unavailable' })
+  expect(closed[1]).not.toHaveProperty('nextCheck')
+})
+
+it('在途尝试的失效时刻不是下次查阅。另一份等本人确认，不因查看进度解除暂停', async () => {
+  const b = pair(owner)
+  b.preparations![1]!.hold = 'waiting'
+  const s = memory(b)
+  const read = vi.fn(async (q: Parameters<typeof readGuide>[0]) => {
+    const pending = (await inboxStatus(s, owner, release)).preparations
+    expect(pending).toMatchObject([
+      { status: 'running', reads: 1 },
+      { status: 'paused', reads: 0 },
+    ])
+    expect(pending[0]).not.toHaveProperty('nextCheck')
+    const after = (await inboxStatus(memory(await book(s)), owner, release + 5)).preparations
+    expect(after[0]).toMatchObject({
+      status: 'unavailable',
+      reason: expect.stringContaining('超时'),
+    })
+    return { ...q, kind: 'published' as const, paragraphs: ['须提前预约。'] }
+  })
+  await wake(s, owner, release, undefined, () => release, undefined, read)
+  expect(read).toHaveBeenCalledTimes(1)
+  expect((await book(s)).preparations![1]!.hold).toBe('waiting')
 })
 
 it.each([false, true])(

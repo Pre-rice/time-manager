@@ -342,6 +342,8 @@ it('来源故障、超时和没有适配器都不会在原地重试或假装查�
     expect(job(book).evidence).toEqual([])
     expect((await inboxStatus(memory(book), owner, time)).preparations).toEqual([
       {
+        status: 'ended',
+        matterId: 'project',
         title: '冬令营',
         edition: '2027年',
         decisions: 1,

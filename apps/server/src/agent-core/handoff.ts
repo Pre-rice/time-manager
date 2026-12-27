@@ -15,6 +15,7 @@ import {
 } from './durable'
 import { recoveryFor, completeTurn, requestLimit, restoredAt } from './responsibilities'
 import { pausedTitles, pauseNotice, readingStop } from './pendingReadings'
+import { preparationProgress } from './preparation'
 import {
   activeReminders,
   missingContacts,
@@ -224,19 +225,6 @@ function describe({ book, revision }: Edition, now: number) {
     }
   })
   const signals = unresolvedSignals(book, revision, now)
-  const preparations = (book.preparations ?? []).flatMap((job) => {
-    if (job.step.kind !== 'end') return []
-    return [
-      {
-        title: title(job.matterId),
-        edition: job.edition,
-        reason: job.step.reason,
-        decisions: job.decisions,
-        reads: state.readings.filter((r) => r.grant === job.grant && r.purpose === 'preparation')
-          .length,
-      },
-    ]
-  })
   // 一项提醒可能同时被多句话挡住。按事项展示完整范围，包括排队中还没有单独报错的原话。
   const settings = reminderSettings({ book, revision }, now)
   const blocked = pending.some((p) => p.reason)
@@ -286,7 +274,9 @@ function describe({ book, revision }: Edition, now: number) {
     pausedReadings,
     questions,
     signals,
-    preparations,
+    get preparations() {
+      return preparationProgress(book, now)
+    },
     blockedReminders,
     reminders: settings,
     get summary() {

@@ -161,9 +161,8 @@ export async function confirmPreparation(
 }
 
 // 调度独立于事项是否有截止时间。没有准备目的时，单独一份读取授权不会自动触发工作。
-function* scheduled(book: Book) {
+function* scheduled(book: Book, held = pendingReadings(book)) {
   if (!book.prefs.allowed) return
-  const held = pendingReadings(book)
   for (const job of book.preparations ?? []) {
     if (
       job.hold ||
@@ -328,46 +327,119 @@ export function sharedMaterial(book: Book, goal: string, position: number, now: 
   return sharedExcerpts(book, goal, position, now)?.reference
 }
 
+function retainedFile(
+  book: Book,
+  p: Preparation,
+  now: number,
+  held: ReturnType<typeof pendingReadings>,
+) {
+  const { facts, preparations = [] } = book
+  const item = facts.matters.find((m) => m.id === p.matterId)
+  if (!book.prefs.allowed || !item || !Number.isSafeInteger(now)) return
+  const { step, selection, selected } = p
+  if (
+    p.notify ||
+    p.hold ||
+    step.kind !== 'end' ||
+    !step.retained ||
+    !selection?.id ||
+    selection.at > now ||
+    !selected?.length ||
+    preparations.some((other) => other !== p && other.grant === p.grant) ||
+    readingPaused(book, p, held) ||
+    !access(book, p, now) ||
+    expired(p.evidence, now) ||
+    selection.id !== selectionId(facts.owner, item.title, p, selection.at)
+  )
+    return
+  return {
+    reference: { retained: selection.id, edition: p.edition, at: selection.at },
+    mandate: p.mandate!,
+    availableUntil: p.evidence.reduce(
+      (end, e) => Math.min(end, e.validUntil ?? end),
+      Math.min(p.scope!.until, item.due ?? Infinity),
+    ),
+  }
+}
+
 // 只供本人在事项中打开。展示同一委托的全部依据，标明摘录，不把摘录当成已核准的结论。
 export function retainedMaterials(book: Book, goal: string, now: number) {
-  const { facts, preparations = [] } = book
-  const item = facts.matters.find((m) => m.id === goal)
-  if (!book.prefs.allowed || !item || !Number.isSafeInteger(now)) return []
   const held = pendingReadings(book)
-  return preparations.flatMap((p) => {
-    const { step, selection, selected } = p
-    if (
-      p.matterId !== goal ||
-      p.notify ||
-      p.hold ||
-      step.kind !== 'end' ||
-      !step.retained ||
-      !selection?.id ||
-      selection.at > now ||
-      !selected?.length ||
-      preparations.some((other) => other !== p && other.grant === p.grant) ||
-      readingPaused(book, p, held) ||
-      !access(book, p, now) ||
-      expired(p.evidence, now) ||
-      selection.id !== selectionId(facts.owner, item.title, p, selection.at)
-    )
-      return []
+  return (book.preparations ?? []).flatMap((p) => {
+    const file = p.matterId === goal && retainedFile(book, p, now, held)
+    if (!file) return []
     return [
       {
-        reference: { retained: selection.id, edition: p.edition, at: selection.at },
-        mandate: p.mandate!,
-        availableUntil: p.evidence.reduce(
-          (end, e) => Math.min(end, e.validUntil ?? end),
-          Math.min(p.scope!.until, item.due ?? Infinity),
-        ),
+        ...file,
         quotes: p.evidence.map(({ source, text }, i) => ({
           source,
           text,
-          selected: selected.includes(i + 1),
+          selected: p.selected!.includes(i + 1),
         })),
       },
     ]
   })
+}
+
+type Progress = { reason: string } & (
+  | { status: 'ended' | 'paused' | 'running' | 'unavailable' }
+  | { status: 'scheduled'; nextCheck: number }
+  | { status: 'available'; availableUntil: number }
+)
+
+// 本人查看进度时沿用调度与取用检查。下次检查不等于届时一定能读到或获准转达。
+export function preparationProgress(book: Book, now: number) {
+  const held = pendingReadings(book)
+  const plan = new Map(Array.from(scheduled(book, held), ({ job, at }) => [job, at] as const))
+  function progress(job: Preparation): Progress {
+    const { step } = job
+    if (step.kind === 'end') {
+      if (!step.retained) return { status: 'ended', reason: step.reason }
+      const file = retainedFile(book, job, now, held)
+      if (file)
+        return { status: 'available', reason: step.reason, availableUntil: file.availableUntil }
+      return {
+        status: 'unavailable',
+        reason: expired(job.evidence, now)
+          ? '留存资料已过期，不会自动重新查阅'
+          : '留存资料当前无法核对，不会自动重新查阅',
+      }
+    }
+    if (!book.prefs.allowed || !access(book, job, now))
+      return { status: 'unavailable', reason: '当前授权或事项不支持继续准备' }
+    if (expired(job.evidence, now)) return { status: 'unavailable', reason: '资料已失效，不会沿用' }
+    if (job.hold || step.kind === 'paused')
+      return { status: 'paused', reason: '等你确认是否继续或重新说明委托' }
+    if (readingPaused(book, job, held))
+      return { status: 'paused', reason: '有可能影响委托的消息尚未处理' }
+    if (step.kind === 'running')
+      return job.next <= now
+        ? { status: 'unavailable', reason: '尝试已超时，不会自动重试' }
+        : { status: 'running', reason: '尝试已开始，正在等结果' }
+    if (step.kind !== 'share' && job.decisions >= job.limit)
+      return { status: 'unavailable', reason: '判断预算已用完' }
+    const nextCheck = plan.get(job)
+    if (nextCheck === undefined || expired(job.evidence, nextCheck))
+      return { status: 'unavailable', reason: '现有资料或授权不足以继续准备' }
+    const reason =
+      step.kind === 'share'
+        ? '等待核对能否转达'
+        : step.kind === 'read'
+          ? '等待查阅来源'
+          : job.waiting
+            ? '等待恢复判断'
+            : '等待整理或核对资料'
+    return { status: 'scheduled', reason, nextCheck }
+  }
+  return (book.preparations ?? []).map((job) => ({
+    matterId: job.matterId,
+    title: book.facts.matters.find((m) => m.id === job.matterId)?.title,
+    edition: job.edition,
+    decisions: job.decisions,
+    reads: book.state.readings.filter((r) => r.grant === job.grant && r.purpose === 'preparation')
+      .length,
+    ...progress(job),
+  }))
 }
 
 // 只能指定一份本人看过的留存，或一次转达。不按标题、来源或最近时间猜测。
