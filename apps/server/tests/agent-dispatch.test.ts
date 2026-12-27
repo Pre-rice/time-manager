@@ -141,13 +141,37 @@ async function setup(replies: Reply[], approval: 'ask' | 'never' = 'ask') {
   ) => {
     const spec = claim.execution.spec
     if (spec.kind !== 'local_tool') throw new Error('期望本地工具步骤')
-    const result = failed
-      ? { type: spec.operation.type, value: { error: message } }
-      : await executeLocalTool(
+    const run = async () => {
+      // 慢机器启动 PowerShell 可能用完首次租期。像 Runner 一样续租，交回结果前停掉心跳。
+      const controller = new AbortController()
+      let heartbeat: Promise<void> | undefined
+      const timer = setInterval(() => {
+        if (spec.operation.type !== 'run_command' || heartbeat || controller.signal.aborted) return
+        heartbeat = executions
+          .renew(identity, claim.execution.id, claim.attemptId)
+          .then(({ control }) => {
+            if (control !== 'continue') controller.abort(new Error('工具执行资格已失效'))
+          })
+          .catch((error: unknown) => controller.abort(error))
+          .finally(() => {
+            heartbeat = undefined
+          })
+      }, 5_000)
+      let result
+      try {
+        result = await executeLocalTool(
           { workspace: root, stateDirectory: join(root, 'test-logs'), policy, skillRoots: [] },
           spec,
-          new AbortController().signal,
+          controller.signal,
         )
+      } finally {
+        clearInterval(timer)
+        await heartbeat
+      }
+      controller.signal.throwIfAborted()
+      return result
+    }
+    const result = failed ? { type: spec.operation.type, value: { error: message } } : await run()
     return executions.result(identity, claim.execution.id, {
       receiptId: randomUUID(),
       attemptId: claim.attemptId,
@@ -670,7 +694,7 @@ describe.skipIf(!hasDatabase)('本地工具持久对话：真实数据库与文�
       operation: { type: 'run_command', command },
     })
     expect((await f.executions.claim(f.identity)).claim).toBeNull()
-    await f.finish(claim)
+    expect((await f.finish(claim)).accepted).toBe(true)
     const done = await f.resume()
     expect(done.status).toBe('needs_input')
     expect(f.requests()).toBe(2)
