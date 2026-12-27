@@ -95,6 +95,7 @@ import {
 import { deliberate } from './deliberate'
 import { remainingWork } from './availability'
 import { nextCheck, type School } from './evidence'
+import type { SchoolList } from './schoolList'
 import { investigate, type Lookup } from './inquiry'
 import {
   adjacentSignal,
@@ -178,6 +179,7 @@ export type Book = {
   stepAttempts?: { id: string; until: number }[]
   overview?: Overview
   school?: School
+  schoolList?: SchoolList
   facts: Snapshot
   state: State
   prefs: Preferences

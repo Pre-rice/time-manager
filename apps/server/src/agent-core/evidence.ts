@@ -71,7 +71,7 @@ export type School = {
   courses: Coverage[]
   exams: z.infer<typeof assessment>[]
   bulletins?: z.infer<typeof bulletin>[]
-  tasks: Task[]
+  tasks: (Task & { observedAt?: number })[]
   samples: (Sample & { reopened?: number; previous?: Pick<Sample, 'due' | 'lock'> })[]
   attempts: Attempt[]
 }
@@ -177,7 +177,7 @@ export function ingest(book: Book, input: Evidence, now: number) {
       !replace(
         tasks,
         tasks.find((t) => matches(t, row)),
-        row,
+        { ...row, observedAt: now },
       )
     )
       return false

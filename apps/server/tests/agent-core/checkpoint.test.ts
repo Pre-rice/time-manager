@@ -6,7 +6,13 @@ import { onTestFinished, it, expect, vi, describe } from 'vitest'
 import { generateDrizzleJson, generateMigration } from 'drizzle-kit/api'
 import { confirmPreparation } from '../../src/agent-core/preparation'
 import { startWorker } from '../../src/agent-core/continuous'
-import { changeReminders, inboxStatus, retrySignal } from '../../src/agent-core/handoff'
+import {
+  changeReminders,
+  inboxStatus,
+  retrySignal,
+  reviewSubmissions,
+} from '../../src/agent-core/handoff'
+import { scan as scanSchool } from './schoolList'
 import {
   receive,
   receiveByResponsibility,
@@ -85,6 +91,39 @@ async function experiment() {
 }
 
 describe.skipIf(!local)('隔离库的约定、唤醒与回执', () => {
+  it('清单落库时另一连接先记下重开和提前，重试与重启不冲掉期限，也不安排联系', async () => {
+    const { db, store, name, restart } = await experiment()
+    const other = checkpoint(name)
+    onTestFinished(() => other.pool.end())
+    const owner = 'student'
+    await db.seed(blank())
+    await db.seed(blank('another'))
+    await feed(store, task)
+    await feed(store, { ...sample, submitted: true })
+    const checked = monday + 2
+    const due = at(1, 18)
+    let attempts = 0
+    const racing = {
+      ...store,
+      save: async (...args: Parameters<typeof store.save>) => {
+        if (++attempts === 1)
+          await feed(other.store, { ...sample, revision: 2, checked, due }, checked)
+        return store.save(...args)
+      },
+    }
+    const now = monday + 4
+    expect(await scanSchool(racing, 'submitted', monday + 1, now)).toBe('已读完')
+    expect(attempts).toBe(2)
+    expect(await restart(now, 'scan')).toEqual([])
+    const reopened = checkpoint(name)
+    onTestFinished(() => reopened.pool.end())
+    const view = await reviewSubmissions(reopened.store, owner, now)
+    expect(view.rows).toHaveLength(101)
+    expect(view.today).toMatchObject([{ due, platform: '未提交', evidence: { checked } }])
+    expect((await reviewSubmissions(reopened.store, 'another', now)).rows).toEqual([])
+    expect((await reopened.store.load(owner)).book.state.contacts).toEqual([])
+  })
+
   it('三门改期落库后进程退出，重启没有补发，也没有观察到原来的返回', async () => {
     const { db, store, restart } = await experiment()
     const owner = 'student'

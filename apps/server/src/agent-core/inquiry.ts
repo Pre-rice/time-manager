@@ -1,4 +1,5 @@
 import type { Book, Store } from './durable'
+import { type ListReading, saveList } from './schoolList'
 import {
   authorize,
   fromPlatform,
@@ -39,6 +40,21 @@ export async function observe(
 export function configure(store: Store, owner: string, now: number, input: Coverage) {
   const policy = structuredClone(input)
   return change(store, owner, (book) => authorize(book, policy, now))
+}
+
+// 旁听来源端已获准、已启动的同步。原请求的错误仍由发起方处理，存档只记录是否读完。
+export async function observeSchoolList(
+  store: Store,
+  owner: string,
+  clock: () => number,
+  input: ListReading,
+) {
+  const { owner: source, termId, started } = input
+  const result = await input.result.catch(() => null)
+  if (source !== owner) throw new Error('来源账号不符')
+  const update = saveList(termId, { started, ended: clock() }, result)
+  if (!(await change(store, owner, update))) return '未采用'
+  return result?.term ? '已读完' : '未读完'
 }
 
 export async function investigate(

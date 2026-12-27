@@ -87,16 +87,20 @@ export async function fetchElearningData(
 export async function fetchWithElearningSession(
   session: FudanSession,
   semester: { startDate: string; endDate: string },
-): Promise<ElearningFetchResult> {
+): Promise<ElearningFetchResult & { restricted: number; unassigned: number }> {
   const base = session.target.baseUrl
 
-  const courses = parseCourses(
-    await fetchAllPages(
-      session,
-      `${base}/api/v1/courses?include[]=term&per_page=100`,
-      '取课程列表',
-    ),
+  const rawCourses = await fetchAllPages(
+    session,
+    `${base}/api/v1/courses?include[]=term&per_page=100`,
+    '取课程列表',
   )
+  const courses = parseCourses(rawCourses)
+  // 受限的壳没有学期信息，不能归在本学期，也不能解释成没有作业。
+  const omitted = {
+    restricted: rawCourses.length - courses.length,
+    unassigned: courses.filter((c) => !c.term).length,
+  }
 
   const availableTerms = [
     ...new Map(
@@ -108,7 +112,7 @@ export async function fetchWithElearningSession(
   ]
 
   const term = matchCurrentTerm(courses, semester)
-  if (term === null) return { term: null, availableTerms, courses: [], assignments: [] }
+  if (term === null) return { term: null, availableTerms, courses: [], assignments: [], ...omitted }
 
   const current = coursesOfTerm(courses, term.id)
   const assignments: ElearningAssignment[] = []
@@ -130,7 +134,7 @@ export async function fetchWithElearningSession(
     )
   }
 
-  return { term, availableTerms, courses: current, assignments }
+  return { term, availableTerms, courses: current, assignments, ...omitted }
 }
 
 /** 分页上限：正常一门课不会有 50 页（5000 条）作业，到了就是异常，停下来报错 */
