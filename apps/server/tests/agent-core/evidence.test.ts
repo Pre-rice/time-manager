@@ -364,6 +364,29 @@ it('第一次故障保留基线，旧版本不会补成功。换版可再查，�
   expect((await load(store)).school!.samples[0]!.revision).toBe(4)
 })
 
+it.each(['课程', '提交记录'])(
+  '平台答复外层标识正确，正文却属于别的%s，不能据此认定已交',
+  async (kind) => {
+    const store = await setup()
+    await feed(store, sample)
+    await feed(store, { ...task, revision: 2 }, monday + 1)
+    await run(
+      store,
+      async (q) => {
+        const result = response(q, monday + 1)
+        result.data.submission.workflow_state = 'submitted'
+        if (kind === '课程') Object.assign(result.data, { course_id: 413 })
+        else Object.assign(result.data.submission, { assignment_id: 345 })
+        return result
+      },
+      monday + 1,
+    )
+    const book = await load(store)
+    expect(book.school!.samples).toEqual([sample])
+    expect(book.school!.attempts.at(-1)?.result).toBe('unavailable')
+  },
+)
+
 it.each(['账号', '课程', '作业', '过晚', '未知状态', '缺失字段'] as const)(
   '拒绝无效读取结果 %s',
   async (kind) => {

@@ -97,10 +97,26 @@ export function parseAssignments(
     const dueAt = optionalDate(record['due_at'], `${where}.due_at`)
     const lockAt = optionalDate(record['lock_at'], `${where}.lock_at`)
     const submission = isRecord(record['submission']) ? record['submission'] : {}
+    const id = requireId(record['id'], `${where}.id`)
+    // 部分响应省略关联编号。若明确给出，不能用请求路径覆盖相互矛盾的归属。
+    for (const [field, value, expected] of [
+      ['course_id', record['course_id'], course.id],
+      ['submission.assignment_id', submission['assignment_id'], id],
+    ] as const) {
+      if (value === undefined) continue
+      const actual = requireId(value, `${where}.${field}`)
+      if (actual !== expected) {
+        throw new FudanParseError(`${where}.${field} 与作业归属不符`, {
+          source: SOURCE,
+          expected,
+          actual,
+        })
+      }
+    }
     const workflowState = optionalText(submission['workflow_state'])
 
     return {
-      id: requireId(record['id'], `${where}.id`),
+      id,
       courseId: course.id,
       courseName: course.name,
       courseShortName: shortName,

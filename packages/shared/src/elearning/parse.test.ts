@@ -95,6 +95,19 @@ describe('parseAssignments —— 截止时间与完成状态', () => {
     lessonCode: 'STAT99902.01',
   })
 
+  it('按课程和作业核对提交归属，跨课或错挂的记录不能混入整份清单', () => {
+    const course = { id: '12', name: '写作' }
+    const submission = { assignment_id: '34', workflow_state: 'submitted' }
+    const row = { id: 34, course_id: 12, name: '论文', submission }
+    expect(parseAssignments([row], course)[0]?.completed).toBe(true)
+    const first = { id: 33, name: '开题' }
+    expect(() => parseAssignments([first, { ...row, course_id: 13 }], course)).toThrow(
+      FudanParseError,
+    )
+    const other = { ...row, submission: { ...submission, assignment_id: 33 } }
+    expect(() => parseAssignments([first, other], course)).toThrow(FudanParseError)
+  })
+
   it('★ 有 due_at 就用 due_at（哪怕 lock_at 更晚）', () => {
     const lab2 = dataStructure.find((a) => a.title === 'Lab 2')
     expect(lab2?.dueAt?.toISOString()).toBe('2026-09-22T15:59:59.000Z')

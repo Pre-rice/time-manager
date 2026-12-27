@@ -91,15 +91,13 @@ export function fromPlatform(query: Query, answer: Answer, started: number, now:
     answer.checked > now
   )
     throw new Error('答复范围或时效不符')
-  const data = z
-    .object({
-      due_at: z.iso.datetime({ offset: true }).nullable(),
-      lock_at: z.iso.datetime({ offset: true }).nullable(),
-      submission: z.object({ workflow_state: z.enum(['submitted', 'graded', 'unsubmitted']) }),
-    })
-    .passthrough()
-    .parse(answer.data)
-  const [row] = parseAssignments([data], { id: query.courseId, name: '课程' })
+  z.object({
+    due_at: z.iso.datetime({ offset: true }).nullable(),
+    lock_at: z.iso.datetime({ offset: true }).nullable(),
+    submission: z.object({ workflow_state: z.enum(['submitted', 'graded', 'unsubmitted']) }),
+  }).parse(answer.data)
+  // 保留平台原始关联编号，交给与整批同步相同的归属检查。
+  const [row] = parseAssignments([answer.data], { id: query.courseId, name: '课程' })
   if (!row || row.id !== query.assignmentId) throw new Error('作业标识不符')
   const minute = (t: Date | null) => (t ? Math.floor(t.getTime() / 60000) : null)
   return sample.parse({
