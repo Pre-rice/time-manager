@@ -1,0 +1,423 @@
+import { onTestFinished, it, expect, vi, describe } from 'vitest'
+import { receiptFor, transfer } from '../../src/agent-core/delivery'
+import { runWorker } from '../../src/agent-core/scanner'
+import { receiveByResponsibility, wake } from '../../src/agent-core/durable'
+import { confirmContact, openContacts } from '../../src/agent-core/contactInbox'
+import { changeReminders, inboxStatus } from '../../src/agent-core/handoff'
+import { checkpoint } from './checkpoint'
+import { experiment, local } from './experiment'
+import { move, setup } from './sharedDays'
+import { evening } from './direct'
+import { feed, sample } from './evidence'
+import { ids } from './reminderClarification'
+import { scan as scanSchool } from './schoolList'
+import { at } from './week'
+
+async function changedCourses() {
+  const s = await setup()
+  await wake(s, 'student', evening)
+  await move(s, evening + 1, [0, 1, 2])
+  return (await s.load('student')).book
+}
+
+async function pendingBatch() {
+  const test = await experiment()
+  const { db } = test
+  const owner = 'student'
+  const clock = () => evening + 1
+  await db.seed(await changedCourses())
+  const failed = vi.fn()
+  const result = vi.fn()
+  await runWorker(db.store, {
+    clock,
+    next: async () => false,
+    concurrency: 1,
+    services: () => ({ ask: async () => null }),
+    delivery: {
+      ...db.delivery(clock),
+      accept: async () => {
+        throw Error('模拟接收端离线')
+      },
+    },
+    result,
+    failed,
+  })
+  const [key] = await db.delivery(clock).pending()
+  expect(failed).toHaveBeenCalledExactlyOnceWith(owner, Error('模拟接收端离线'), key!.batch)
+  expect(result).not.toHaveBeenCalled()
+  return { ...test, key: key! }
+}
+
+describe.skipIf(!local)('隔离库可靠交接', () => {
+  it.each(['原时段', '时段结束', '本人新交代'])('询问交接中断，%s后恢复', async (mode) => {
+    const { db, store, restart } = await experiment()
+    const owner = 'student'
+    const initial = await setup()
+    await db.seed((await initial.load(owner)).book)
+    expect(await restart(evening, 'exitQueued')).toEqual([])
+    const question = (await store.load(owner)).book.state.contacts[0]!
+    const now = mode === '时段结束' ? question.checkInEnd! : evening + 1
+    if (mode === '本人新交代')
+      await receiveByResponsibility(
+        store,
+        { owner, id: 'done', focus: ids[1]!, text: '这份交过了。' },
+        now,
+        async () => null,
+      )
+    const channel = db.delivery(() => now)
+    await transfer(channel, { owner, batch: question.batch! }, () => now)
+    const log = await db.log(owner)
+    expect(log.outbox).toEqual({})
+    if (mode === '原时段') {
+      expect(log.received[question.batch!]).toMatchObject([{ at: now, positions: [1] }])
+      expect(log.confirmed).toEqual(log.received)
+    } else {
+      expect(log.received).toEqual({})
+      expect(log.confirmed).toEqual({ [question.batch!]: [] })
+    }
+  })
+
+  it('旧回调已经交出过的批次，切换到可靠入口后不再扫描历史', async () => {
+    const { db, restart } = await experiment()
+    await db.seed(await changedCourses())
+    expect(await restart(evening + 1, 'scan')).toEqual(['contact student'])
+    expect(await restart(evening + 2, 'reliable')).toEqual([])
+    expect(await db.log('student')).toEqual({ outbox: {}, received: {}, confirmed: {} })
+  })
+
+  it('刚到点的改期也要核对同期清单，时限相同但关门时间不同不能照发', async () => {
+    const { db, restart } = await experiment()
+    const book = await changedCourses()
+    const now = evening + 1
+    const latest = { started: now, ended: now }
+    const entries = ids.map((id, i) => {
+      const item = book.facts.matters.find((m) => m.id === id)!
+      const { courseId, assignmentId, due, lock } = item.submission!
+      return {
+        courseId,
+        assignmentId,
+        title: item.title,
+        due,
+        lock: i === 0 ? at(3, 23) : lock,
+        submitted: i === 1,
+      }
+    })
+    book.schoolList = {
+      termId: '30',
+      latest,
+      complete: { ...latest, entries, courses: [], restricted: 0, unassigned: 0 },
+    }
+    await db.seed(book)
+    await restart(now, 'reliable')
+    const log = await db.log('student')
+    expect(Object.values(log.received)).toMatchObject([[{ at: now, positions: [4] }]])
+    expect(log.confirmed).toEqual(log.received)
+  })
+
+  it.each(['已读', '停联', '安静', '截止', '清单已交', '在途撤回'])(
+    '接收前最后一刻发生%s，旧版不能交出',
+    async (mode) => {
+      const { db, name, key } = await pendingBatch()
+      const other = checkpoint(name)
+      onTestFinished(() => other.pool.end())
+      const { owner, batch } = key
+      let now = evening + 2
+      const clock = () => now
+      const channel = db.delivery(clock)
+      const accept = channel.accept
+      let attempts = 0
+      channel.accept = async (...args) => {
+        if (++attempts === 1) {
+          if (mode === '已读') {
+            const page = await openContacts(other.contacts, owner, now)
+            expect(
+              await confirmContact(other.contacts, owner, page.batches[0]!.reference, now),
+            ).toBe(now)
+          } else if (mode === '停联') {
+            const { reminders } = await inboxStatus(other.store, owner, now)
+            expect(
+              await changeReminders(
+                other.store,
+                owner,
+                reminders!,
+                [{ matterId: ids[1]!, decision: '停止' }],
+                now,
+              ),
+            ).toBe(true)
+          } else if (mode === '安静') {
+            const { revision, book } = await other.store.load(owner)
+            book.facts.quietUntil = now + 10
+            expect(await other.store.save(owner, revision, book)).toBe(true)
+          } else if (mode === '清单已交') {
+            expect(await scanSchool(other.store, 'submitted', now, now)).toBe('已读完')
+          } else if (mode === '在途撤回') {
+            await receiveByResponsibility(
+              other.store,
+              { owner, id: 'withdraw', text: '这几份都别再催了。' },
+              now,
+              async () => null,
+            )
+          } else now = at(3, 22)
+        }
+        return accept(...args)
+      }
+      await transfer(channel, key, clock)
+      const log = await db.log(owner)
+      if (mode === '安静' || mode === '在途撤回') {
+        expect(attempts).toBe(1)
+        expect(log.received).toEqual({})
+        expect(log.confirmed).toEqual({})
+        expect(await channel.pending()).toEqual([key])
+        if (mode === '安静') {
+          now += 10
+          await transfer(channel, key, clock)
+          const after = await db.log(owner)
+          expect(after.outbox).toEqual({})
+          expect(after.received[batch]).toMatchObject([{ at: now, positions: [2, 3, 4] }])
+          expect(after.confirmed).toEqual(after.received)
+        }
+        return
+      }
+      expect(log.outbox).toEqual({})
+      if (mode === '停联' || mode === '清单已交') {
+        expect(attempts).toBe(2)
+        expect(log.received[batch]![0]!.positions).toEqual(mode === '停联' ? [2, 4] : [3, 4])
+        expect(log.confirmed).toEqual(log.received)
+      } else {
+        expect(attempts).toBe(1)
+        expect(log.received).toEqual({})
+        expect(log.confirmed).toEqual({ [batch]: [] })
+      }
+    },
+  )
+
+  it.each(['继续', '已读', '已停'])(
+    '暂缓一项，另两项先收到。重启后%s，不重复交出',
+    async (mode) => {
+      const { db, key, store, restart } = await pendingBatch()
+      const { owner, batch } = key
+      const now = evening + 2
+      const until = at(3, 0)
+      const { book, revision } = await store.load(owner)
+      const matterId = ids[1]!
+      book.facts.stoppedSubmissions = [{ matterId, turn: 'today', until }]
+      book.facts.version++
+      expect(await store.save(owner, revision, book)).toBe(true)
+      const channel = db.delivery(() => now)
+      await transfer(channel, key, () => now)
+      const before = await db.log(owner)
+      expect(before.received[batch]).toMatchObject([{ at: now, positions: [2, 4] }])
+      expect(before.confirmed).toEqual({})
+      expect(await channel.pending()).toEqual([key])
+      if (mode === '已读') {
+        const page = await openContacts(db.contacts, owner, now)
+        expect(await confirmContact(db.contacts, owner, page.batches[0]!.reference, now)).toBe(now)
+      } else if (mode === '已停') {
+        const { reminders } = await inboxStatus(store, owner, now)
+        expect(
+          await changeReminders(store, owner, reminders!, [{ matterId, decision: '停止' }], now),
+        ).toBe(true)
+      }
+      await Promise.all([restart(until, 'reliable'), restart(until, 'reliable')])
+      const after = await db.log(owner)
+      expect(after.received[batch]).toMatchObject([
+        ...before.received[batch]!,
+        ...(mode === '继续' ? [{ at: until, positions: [3] }] : []),
+      ])
+      expect(after.confirmed[batch]).toEqual(after.received[batch])
+      expect(after.outbox).toEqual({})
+    },
+  )
+
+  it('两连接同时接收只生效一次，接收后丢应答，撤回后只对账不再发送', async () => {
+    const { db, name, key } = await pendingBatch()
+    const other = checkpoint(name)
+    onTestFinished(() => other.pool.end())
+    const clock = () => evening + 2
+    let ready!: () => void
+    const both = new Promise<void>((resolve) => {
+      ready = resolve
+    })
+    let arrivals = 0
+    let accepted = 0
+    const channels = [db, other].map((c) => c.delivery(clock))
+    const attempts = channels.map((channel) =>
+      transfer(
+        {
+          ...channel,
+          async accept(...args) {
+            if (++arrivals === 2) ready()
+            await both
+            if (await channel.accept(...args)) accepted++
+            throw Error('应答丢失')
+          },
+        },
+        key,
+        clock,
+      ),
+    )
+    const outcomes = await Promise.allSettled(attempts)
+    expect(outcomes.map((o) => o.status)).toEqual(['rejected', 'rejected'])
+    expect(accepted).toBe(1)
+    const { owner, batch } = key
+    const before = await db.log(owner)
+    expect(before.confirmed).toEqual({})
+    const { reminders } = await inboxStatus(other.store, owner, clock())
+    expect(
+      await changeReminders(
+        other.store,
+        owner,
+        reminders!,
+        ids.map((matterId) => ({ matterId, decision: '停止' })),
+        clock(),
+      ),
+    ).toBe(true)
+    const channel = db.delivery(clock)
+    const accept = vi.spyOn(channel, 'accept')
+    await transfer(channel, key, () => clock() + 1)
+    expect(accept).not.toHaveBeenCalled()
+    const log = await db.log(owner)
+    expect(log.received).toEqual(before.received)
+    expect(log.confirmed[batch]).toEqual(before.received[batch])
+    expect(log.outbox).toEqual({})
+  })
+
+  it('接收记录的账号、批次、正文、时刻或分项无法核实，保留待查，不确认也不重发', async () => {
+    const { db, key } = await pendingBatch()
+    const now = evening + 2
+    const channel = db.delivery(() => now)
+    const accept = vi.spyOn(channel, 'accept')
+    const snapshot = (await channel.load(key))!
+    const parts = snapshot.book.state.contacts
+      .slice(1)
+      .map((c, i) => ({ position: i + 2, text: c.text }))
+    const original = receiptFor({ ...key, parts }, now)
+    for (const change of [
+      { owner: 'another' },
+      { batch: 'other' },
+      { digest: 'bad' },
+      { positions: [4, 3, 2] },
+      { positions: [2, 2, 4] },
+      { at: now + 1 },
+    ]) {
+      await expect(
+        transfer(
+          {
+            ...channel,
+            load: async () => ({ ...snapshot, received: [{ ...original, ...change }] }),
+          },
+          key,
+          () => now,
+        ),
+      ).rejects.toThrow('接收记录与原批次不符')
+    }
+    const first = receiptFor({ ...key, parts: parts.slice(0, 1) }, now)
+    for (const received of [
+      [first, original],
+      [original, original],
+    ]) {
+      await expect(
+        transfer({ ...channel, load: async () => ({ ...snapshot, received }) }, key, () => now),
+      ).rejects.toThrow('接收记录与原批次不符')
+    }
+    expect(accept).not.toHaveBeenCalled()
+    expect(await channel.pending()).toEqual([key])
+  })
+
+  it.each(['exitQueued', 'exitReceived', 'exitConfirmed'])(
+    '可靠交接在 %s 后硬退出，两进程重启仍只收到原来三项一次',
+    async (mode) => {
+      const { db, store, restart } = await experiment()
+      const owner = 'student'
+      const now = evening + 1
+      await db.seed(await changedCourses())
+      expect(await restart(now, mode)).toEqual([])
+      const before = await store.load(owner)
+      const parts = before.book.state.contacts.slice(1)
+      const batch = parts[0]!.batch!
+      const packet = {
+        owner,
+        batch,
+        parts: parts.map((c, i) => ({ position: i + 2, text: c.text })),
+      }
+      expect(parts).toHaveLength(3)
+      const accepted = mode !== 'exitQueued'
+      const finished = mode === 'exitConfirmed'
+      const receipt = receiptFor(packet, accepted ? now : now + 1)
+      expect(await db.log(owner)).toEqual({
+        outbox: finished ? {} : { [batch]: before.revision },
+        received: accepted ? { [batch]: [receipt] } : {},
+        confirmed: finished ? { [batch]: [receipt] } : {},
+      })
+      expect(
+        await Promise.all([restart(now + 1, 'reliable'), restart(now + 1, 'reliable')]),
+      ).toEqual([[], []])
+      expect(await db.log(owner)).toEqual({
+        outbox: {},
+        received: { [batch]: [receipt] },
+        confirmed: { [batch]: [receipt] },
+      })
+      expect(await store.load(owner)).toEqual(before)
+      expect((await openContacts(db.contacts, owner, now + 1)).unconfirmed).toBe(2)
+    },
+  )
+
+  it('接收前一项提前关闭，一项撤回，只恢复第三项。新的改期由独立新批次负责', async () => {
+    const { db, store, restart } = await experiment()
+    const owner = 'student'
+    const now = evening + 2
+    await db.seed(await changedCourses())
+    await restart(now - 1, 'exitQueued')
+    const { book } = await store.load(owner)
+    const batch = book.state.contacts[1]!.batch!
+    const s = book.school!.samples[0]!
+    await feed(
+      store,
+      {
+        ...sample,
+        courseId: s.courseId,
+        assignmentId: s.assignmentId,
+        checked: now,
+        revision: 3,
+        due: at(3, 22),
+        lock: at(3, 17),
+      },
+      now,
+    )
+    const { reminders } = await inboxStatus(store, owner, now)
+    expect(
+      await changeReminders(
+        store,
+        owner,
+        reminders!,
+        [{ matterId: ids[1]!, decision: '停止' }],
+        now,
+      ),
+    ).toBe(true)
+    const channel = db.delivery(() => now)
+    const accept = vi.spyOn(channel, 'accept')
+    await transfer(channel, { owner, batch }, () => now)
+    const recovered = { owner, batch, parts: [{ position: 4, text: book.state.contacts[3]!.text }] }
+    expect(accept).toHaveBeenCalledExactlyOnceWith(recovered, expect.any(Number), now, [])
+    const receipt = receiptFor(recovered, now)
+    expect(await db.log(owner)).toMatchObject({
+      received: { [batch]: [receipt] },
+      confirmed: { [batch]: [receipt] },
+    })
+    expect(await restart(now, 'reliable')).toEqual([])
+    const latest = (await store.load(owner)).book.state.contacts[4]!
+    expect(latest.subjects[0]!.id).toBe(ids[0])
+    expect(latest.text).toContain('17:00')
+    expect(latest.batch).not.toBe(batch)
+    const log = await db.log(owner)
+    expect(log.outbox).toEqual({})
+    expect(
+      Object.values(log.received)
+        .flat()
+        .map((r) => r.positions)
+        .flat()
+        .sort(),
+    ).toEqual([4, 5])
+    expect(log.received).toEqual(log.confirmed)
+  })
+})

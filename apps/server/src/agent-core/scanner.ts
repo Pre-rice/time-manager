@@ -1,4 +1,5 @@
 import type { Ask } from './agreements'
+import { transfer, type Address, type Delivery } from './delivery'
 import { dueBatch, wakeBatch, type Store } from './durable'
 import type { Lookup } from './inquiry'
 import type { ReadPublic } from './preparation'
@@ -10,7 +11,8 @@ export type Runtime = {
   next(): Promise<boolean>
   ready?(): void
   stopped?(): boolean
-  scanFailed?(scope: 'wake' | 'work', error: unknown): void
+  scanFailed?(scope: 'wake' | 'work' | 'delivery', error: unknown): void
+  delivery?: Delivery
   services(owner: string): { ask: Ask; lookup?: Lookup; readPublic?: ReadPublic }
   result(value: Result): unknown
   failed(owner: string, error: unknown, batch?: string): void
@@ -20,10 +22,47 @@ export type Runtime = {
 // 各类任务独立限流，慢判断不能占用到点约定的执行机会。只保留尚未轮到的账号顺序，
 // 每轮重查索引，绝不沿用上轮的事项、授权或判断。退出时等待已开始的任务。
 export async function runWorker(store: Store, runtime: Runtime) {
-  const { concurrency } = runtime
+  const { concurrency, delivery } = runtime
   if (!Number.isSafeInteger(concurrency) || concurrency < 1) throw Error('并发数无效')
   const clock = () => runtime.clock()
   let closing = false
+  // 交接只排账号与批次，不排正文。新联系和积压各有一组位置，慢接收端不能占用履约位置。
+  // 同进程同批次每分钟最多尝试一次。跨进程依赖接收端逐项去重。
+  const attempts = new Map<string, number>()
+  function transfers() {
+    const queue = new Set<Address>()
+    const active = new Set<Promise<void>>()
+    async function take() {
+      for (const key of queue) {
+        if (runtime.stopped?.()) break
+        queue.delete(key)
+        const id = JSON.stringify([key.owner, key.batch])
+        if (attempts.has(id)) continue
+        const now = clock()
+        attempts.set(id, Infinity)
+        try {
+          await transfer(delivery!, key, clock)
+        } catch (error) {
+          runtime.failed(key.owner, error, key.batch)
+        } finally {
+          attempts.set(id, now)
+        }
+      }
+    }
+    function add(jobs: Address[]) {
+      for (const key of jobs) queue.add(key)
+      while (queue.size && active.size < concurrency && !runtime.stopped?.()) {
+        const task = take().finally(() => {
+          active.delete(task)
+          if (queue.size) add([])
+        })
+        active.add(task)
+      }
+    }
+    return { add, active }
+  }
+  const fresh = transfers()
+  const backlog = transfers()
   function lane(
     run: (owner: string, store: Store) => Promise<Result | undefined>,
     mode: 'rescan' | 'deliver' = 'rescan',
@@ -46,24 +85,32 @@ export async function runWorker(store: Store, runtime: Runtime) {
         remaining?.delete(owner)
         // 登记请求也会保存。等本次任务释放位置，再用最后一次成功写入决定是否接续。
         let next: number | null | undefined
-        const local: Store = runtime.ready
-          ? {
-              load: (id) => store.load(id),
-              due: (...args) => store.due(...args),
-              pending: () => store.pending(),
-              outages: () => store.outages(),
-              async save(id, revision, book) {
-                const saved = await store.save(id, revision, book)
-                if (saved) next = workAt(book)
-                return saved
-              },
-            }
-          : store
+        const local: Store =
+          runtime.ready || delivery
+            ? {
+                load: (id) => store.load(id),
+                due: (...args) => store.due(...args),
+                pending: () => store.pending(),
+                outages: () => store.outages(),
+                async save(id, revision, book, batch) {
+                  const saved =
+                    delivery && batch
+                      ? await delivery.enqueue(id, revision, book, batch)
+                      : await store.save(id, revision, book)
+                  if (saved) next = workAt(book)
+                  return saved
+                },
+              }
+            : store
         let batch: string | undefined
         const task = run(owner, local)
           .then(async (result) => {
             if (!result) return
-            if (result.kind === 'contact') batch = result.batch
+            if (result.kind === 'contact') {
+              batch = result.batch
+              // 同一批只有一个出口。登记过的批次不得再送给不支持去重的旧回调。
+              if (delivery) return fresh.add([{ owner, batch }])
+            }
             await runtime.result(result)
           })
           .catch((error) =>
@@ -111,10 +158,30 @@ export async function runWorker(store: Store, runtime: Runtime) {
       return undefined
     }
   }
+  let recovering: Promise<void> | undefined
+  let polled: number | undefined
+  let failure: { error: unknown } | undefined
+  async function recover(channel: Delivery) {
+    try {
+      backlog.add(await channel.pending())
+    } catch (error) {
+      if (runtime.scanFailed) runtime.scanFailed('delivery', error)
+      else failure = { error }
+    }
+  }
   try {
     do {
       const now = clock()
-      if (now !== minute) checked.clear()
+      if (now !== minute) {
+        checked.clear()
+        for (const [key, at] of attempts) if (at < now) attempts.delete(key)
+      }
+      if (delivery && !recovering && !backlog.active.size && polled !== now) {
+        polled = now
+        recovering = recover(delivery).finally(() => {
+          recovering = undefined
+        })
+      }
       minute = now
       versions = new Map()
       const due = await scan(now, 'wake')
@@ -130,13 +197,17 @@ export async function runWorker(store: Store, runtime: Runtime) {
       if (!pending) continue
       for (const owner of due) pending.delete(owner)
       recovery.dispatch(pending)
-    } while (await runtime.next())
+    } while (!failure && (await runtime.next()))
   } finally {
     closing = true
     await Promise.all([
       ...reminders.active.values(),
       ...immediate.active.values(),
       ...recovery.active.values(),
+      recovering,
     ])
+    while (fresh.active.size || backlog.active.size)
+      await Promise.all([...fresh.active, ...backlog.active])
   }
+  if (failure) throw failure.error
 }

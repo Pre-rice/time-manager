@@ -1,0 +1,183 @@
+import { createHash } from 'node:crypto'
+import { check, contactLimit, type Contact } from './actions'
+import { contactBatches } from './contactAudit'
+import { waitingFor, type Book, type Edition } from './durable'
+import { describeAlert, matterId, submissionContactAt } from './submission'
+import { activeReminders, pendingSubmissions, sameContact } from './submissionContact'
+
+export type Address = { owner: string; batch: string }
+export type Packet = Address & { parts: { position: number; text: string }[] }
+export type Received = Address & { at: number; positions: number[]; digest: string }
+export type DeliveryState = Edition & {
+  queuedRevision: number
+  seen: boolean
+  received: Received[]
+}
+
+// 仅适用于能核对每次接收、按账号与批次内分项去重的接收端。缺少记录不能解释为未收到。
+// enqueue 与业务存档同写。accept 原子核对待办、业务版本、未读、本分钟和已有记录，
+// 追加本次实际接收的分项。finish 核对完整记录再结清，不能以调用成功代替接收记录。
+export type Delivery = {
+  enqueue(owner: string, revision: number, book: Book, batch: string): Promise<boolean>
+  pending(): Promise<Address[]>
+  load(key: Address): Promise<DeliveryState | undefined>
+  accept(packet: Packet, revision: number, minute: number, previous: Received[]): Promise<boolean>
+  finish(key: Address, revision: number, receipts: Received[]): Promise<boolean>
+}
+
+export function receiptFor({ owner, batch, parts }: Packet, at: number): Received {
+  const positions = parts.map((p) => p.position)
+  const digest = createHash('sha256')
+    .update(JSON.stringify([owner, batch, at, parts.map((p) => [p.position, p.text])]))
+    .digest('hex')
+  return { owner, batch, at, positions, digest }
+}
+
+// 延迟后只允许仍能独立核实的分项。新提醒接管了同一作业时，不再交出前一版。
+function eligibility(state: DeliveryState, now: number) {
+  const { book, revision, queuedRevision } = state
+  const { facts, prefs } = book
+  const unchanged = revision === queuedRevision
+  if (state.seen || !prefs.allowed) return () => '关闭' as const
+  const quiet = (facts.quietUntil ?? now) > now
+  const held = new Set(pendingSubmissions(book, waitingFor(book)))
+  const active = activeReminders(book, now)
+  const list = book.schoolList?.complete
+  const rows = new Map(list?.entries.map((e) => [matterId(e), e]))
+  const items = new Map(facts.matters.map((m) => [m.id, m]))
+  const latest = new Map<string, number>()
+  book.state.contacts.forEach((c, i) => {
+    if (c.alert && c.subjects[0]) latest.set(c.subjects[0].id, i + 1)
+  })
+  return ({ contact: c, position }: { contact: Contact; position: number }) => {
+    const id = c.subjects[0]?.id
+    const item = id && items.get(id)
+    const s = item && item.submission
+    const row = id && rows.get(id)
+    // 同期或更晚读到的清单只可拦下旧提醒。最早时限相同也不代表应交和关门时间都相同。
+    if (
+      c.alert &&
+      row &&
+      s &&
+      (s.checked === null || s.checked <= list!.ended) &&
+      (row.submitted !== false ||
+        row.title !== item.title ||
+        row.due !== s.due ||
+        row.lock !== s.lock)
+    )
+      return '关闭'
+    if (unchanged && now === c.at && !quiet) return '交出'
+    // 跨时段不重放邀请、通知或资料。询问还须在原窗口内，且其间没有新交代。
+    if (!id || c.subjects.length !== 1) return '关闭'
+    if (c.checkIn)
+      return unchanged && now < (c.checkInEnd ?? c.at) && !contactLimit(facts, [id], now)
+        ? '交出'
+        : '关闭'
+    if (!c.alert || c.basis?.kind !== 'submission' || !item || !s || latest.get(id) !== position)
+      return '关闭'
+    const { target } = c.basis
+    if (
+      target.matterId !== id ||
+      !active?.some((t) => sameContact(t, target)) ||
+      position <= (book.alertResets?.[id] ?? 0)
+    )
+      return '关闭'
+    if (
+      s.submitted ||
+      s.unavailable ||
+      s.checked === null ||
+      item.due === null ||
+      facts.progress?.some((p) => p.matterId === id && p.status === 'submitted') ||
+      s.alert?.key !== c.alert ||
+      s.alert.timeZone !== prefs.timeZone
+    )
+      return '关闭'
+    // 只恢复仍可完整独立表述的原文，不能让依赖同批排期说明的半句单独送出。
+    const prior = book.state.contacts
+      .slice(0, position - 1)
+      .findLast((p) => p.alert && p.subjects[0]?.id === id)
+    if (
+      describeAlert(item, {
+        fresh: prior?.alert !== c.alert,
+        included: false,
+        remind: !!c.reminded,
+      }) !== c.text
+    )
+      return '关闭'
+    // 永久停联已从 activeReminders 排除。未判断完的交代和有期限的暂停不能结清其余分项。
+    if (quiet || held.has(id) || (submissionContactAt(facts, id) ?? Infinity) > now) return '等候'
+    return contactLimit(facts, [id], now) ? '关闭' : '交出'
+  }
+}
+
+// 先逐份核实接收记录，再考虑其余分项。一次尝试最多成功交出一次，后续只对账。
+export async function transfer(delivery: Delivery, key: Address, clock: () => number) {
+  let accepted: string | undefined
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const state = await delivery.load(key)
+    if (!state) return
+    const { book, revision, queuedRevision, received } = state
+    const now = clock()
+    if (
+      book.facts.owner !== key.owner ||
+      !Number.isSafeInteger(now) ||
+      !Number.isSafeInteger(queuedRevision) ||
+      queuedRevision > revision ||
+      queuedRevision < 1
+    )
+      throw Error('交接账号、版本或时间不符')
+    check(book.state, book.facts, now)
+    const entries = contactBatches(book.state).groups.get(key.batch)
+    const at = entries?.[0]?.contact.at
+    if (
+      !entries ||
+      at === undefined ||
+      !Number.isSafeInteger(at) ||
+      at > now ||
+      entries.some((e) => e.contact.at !== at)
+    )
+      throw Error('无法核实待交接批次')
+    const packet = (parts: typeof entries): Packet => ({
+      ...key,
+      parts: parts.map(({ contact, position }) => ({ position, text: contact.text })),
+    })
+    if (!Array.isArray(received)) throw Error('无法确认接收端记录')
+    const sent = new Set<number>()
+    let last = at
+    for (const receipt of received) {
+      const original = entries.filter((e) => receipt.positions.includes(e.position))
+      if (
+        !original.length ||
+        receipt.owner !== key.owner ||
+        receipt.batch !== key.batch ||
+        !Number.isSafeInteger(receipt.at) ||
+        receipt.at < last ||
+        receipt.at > now ||
+        receipt.positions.length !== original.length ||
+        receipt.positions.some((p, i) => p !== original[i]!.position || sent.has(p)) ||
+        receiptFor(packet(original), receipt.at).digest !== receipt.digest
+      )
+        throw Error('接收记录与原批次不符')
+      last = receipt.at
+      for (const p of receipt.positions) sent.add(p)
+    }
+    if (accepted && !received.some((r) => r.digest === accepted)) throw Error('无法确认接收端记录')
+    const decide = eligibility(state, now)
+    let waiting = false
+    const parts = entries.filter((entry) => {
+      if (sent.has(entry.position)) return false
+      const decision = decide(entry)
+      if (decision === '等候') waiting = true
+      return decision === '交出'
+    })
+    if (!parts.length) {
+      if (waiting || (await delivery.finish(key, revision, received))) return
+      continue
+    }
+    if (accepted) return
+    const outgoing = packet(parts)
+    if (await delivery.accept(outgoing, revision, now, received))
+      accepted = receiptFor(outgoing, now).digest
+  }
+  throw Error('交接尚未核实，保留待处理批次')
+}

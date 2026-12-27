@@ -192,7 +192,8 @@ export type Edition = { revision: number; book: Book }
 // 一次条件写入同时保存交代、唤醒和回执。模型调用期间不持有数据库锁。
 export type Store = {
   load(owner: string): Promise<Edition>
-  save(owner: string, revision: number, book: Book): Promise<boolean>
+  // 只有产生新主动联系的那次写入才带批次。可靠交接入口用它与业务快照原子登记。
+  save(owner: string, revision: number, book: Book, batch?: string): Promise<boolean>
   due(now: number, scope?: 'wake' | 'work', versions?: Map<string, number>): Promise<string[]>
   pending(): Promise<string[]>
   outages(): Promise<{ owner: string; service: string }[]>
@@ -2001,7 +2002,7 @@ async function runWake(
     const { state } = deliver(book, { ...book.state, version: book.facts.version }, book.facts, at)
     const message = contactBatch(owner, state.contacts.slice(book.state.contacts.length))
     book.state.contacts = state.contacts
-    return (await store.save(owner, revision, book)) ? message : undefined
+    return (await store.save(owner, revision, book, message?.batch)) ? message : undefined
   }
   const check = nextCheck(book, book.school?.asOf ?? now)
   const signal = pendingSignal(book)
@@ -2108,7 +2109,12 @@ async function runWake(
   book.state = state
   overview?.finish(state, at, message?.text)
   schedule(book, at)
-  const saved = await store.save(owner, claimed ?? overview?.revision ?? revision, book)
+  const saved = await store.save(
+    owner,
+    claimed ?? overview?.revision ?? revision,
+    book,
+    message?.batch,
+  )
   if (saved) return message
   // 在途回顾可能恰在约定起点交卷。只重读一次，重新核对本人此刻的授权和联系记录。
   if (mode === 'due' && retries)

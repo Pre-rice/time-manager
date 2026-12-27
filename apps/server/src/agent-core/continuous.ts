@@ -1,4 +1,5 @@
 import type { Store } from './durable'
+import type { Delivery } from './delivery'
 import { runWorker, type Runtime } from './scanner'
 import { serviceReady, type RecoveryStatus } from './worker'
 
@@ -9,7 +10,8 @@ type Cancellable<F> = F extends (...args: infer A) => infer R
 
 type Options = Pick<Runtime, 'concurrency' | 'failed'> & {
   result: Cancellable<Runtime['result']>
-  scanFailed(scope: 'wake' | 'work' | 'outages', error: unknown): void
+  scanFailed(scope: 'wake' | 'work' | 'outages' | 'delivery', error: unknown): void
+  delivery?: { [K in keyof Delivery]: K extends 'enqueue' ? Delivery[K] : Cancellable<Delivery[K]> }
   services(owner: string): { [K in keyof Services]: Cancellable<Services[K]> }
   // 只读可信监测状态，不调用模型、不发送收件内容。没有监测端时沿用原来的恢复通知。
   status?(owner: string, service: string, signal: AbortSignal): Promise<RecoveryStatus | null>
@@ -96,8 +98,18 @@ export function startWorker(store: Store, options: Options) {
   const stoppedNow = () => stopped
   let checkedAt: number | undefined
   let checking: Promise<void> | undefined
+  const { delivery, ...base } = options
   const done = runWorker(store, {
-    ...options,
+    ...base,
+    ...(delivery && {
+      delivery: {
+        enqueue: delivery.enqueue,
+        pending: bounded(delivery.pending, timeout),
+        load: bounded(delivery.load, timeout),
+        accept: bounded(delivery.accept, timeout),
+        finish: bounded(delivery.finish, timeout),
+      },
+    }),
     clock,
     // 交接失败也可能已经送出。给观察端批次号用于核对，不能借超时自动重发。
     result: bounded(
@@ -119,8 +131,10 @@ export function startWorker(store: Store, options: Options) {
     ready: notify,
     scanFailed(scope, error) {
       // 本轮查询失败后只按时钟再查。并发写入和重复通知不能压垮尚未恢复的存储。
-      cooling = true
-      pending = false
+      if (scope !== 'delivery') {
+        cooling = true
+        pending = false
+      }
       options.scanFailed(scope, error)
     },
     stopped: stoppedNow,

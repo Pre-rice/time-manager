@@ -18,6 +18,33 @@ const responses = {
 }
 type Topic = keyof typeof responses
 
+it('恢复索引读取失败且未设置观察端，正常履约后仍向调用方报告', async () => {
+  const store = memory()
+  await receive(store, message, monday, async () => accept)
+  const error = Error('无法确认待交接清单')
+  const enqueue = vi.fn(store.save)
+  await expect(
+    runWorker(store, {
+      clock: () => evening,
+      concurrency: 1,
+      services: () => ({ ask: async () => accept }),
+      next: async () => false,
+      result: vi.fn(),
+      failed: vi.fn(),
+      delivery: {
+        enqueue,
+        pending: async () => {
+          throw error
+        },
+        load: async () => undefined,
+        accept: vi.fn(),
+        finish: vi.fn(),
+      },
+    }),
+  ).rejects.toBe(error)
+  expect(enqueue).toHaveBeenCalledOnce()
+})
+
 async function interrupted(topic: Topic) {
   const b = courses()
   b.facts.matters.push({ id: 'art', title: '插画练习', due: null, done: false, remaining: null })

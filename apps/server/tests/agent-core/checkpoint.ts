@@ -2,6 +2,7 @@ import { and, eq, lte, sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { integer, jsonb, pgTable, text, timestamp } from 'drizzle-orm/pg-core'
 import pg from 'pg'
+import { receiptFor, type Delivery, type Received } from '../../src/agent-core/delivery'
 import type { ContactStore } from '../../src/agent-core/contactInbox'
 import { wakeAt, type Store, type Book } from '../../src/agent-core/durable'
 import { waitingServices, workAt, type RecoveryStatus } from '../../src/agent-core/worker'
@@ -24,6 +25,9 @@ export function checkpoint(name: string) {
     outages: text('outages').array().notNull(),
     monitor: jsonb('monitor').$type<RecoveryStatus>(),
     seen: jsonb('seen').$type<Record<string, number>>().notNull().default({}),
+    outbox: jsonb('outbox').$type<Record<string, number>>().notNull().default({}),
+    received: jsonb('received').$type<Record<string, Received[]>>().notNull().default({}),
+    confirmed: jsonb('confirmed').$type<Record<string, Received[]>>().notNull().default({}),
     book: jsonb('book').$type<Book>().notNull(),
   })
   const pool = new pg.Pool({ connectionString: url, max: 2 })
@@ -36,6 +40,22 @@ export function checkpoint(name: string) {
       outages: waitingServices(book),
     }
   }
+  async function save(owner: string, revision: number, book: Book, batch?: string) {
+    if (owner !== book.facts.owner || owner !== book.state.owner) throw new Error('账号不符')
+    const rows = await db
+      .update(table)
+      .set({
+        revision: revision + 1,
+        book,
+        ...schedule(book),
+        ...(batch && {
+          outbox: sql`${table.outbox} || jsonb_build_object(${batch}::text, ${revision + 1}::integer)`,
+        }),
+      })
+      .where(and(eq(table.owner, owner), eq(table.revision, revision)))
+      .returning({ owner: table.owner })
+    return rows.length === 1
+  }
   const store: Store = {
     async load(owner) {
       const [row] = await db
@@ -45,19 +65,7 @@ export function checkpoint(name: string) {
       if (!row) throw new Error('未找到账号记录')
       return row
     },
-    async save(owner, revision, book) {
-      if (owner !== book.facts.owner || owner !== book.state.owner) throw new Error('账号不符')
-      const rows = await db
-        .update(table)
-        .set({
-          revision: revision + 1,
-          book,
-          ...schedule(book),
-        })
-        .where(and(eq(table.owner, owner), eq(table.revision, revision)))
-        .returning({ owner: table.owner })
-      return rows.length === 1
-    },
+    save: (owner, revision, book) => save(owner, revision, book),
     async due(now, scope, versions) {
       const rows = await db
         .select({ owner: table.owner, revision: table.revision })
@@ -100,7 +108,81 @@ export function checkpoint(name: string) {
       return row?.at
     },
   }
+  // 三份记录独立提交。实验接收端与发送端共用隔离库，可以在接收时核对最新版本。
+  const records = (batch: string) => sql`coalesce(${table.received} -> ${batch}::text, '[]'::jsonb)`
+  function delivery(clock: () => number): Delivery {
+    return {
+      enqueue: save,
+      pending() {
+        return db
+          .select({ owner: table.owner, batch: sql<string>`jsonb_object_keys(${table.outbox})` })
+          .from(table)
+          .where(sql`${table.outbox} <> '{}'::jsonb`)
+      },
+      async load({ owner, batch }) {
+        const [row] = await db
+          .select({
+            book: table.book,
+            revision: table.revision,
+            queuedRevision: sql<number>`${table.outbox} -> ${batch}::text`,
+            seen: sql<boolean>`${table.seen} ? ${batch}`,
+            received: records(batch).mapWith((r: Received[]) => r),
+          })
+          .from(table)
+          .where(and(eq(table.owner, owner), sql`${table.outbox} ? ${batch}`))
+        return row
+      },
+      async accept(packet, revision, minute, previous) {
+        const { owner, batch } = packet
+        const at = clock()
+        if (at !== minute) return false
+        const record = receiptFor(packet, at)
+        const all = [...previous, record]
+        const positions = all.flatMap((r) => r.positions)
+        if (!record.positions.length || positions.length !== new Set(positions).size) return false
+        const rows = await db
+          .update(table)
+          .set({ received: sql`${table.received} || ${JSON.stringify({ [batch]: all })}::jsonb` })
+          .where(
+            and(
+              eq(table.owner, owner),
+              eq(table.revision, revision),
+              sql`${table.outbox} ? ${batch} and not (${table.seen} ? ${batch})`,
+              sql`${records(batch)} = ${JSON.stringify(previous)}::jsonb`,
+            ),
+          )
+          .returning({ owner: table.owner })
+        return rows.length === 1
+      },
+      async finish({ owner, batch }, revision, receipt) {
+        const rows = await db
+          .update(table)
+          .set({
+            outbox: sql`${table.outbox} - ${batch}::text`,
+            confirmed: sql`${table.confirmed} || ${JSON.stringify({ [batch]: receipt })}::jsonb`,
+          })
+          .where(
+            and(
+              eq(table.owner, owner),
+              eq(table.revision, revision),
+              sql`${table.outbox} ? ${batch}`,
+              sql`${records(batch)} = ${JSON.stringify(receipt)}::jsonb`,
+            ),
+          )
+          .returning({ owner: table.owner })
+        return rows.length === 1
+      },
+    }
+  }
   return {
+    delivery,
+    async log(owner: string) {
+      const [row] = await db
+        .select({ received: table.received, confirmed: table.confirmed, outbox: table.outbox })
+        .from(table)
+        .where(eq(table.owner, owner))
+      return row!
+    },
     contacts,
     pool,
     table,

@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { startWorker } from '../../src/agent-core/continuous'
+import { receiptFor, type Address, type Received } from '../../src/agent-core/delivery'
 import { receive, type Store } from '../../src/agent-core/durable'
 import { ModelUnavailable } from '../../src/agent-core/responsibilities'
 import { work } from '../../src/agent-core/worker'
@@ -60,6 +61,106 @@ it.each(['拒绝', '超时', '完成'])(
     expect(opts.result).toHaveBeenCalledOnce()
   },
 )
+
+it('交接索引卡住不耽误到点询问，接收超时后只在下一分钟核实记录', async () => {
+  const s = memory()
+  await receive(s, message, monday, async () => accept)
+  at(evening * 60000)
+  const opts = options()
+  let key: Address
+  let revision = 0
+  const received: Received[] = []
+  const pending = vi
+    .fn(async (_signal: AbortSignal) => [key])
+    .mockImplementationOnce(() => new Promise(() => {}))
+  const load = vi.fn(async () => ({
+    ...(await s.load(owner)),
+    queuedRevision: revision,
+    seen: false,
+    received: [...received],
+  }))
+  const finish = vi.fn(async () => true)
+  let response: AbortSignal | undefined
+  const worker = startWorker(s, {
+    ...opts,
+    delivery: {
+      pending,
+      load,
+      finish,
+      async enqueue(id, expected, book, batch) {
+        key = { owner: id, batch }
+        revision = expected + 1
+        return s.save(id, expected, book)
+      },
+      async accept(packet, _revision, minute, _previous, signal) {
+        received.push(receiptFor(packet, minute))
+        response = signal
+        return new Promise<boolean>(() => {})
+      },
+    },
+  })
+  await vi.advanceTimersByTimeAsync(1)
+  expect(received).toMatchObject([{ owner, at: evening, positions: [1] }])
+  await vi.advanceTimersByTimeAsync(opts.timeoutMs)
+  expect(pending.mock.calls[0]![0].aborted).toBe(true)
+  expect(response?.aborted).toBe(true)
+  expect(opts.scanFailed).toHaveBeenCalledExactlyOnceWith('delivery', Error('后台服务响应超时'))
+  expect(opts.failed).toHaveBeenCalledExactlyOnceWith(
+    owner,
+    Error('后台服务响应超时'),
+    received[0]!.batch,
+  )
+  for (let i = 0; i < 5; i++) {
+    worker.notify()
+    await vi.advanceTimersByTimeAsync(5)
+  }
+  expect(pending).toHaveBeenCalledOnce()
+  expect(load).toHaveBeenCalledOnce()
+  expect(finish).not.toHaveBeenCalled()
+  await vi.advanceTimersByTimeAsync(30000)
+  await worker.stop()
+  expect(pending).toHaveBeenCalledTimes(2)
+  expect(load).toHaveBeenCalledTimes(2)
+  expect(finish).toHaveBeenCalledExactlyOnceWith(key!, revision, received, expect.any(AbortSignal))
+  expect(received).toHaveLength(1)
+  expect(opts.result).not.toHaveBeenCalled()
+})
+
+it('新交接和旧批次都卡住，其余账号仍按原分钟逐个登记，停机只等待在途任务', async () => {
+  const all: Record<string, Store> = {}
+  for (let i = 0; i < 8; i++) {
+    const id = 'student-' + i
+    all[id] = memory(fresh(id))
+    await receive(all[id], { ...message, owner: id }, monday, async () => accept)
+  }
+  const store = accounts(all)
+  at(evening * 60000)
+  const opts = options()
+  const enqueue = vi.fn(store.save)
+  const load = vi.fn(
+    async (_key: Address, _signal: AbortSignal) => new Promise<undefined>(() => {}),
+  )
+  const worker = startWorker(store, {
+    ...opts,
+    delivery: {
+      pending: async () => [{ owner: 'other', batch: 'prior' }],
+      enqueue,
+      load,
+      accept: vi.fn(),
+      finish: vi.fn(),
+    },
+  })
+  await vi.advanceTimersByTimeAsync(500)
+  expect(enqueue.mock.calls.map(([id]) => id).sort()).toEqual(Object.keys(all).sort())
+  expect(load).toHaveBeenCalledTimes(2)
+  expect(load.mock.calls[0]![0].batch).toBe('prior')
+  const done = worker.stop()
+  await vi.advanceTimersByTimeAsync(opts.timeoutMs)
+  await done
+  expect(load).toHaveBeenCalledTimes(2)
+  expect(opts.failed).toHaveBeenCalledTimes(2)
+  expect(opts.result).not.toHaveBeenCalled()
+})
 
 function accounts(all: Record<string, Store>): Store {
   return {

@@ -12,8 +12,10 @@ import type { Ask } from '../../src/agent-core/agreements'
 import type { Query } from '../../src/agent-core/evidence'
 
 // 在新进程里只有数据库和当前时间。不得把原来的账号、定时器或消息内容传给工作进程。
-const { pool, store, status } = checkpoint(process.argv[2]!)
+const { pool, store, status, delivery } = checkpoint(process.argv[2]!)
 const now = Number(process.argv[3])
+const mode = process.argv[4]!
+const reliable = ['exitQueued', 'exitReceived', 'exitConfirmed', 'reliable'].includes(mode)
 async function scan() {
   const events: string[] = []
   const errors: unknown[] = []
@@ -25,7 +27,28 @@ async function scan() {
       return saved
     }
   }
+  const channel = delivery(() => now)
+  // 模拟写入已经提交，但调用方连返回值也没拿到就消失。
+  if (reliable) {
+    const { enqueue, accept, finish } = channel
+    channel.enqueue = async (...args) => {
+      const saved = await enqueue(...args)
+      if (saved && mode === 'exitQueued') process.exit(0)
+      return saved
+    }
+    channel.accept = async (...args) => {
+      const accepted = await accept(...args)
+      if (accepted && mode === 'exitReceived') process.exit(0)
+      return accepted
+    }
+    channel.finish = async (...args) => {
+      const saved = await finish(...args)
+      if (saved && mode === 'exitConfirmed') process.exit(0)
+      return saved
+    }
+  }
   await runWorker(store, {
+    ...(reliable && { delivery: channel }),
     clock: () => now,
     next: async () => false,
     concurrency: 2,
@@ -149,7 +172,7 @@ try {
         await pool.query("select pg_notify($1, '')", [process.argv[2]])
     }
     console.log('[]')
-  } else if (['scan', 'exit', 'exitAfterSave'].includes(process.argv[4]!)) await scan()
+  } else if (reliable || ['scan', 'exit', 'exitAfterSave'].includes(mode)) await scan()
   else await replay()
 } finally {
   await pool.end()

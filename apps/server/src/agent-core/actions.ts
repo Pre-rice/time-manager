@@ -134,6 +134,7 @@ export type Contact = {
   invitation?: string
   checkIn?: string
   checkInTopic?: CheckIn['topic']
+  checkInEnd?: number
   alert?: string
   reminded?: boolean
   rescheduled?: true
@@ -749,6 +750,7 @@ function renderPart(
       at: now,
       checkIn: q.id,
       checkInTopic: q.topic,
+      checkInEnd: q.end,
       subjects: subjects(facts, [q.matterId]),
       text: checkInText(q, title),
     }
