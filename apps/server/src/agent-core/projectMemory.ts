@@ -8,12 +8,24 @@ export type ProjectMemory = {
   conversation: string
   id: string
   through: number
-  selected: string[]
+  reviewing?: true
+  selected: (string | { id: string; part: [number, number] })[]
   digest: string
   followReplies: boolean
 }
 
-type Line = { id: string; at: number; text: string; invitation?: string; step?: string }
+type Line = {
+  id: string
+  at: number
+  text: string
+  invitation?: string
+  step?: string
+  part?: [number, number]
+}
+
+function selectedText(line: Line) {
+  return line.part ? line.text.slice(...line.part) : line.text
+}
 const limit = 12
 
 function excerpt(
@@ -65,11 +77,11 @@ function canUse(book: Book, goal: string) {
   )
 }
 
-function fits(lines: Line[]) {
+function fits(lines: Line[], reviewing = false) {
   return (
-    lines.length > 0 &&
+    (reviewing || lines.length > 0) &&
     lines.length <= limit &&
-    lines.reduce((n, l) => n + l.text.length, 0) <= 2400
+    lines.reduce((n, l) => n + selectedText(l).length, 0) <= 2400
   )
 }
 
@@ -80,20 +92,40 @@ function collect(book: Book, saved: ProjectMemory, now: number) {
   for (let i = 0; i < through; i++) {
     const r = book.receipts[i]
     if (!r) return
-    if (!selected.includes(r.turn.id)) continue
+    const choice = selected.find((c) => (typeof c === 'string' ? c : c.id) === r.turn.id)
+    if (choice === undefined) continue
     const line = excerpt(book, goal, conversation, r, now)
     if (!line) return
+    if (typeof choice !== 'string') {
+      if (!Array.isArray(choice.part) || choice.part.length !== 2) return
+      const [start, end] = choice.part
+      if (
+        !Number.isSafeInteger(start) ||
+        !Number.isSafeInteger(end) ||
+        start < 0 ||
+        start >= end ||
+        end > line.text.length
+      )
+        return
+      line.part = choice.part
+    }
     replies.push(line)
   }
-  if (!fits(replies) || digest(book, goal, conversation, replies) !== saved.digest) return
+  // 复核过程中可以整批都不留。哪怕只剩一条直接回复，也要等本人看完才能重启跟随。
+  if (!fits(replies, saved.reviewing) || digest(book, goal, conversation, replies) !== saved.digest)
+    return
   for (let i = through; i < book.receipts.length; i++) {
     const r = book.receipts[i]!
     if (r.turn.focus !== goal && r.matterId !== goal) continue
-    const line = saved.followReplies ? excerpt(book, goal, conversation, r, now) : undefined
-    if (!line?.invitation) return { replies, paused: 'review' as const, ref: null }
-    if (!fits([...replies, line])) return { replies, paused: 'limit' as const, ref: null }
+    const line =
+      saved.followReplies && !saved.reviewing
+        ? excerpt(book, goal, conversation, r, now)
+        : undefined
+    if (!line?.invitation) return { replies, paused: 'review' as const, ref: null, from: i }
+    if (!fits([...replies, line])) return { replies, paused: 'limit' as const, ref: null, from: i }
     replies.push(line)
   }
+  if (saved.reviewing) return
   const ref = 'project:' + saved.id + '.' + digest(book, goal, conversation, replies)
   return { replies, paused: null, ref }
 }
@@ -103,7 +135,13 @@ export function projectMemory(book: Book, goal: string, now: number) {
   if (!saved || !canUse(book, goal)) return
   const data = collect(book, saved, now)
   if (!data?.ref) return
-  return { ref: data.ref, replies: data.replies, step: data.replies.at(-1)?.step }
+  const replies = data.replies.map((line) => ({
+    at: line.at,
+    text: selectedText(line),
+    ...(line.step && { step: line.step }),
+    ...(line.part && { excerpt: true as const }),
+  }))
+  return { ref: data.ref, replies, step: replies.at(-1)?.step }
 }
 
 function preview({ book, revision }: Edition, goal: string, conversation: string, now: number) {
@@ -111,10 +149,28 @@ function preview({ book, revision }: Edition, goal: string, conversation: string
   const saved = book.projectMemories?.find((m) => m.goal === goal)
   if (saved && saved.conversation !== conversation) return
   const data = saved && collect(book, saved, now)
-  const selected = data?.replies.map((r) => r.id) ?? []
-  const lines = book.receipts.flatMap((r) => excerpt(book, goal, conversation, r, now) ?? [])
-  return {
+  const selected = new Map(data?.replies.map((r) => [r.id, r]))
+  // 从第一句尚未核对的话接起。只给最近十二句会把中间的改口跳过去。
+  const lines: Line[] = []
+  let through = book.receipts.length
+  const pending: string[] = []
+  let outside = false
+  for (const [i, r] of book.receipts.entries()) {
+    const line = selected.get(r.turn.id) ?? excerpt(book, goal, conversation, r, now)
+    if (data?.paused && i >= data.from && (r.turn.focus === goal || r.matterId === goal)) {
+      if (!line) outside = true
+      else if (pending.length === limit) {
+        through = i
+        break
+      } else pending.push(line.id)
+    }
+    if (line) lines.push(line)
+  }
+  const view = {
     owner: book.facts.owner,
+    more: through < book.receipts.length,
+    outside,
+    pending,
     revision,
     goal,
     conversation,
@@ -123,9 +179,10 @@ function preview({ book, revision }: Edition, goal: string, conversation: string
     paused: saved && !data ? 'source' : (data?.paused ?? null),
     resume: canUse(book, goal) ? (data?.ref ?? null) : null,
     lines: lines
-      .filter((l, i) => i >= lines.length - limit || selected.includes(l.id))
-      .map((l) => ({ ...l, selected: selected.includes(l.id) })),
+      .filter((l, i) => i >= lines.length - limit || selected.has(l.id))
+      .map((l) => ({ ...l, selected: selected.has(l.id) })),
   }
+  return { view, through }
 }
 
 export async function reviewProjectMemory(
@@ -135,45 +192,114 @@ export async function reviewProjectMemory(
   conversation: string,
   now: number,
 ) {
-  return preview(await read(store, owner, now), goal, conversation, now)
+  return preview(await read(store, owner, now), goal, conversation, now)?.view
 }
 
-type View = NonNullable<ReturnType<typeof preview>>
+type View = NonNullable<ReturnType<typeof preview>>['view']
 
 // 修改和清除只影响接下来的讨论，不撤销已经答应的约定。关闭助理后仍能清掉引用。
 export async function editProjectMemory(
   store: Store,
   owner: string,
   view: View,
-  choice: { selected: string[]; followReplies?: boolean } | null,
+  choice: { selected: string[]; followReplies?: boolean; skipOutside?: boolean } | null,
   now: number,
 ) {
   const edition = await read(store, owner, now)
   const { book, revision } = edition
   const { goal, conversation } = view
-  const current = preview(edition, goal, conversation, now)
-  if (!current || !isDeepStrictEqual(current, view)) return false
-  const rest = (book.projectMemories ?? []).filter((m) => m.goal !== goal)
+  const page = preview(edition, goal, conversation, now)
+  if (!page || !isDeepStrictEqual(page.view, view)) return false
+  const current = page.view
+  let lines: Line[] = []
   if (choice === null) {
     if (!current.saved) return false
   } else {
-    if (!canUse(book, goal) || !Array.isArray(choice.selected)) return false
-    const lines: Line[] = current.lines
+    if (
+      !canUse(book, goal) ||
+      !Array.isArray(choice.selected) ||
+      (current.outside && choice.skipOutside !== true)
+    )
+      return false
+    lines = current.lines
       .filter((l) => choice.selected.includes(l.id))
       .map(({ selected: _, ...l }) => l)
-    if (!fits(lines) || lines.length !== choice.selected.length) return false
+    if (lines.length !== choice.selected.length || !fits(lines, current.more)) return false
+  }
+  saveSelection(
+    book,
+    goal,
+    conversation,
+    lines,
+    choice?.followReplies === true,
+    choice ? page.through : book.receipts.length,
+  )
+  return store.save(owner, revision, book)
+}
+
+function saveSelection(
+  book: Book,
+  goal: string,
+  conversation: string,
+  lines: Line[],
+  followReplies: boolean,
+  through: number,
+) {
+  const rest = (book.projectMemories ?? []).filter((m) => m.goal !== goal)
+  if (lines.length || through < book.receipts.length) {
     rest.push({
       id: randomUUID(),
       goal,
       conversation,
-      through: book.receipts.length,
-      selected: lines.map((l) => l.id),
+      through,
+      ...(through < book.receipts.length && { reviewing: true as const }),
+      selected: lines.map(({ id, part }) => (part ? { id, part } : id)),
       digest: digest(book, goal, conversation, lines),
-      followReplies: choice.followReplies === true,
+      followReplies,
     })
   }
   if (rest.length) book.projectMemories = rest
   else delete book.projectMemories
   if (book.stepDrafts) book.stepDrafts = book.stepDrafts.filter((d) => d.goal !== goal || !d.resume)
-  return store.save(owner, revision, book)
+}
+
+// 本人撤去所引原话或选留其中一段。只记位置，整条来源仍参与校验。
+export function reviseCitation(
+  book: Book,
+  goal: string,
+  ref: string,
+  position: number,
+  keep: string | null,
+  now: number,
+) {
+  const saved = book.projectMemories?.find((m) => m.goal === goal)
+  if (!saved || !canUse(book, goal)) return false
+  const memory = collect(book, saved, now)
+  if (
+    !memory?.ref ||
+    memory.ref !== ref ||
+    !Number.isSafeInteger(position) ||
+    !memory.replies[position - 1]
+  )
+    return false
+  if (keep === null) memory.replies.splice(position - 1, 1)
+  else {
+    const line = memory.replies[position - 1]!
+    const text = selectedText(line)
+    if (typeof keep !== 'string' || !keep.trim() || keep === text || /\p{Surrogate}/u.test(keep))
+      return false
+    const index = text.indexOf(keep)
+    if (index === -1 || index !== text.lastIndexOf(keep)) return false
+    const start = (line.part?.[0] ?? 0) + index
+    line.part = [start, start + keep.length]
+  }
+  saveSelection(
+    book,
+    goal,
+    saved.conversation,
+    memory.replies,
+    saved.followReplies,
+    book.receipts.length,
+  )
+  return true
 }

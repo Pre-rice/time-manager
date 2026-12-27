@@ -1,6 +1,10 @@
 import { expect, it, vi } from 'vitest'
 import { editProjectMemory, reviewProjectMemory } from '../../src/agent-core/projectMemory'
-import { answerProjectStep, reviewProjectOffer } from '../../src/agent-core/projectDiscussion'
+import {
+  answerProjectStep,
+  reviseProjectBasis,
+  reviewProjectOffer,
+} from '../../src/agent-core/projectDiscussion'
 import { reviewProjectQuestion, suggestProjectStep } from '../../src/agent-core/projectSuggestion'
 import { receiveByResponsibility, schedule, type Store } from '../../src/agent-core/durable'
 import { editInitiative, reviewInitiative } from '../../src/agent-core/timingReview'
@@ -135,6 +139,7 @@ it('一周内两人各推进两个项目，四次整段确认，六次商量都�
         kind: '本人原话',
         text: lines[g]![2],
         at: at(order.indexOf(g) + 2, 19, 3),
+        memory: { ref: resume, position: 3, clears: false },
       })
       expect(
         await answerProjectStep(
@@ -214,6 +219,96 @@ it('一周内两人各推进两个项目，四次整段确认，六次商量都�
     ])
   }
   expect([selections, discussions]).toEqual([4, 6])
+})
+
+it.each(['普通更正', '直接回复'])(
+  '跨月积压中间的%s不能被最后十二句盖住，逐批复核以前不可沿用',
+  async (mode) => {
+    const { s, resume } = await setup(true)
+    const old = '收尾用天台夜景。'
+    const correction = '不能上天台了，改用日出。'
+    const now = at(34, 15)
+    for (let i = 3; i <= 28; i++) {
+      await say(
+        s,
+        owner,
+        goal,
+        String(i),
+        i === 3 ? old : i === 15 ? correction : '进度' + i + '。',
+        at(i + 1, 14),
+        i !== 15 || mode === '直接回复',
+      )
+    }
+    const page = (store: Store) => reviewProjectMemory(store, owner, goal, conversation, now)
+    const first = (await page(s))!
+    expect(first.lines.find((l) => l.id === '15')?.text).toBe(correction)
+    expect(first.lines.length).toBeLessThanOrEqual(24)
+    expect(first.lines.some((l) => l.id === '28')).toBe(false)
+    expect(first.more).toBe(true)
+    expect(first.pending).toContain('15')
+    const chosen = { selected: ['1', '15'], followReplies: true }
+    expect(
+      await editProjectMemory(s, owner, first, { ...chosen, selected: ['1', '28'] }, now),
+    ).toBe(false)
+    expect(await editProjectMemory(s, owner, first, chosen, now)).toBe(true)
+    const restarted = memory(JSON.parse(JSON.stringify((await s.load(owner)).book)))
+    const last = (await page(restarted))!
+    expect(last).toMatchObject({ more: false, paused: 'review', resume: null })
+    expect(last.lines.filter((l) => l.selected).map((l) => l.id)).toEqual(['1', '15'])
+    expect(last.lines.find((l) => l.id === '28')?.text).toBe('进度28。')
+    expect(last.pending).toEqual(['26', '27', '28'])
+    expect(await editProjectMemory(restarted, owner, first, chosen, now)).toBe(false)
+    const next = { ...request, until: now + 120 }
+    const model = vi.fn(async (_: string, input: string) => {
+      expect(JSON.parse(input).本人原话).toEqual([rule, correction, '进度28。', request.text])
+      return { kind: 'quiet' }
+    })
+    expect((await suggestProjectStep(restarted, { ...next, resume }, now, model)).kind).toBe(
+      'stale',
+    )
+    expect(model).not.toHaveBeenCalled()
+    expect(
+      await editProjectMemory(
+        restarted,
+        owner,
+        last,
+        { selected: ['1', '15', '28'], followReplies: true },
+        now,
+      ),
+    ).toBe(true)
+    const b = (await restarted.load(owner)).book
+    b.facts.windows = [{ start: now, end: now + 30 }]
+    const final = memory(b)
+    const fresh = (await page(final))!
+    expect(
+      (await suggestProjectStep(final, { ...next, resume: fresh.resume! }, now, model)).kind,
+    ).toBe('quiet')
+    expect(model).toHaveBeenCalledOnce()
+  },
+)
+
+it('复核时整批都不要也能继续。重启后只保留末批选中的话', async () => {
+  const { s } = await setup()
+  for (let i = 3; i <= 15; i++) await say(s, owner, goal, String(i), '临时讨论' + i, tomorrow)
+  const page = (await review(s))!
+  expect(page.more).toBe(true)
+  expect(page.pending).toHaveLength(12)
+  const cleared = memory((await s.load(owner)).book)
+  expect(await editProjectMemory(cleared, owner, (await review(cleared))!, null, tomorrow)).toBe(
+    true,
+  )
+  expect((await review(cleared))!.saved).toBe(false)
+  expect(
+    await editProjectMemory(s, owner, page, { selected: [], followReplies: true }, tomorrow),
+  ).toBe(true)
+  const fresh = memory((await s.load(owner)).book)
+  const last = (await review(fresh))!
+  expect(last).toMatchObject({ more: false, paused: 'review', pending: ['15'], resume: null })
+  expect(last.lines.some((l) => l.selected)).toBe(false)
+  expect(await editProjectMemory(fresh, owner, last, { selected: ['15'] }, tomorrow)).toBe(true)
+  const current = (await review(fresh))!
+  expect(current.resume).toBeTruthy()
+  expect(current.lines.filter((l) => l.selected).map((l) => l.id)).toEqual(['15'])
 })
 
 it('普通讨论不带历史，未开启跟随后新的直接回复需复核，原提议和抢先答应均失效', async () => {
@@ -347,7 +442,11 @@ it('模型仍建议旧方案时，提议带上后文，去掉后文不能答应�
   const cropped = structuredClone(offer)
   if (cropped.basis && 'later' in cropped.basis) delete cropped.basis.later
   expect(await agree(cropped)).toBe('stale')
-  const revised = await select(['1', '4'])
+  expect(await reviseProjectBasis(s, owner, cropped, null, tomorrow)).toBe(false)
+  expect(await reviseProjectBasis(s, owner, offer, null, tomorrow)).toBe(true)
+  const view = (await review(s))!
+  expect(view.lines.filter((l) => l.selected).map((l) => l.id)).toEqual(['1', '4'])
+  const revised = view.resume!
   expect(await agree(offer)).toBe('stale')
   expect(accept).not.toHaveBeenCalled()
   const next = await suggestProjectStep(
@@ -361,6 +460,116 @@ it('模型仍建议旧方案时，提议带上后文，去掉后文不能答应�
     },
   )
   expect(next).toMatchObject({ kind: 'offer', offer: { basis: { text: update } } })
+})
+
+it('撤去唯一原话前会说明清空；本人拒绝、临时提问或失效的提议都不能代替撤去', async () => {
+  const { s, resume } = await setup(true)
+  const result = await suggestProjectStep(s, { ...request, resume }, tomorrow, offer)
+  if (result.kind !== 'offer') throw Error('未生成建议')
+  const original = result.offer
+  expect(original.basis).toMatchObject({ memory: { ref: resume, position: 1, clears: true } })
+  const copy = () => s.load(owner).then(({ book }) => memory(book))
+  const changed = await copy()
+  await say(changed, owner, goal, '3', update, tomorrow)
+  expect(await reviseProjectBasis(changed, owner, original, null, tomorrow)).toBe(false)
+  expect((await review(changed))!.lines.filter((l) => l.selected)).toHaveLength(2)
+  const declined = await copy()
+  expect(
+    await answerProjectStep(
+      declined,
+      original,
+      { owner, id: '不', text: '不了', replyTo: original.discussion.terms.id },
+      null,
+      null,
+      tomorrow,
+      async () => ({ answer: 'decline' }),
+    ),
+  ).toBe('decline')
+  expect((await review(declined))!.resume).toBe(resume)
+  expect(await reviseProjectBasis(declined, owner, original, null, tomorrow)).toBe(false)
+  const ordinary = await suggestProjectStep(declined, { ...request, id: '临时' }, tomorrow, offer)
+  if (ordinary.kind !== 'offer') throw Error('未生成临时提议')
+  expect(await reviseProjectBasis(declined, owner, ordinary.offer, null, tomorrow)).toBe(false)
+  const before = await s.load(owner)
+  const results = await Promise.all(
+    [1, 2].map(() => reviseProjectBasis(s, owner, original, null, tomorrow)),
+  )
+  expect(results.sort()).toEqual([false, true])
+  const { book } = await s.load(owner)
+  expect(book.projectMemories).toBeUndefined()
+  expect(book.receipts).toEqual(before.book.receipts)
+  expect(book.facts).toEqual(before.book.facts)
+  expect(await reviewProjectOffer(s, owner, tomorrow, goal)).toBeUndefined()
+})
+
+it('同一分钟说过两次相同的话，只撤去建议所引的那条，保留其余进度及跟随选择', async () => {
+  const { s } = await setup(true)
+  await say(s, owner, goal, '3', update, tomorrow)
+  await say(s, owner, goal, '4', update, tomorrow)
+  const resume = (await review(s))!.resume!
+  const result = await suggestProjectStep(s, { ...request, resume }, tomorrow, async () => ({
+    ...(await offer()),
+    cite: 2,
+  }))
+  if (result.kind !== 'offer') throw Error('未生成建议')
+  const forged = structuredClone(result.offer)
+  if (forged.basis && 'memory' in forged.basis && forged.basis.memory)
+    forged.basis.memory.position = 3
+  expect(await reviseProjectBasis(s, owner, forged, null, tomorrow)).toBe(false)
+  expect(await reviseProjectBasis(s, owner, result.offer, null, tomorrow)).toBe(true)
+  const page = (await review(s))!
+  expect(page.followReplies).toBe(true)
+  expect(page.lines.filter((l) => l.selected).map((l) => l.id)).toEqual(['1', '4'])
+})
+
+it('一句里有两个要求时，能从提议只留仍有效的连续原话，重启、重选和再次缩短都不复活旧话', async () => {
+  const { s } = await setup(true)
+  const keep = '素材只用自己拍的。'
+  const original = '结尾用天台夜景，' + keep + '📷📷'
+  await say(s, owner, goal, '3', original, tomorrow)
+  await say(s, owner, goal, '4', update, tomorrow)
+  async function suggest(store: Store, id: string, expected: string) {
+    const resume = (await review(store))!.resume!
+    const result = await suggestProjectStep(
+      store,
+      { ...request, id, resume },
+      tomorrow,
+      async (_, input) => {
+        const data = JSON.parse(input)
+        expect(data.本人原话).toEqual([rule, expected, update, request.text])
+        if (expected !== original) {
+          expect(input).not.toContain('天台')
+          expect(data.本人选留的原话片段编号).toEqual([2])
+        }
+        return { ...(await offer()), cite: 2 }
+      },
+    )
+    if (result.kind !== 'offer') throw Error('未生成建议')
+    return result.offer
+  }
+  const before = await suggest(s, '提议', original)
+  for (const text of ['', original, '天台素材只用自己拍的。', '自行拍摄', '📷', '\ud83d']) {
+    expect(await reviseProjectBasis(s, owner, before, text, tomorrow)).toBe(false)
+  }
+  expect(await reviseProjectBasis(s, owner, before, keep, tomorrow)).toBe(true)
+  const { book } = await s.load(owner)
+  expect(JSON.stringify(book.projectMemories)).not.toContain(keep)
+  const fresh = memory(JSON.parse(JSON.stringify(book)))
+  const view = (await review(fresh))!
+  expect(view.lines.find((l) => l.id === '3')).toMatchObject({
+    text: original,
+    part: [original.indexOf(keep), original.indexOf(keep) + keep.length],
+  })
+  expect(await editProjectMemory(fresh, owner, view, { selected: ['1', '3', '4'] }, tomorrow)).toBe(
+    true,
+  )
+  const next = await suggest(fresh, '重议', keep)
+  expect(next.basis).toMatchObject({ excerpt: true, text: keep, later: [{ text: update }] })
+  expect(await reviseProjectBasis(fresh, owner, next, original, tomorrow)).toBe(false)
+  expect(await reviseProjectBasis(fresh, owner, next, '自己拍的', tomorrow)).toBe(true)
+  await suggest(fresh, '继续聊', '自己拍的')
+  book.receipts.find((r) => r.turn.id === '3')!.turn.text = original.replace('天台', '楼下')
+  expect((await review(memory(book)))!.paused).toBe('source')
 })
 
 it('超出容量先暂停，不截掉最早的约束，也不跳过最新的纠正', async () => {
@@ -383,7 +592,16 @@ it('其他会话的发言、来源变化、整项结束都不能续用旧依据�
   const view = (await review(other))!
   expect(view.resume).toBeNull()
   expect(view.lines.map((l) => l.id)).toEqual(['1', '2'])
-  expect(await editProjectMemory(other, owner, view, { selected: ['3'] }, tomorrow)).toBe(false)
+  expect(view.outside).toBe(true)
+  expect(JSON.stringify(view)).not.toContain('另一段私聊')
+  expect(await editProjectMemory(other, owner, view, { selected: ['1'] }, tomorrow)).toBe(false)
+  expect(
+    await editProjectMemory(other, owner, view, { selected: ['3'], skipOutside: true }, tomorrow),
+  ).toBe(false)
+  expect(
+    await editProjectMemory(other, owner, view, { selected: ['1'], skipOutside: true }, tomorrow),
+  ).toBe(true)
+  expect((await review(other))!.resume).toBeTruthy()
   const changed = structuredClone(book)
   changed.receipts[0]!.turn.text = '替换后的原话'
   const model = vi.fn(offer)

@@ -32,6 +32,7 @@ import { cameraChoice, equipment, release, reservation, readGuide, office } from
 import { goal, left, researched, tonight } from './projectReturn'
 import {
   answerProjectStep,
+  reviseProjectBasis,
   openReturnMaterial,
   reviewPreparedMaterials,
   reviewProjectOffer,
@@ -252,6 +253,97 @@ describe.skipIf(!local)('隔离库的约定、唤醒与回执', () => {
     ).toBe('stale')
     expect(model).toHaveBeenCalledOnce()
   })
+
+  it.each([null, '素材只用自己拍的。'])(
+    '答应建议的判断还在途中，另一连接改选依据为 %s。旧判断不能建立邀请',
+    async (keep) => {
+      const { db, store, name } = await experiment()
+      const other = checkpoint(name)
+      onTestFinished(() => other.pool.end())
+      const owner = '甲',
+        goal = 'film',
+        conversation = '剪片',
+        now = evening + 5
+      await db.seed(await project(owner))
+      await advance(store, owner, monday, evening)
+      const before = await store.load(owner)
+      const invitation = before.book.state.contacts[0]!.invitation!
+      await receiveByResponsibility(
+        store,
+        {
+          owner,
+          focus: goal,
+          conversation,
+          id: '1',
+          text: '片尾想用夜景，素材只用自己拍的。',
+          replyToInvitation: invitation,
+        },
+        evening + 1,
+        async () => ({ date: false, scope: 'current', follow: { kind: 'none' } }),
+      )
+      const page = () => reviewProjectMemory(other.store, owner, goal, conversation, now)
+      expect(await editProjectMemory(store, owner, (await page())!, { selected: ['1'] }, now)).toBe(
+        true,
+      )
+      const result = await suggestProjectStep(
+        store,
+        {
+          owner,
+          goal,
+          resume: (await page())!.resume!,
+          id: '继续',
+          text: '下一步呢？',
+          until: tomorrow + 30,
+        },
+        now,
+        async () => ({ kind: 'offer', step: '整理两段夜景', minutes: 10, cite: 1 }),
+      )
+      if (result.kind !== 'offer') throw Error('未取得提议')
+      const { offer } = result
+      const answer = vi.fn(async () => {
+        expect(await reviseProjectBasis(other.store, owner, offer, keep, now)).toBe(true)
+        return { answer: 'accept' }
+      })
+      expect(
+        await answerProjectStep(
+          store,
+          offer,
+          { owner, id: '同意', text: '好', replyTo: offer.discussion.terms.id },
+          { matterId: goal, when: 'free' },
+          null,
+          now,
+          answer,
+        ),
+      ).toBe('stale')
+      expect(answer).toHaveBeenCalledOnce()
+      const revised = (await reviewProjectMemory(store, owner, goal, conversation, now))!
+      expect(revised.saved).toBe(keep !== null)
+      expect((await store.load(owner)).book.facts.invitations).toEqual(
+        before.book.facts.invitations,
+      )
+      expect(await reviewProjectOffer(store, owner, now, goal)).toBeUndefined()
+      if (keep) {
+        expect(revised.resume).toBeTruthy()
+        const next = await suggestProjectStep(
+          store,
+          {
+            owner,
+            goal,
+            resume: revised.resume!,
+            id: '重议',
+            text: '下一步呢？',
+            until: tomorrow + 30,
+          },
+          now,
+          async (_, input) => {
+            expect(JSON.parse(input).本人原话).toEqual([keep, '下一步呢？'])
+            return { kind: 'offer', step: '整理自己的素材', minutes: 10, cite: 1 }
+          },
+        )
+        expect(next.kind).toBe('offer')
+      }
+    },
+  )
 
   it('回复已发邀请后重启，不在同一空档追问另一个项目。下一段空档两个进程共用一次判断', async () => {
     const { db, store, restart } = await experiment()

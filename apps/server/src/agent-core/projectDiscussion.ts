@@ -5,7 +5,7 @@ import type { Ask } from './agreements'
 import { fitStep, outstanding, type Exchange, type Invitation } from './commitments'
 import { assess } from './availability'
 import type { StepDraft } from './projectSuggestion'
-import { projectMemory } from './projectMemory'
+import { reviseCitation, projectMemory } from './projectMemory'
 import { projectEvidence, retainedMaterials } from './preparation'
 import { read, schedule, type Book, type Store } from './durable'
 import {
@@ -86,11 +86,7 @@ export function resolveResume(book: Book, goal: string, ref: string, now: number
   if (ref.startsWith('project:')) {
     const memory = projectMemory(book, goal, now)
     if (memory?.ref !== ref) return
-    return {
-      ref,
-      step: memory.step,
-      replies: memory.replies.map(({ at, text, step }) => ({ at, text, ...(step && { step }) })),
-    }
+    return memory
   }
   const reply = projectReply(book, goal, now)
   if (!reply || reply.ref !== ref) return
@@ -112,7 +108,14 @@ function support(book: Book, draft: StepDraft, now: number) {
     if (!source && cited) {
       // 真实原文可能已经被补充或纠正。展示和答应时不能把旧引文单独拿出来。
       const later = reply.replies.slice(result.cite)
-      return { kind: '本人原话' as const, ...cited, ...(later.length && { later }) }
+      return {
+        kind: '本人原话' as const,
+        ...cited,
+        ...(later.length && { later }),
+        ...(draft.resume.startsWith('project:') && {
+          memory: { ref: draft.resume, position: result.cite, clears: reply.replies.length === 1 },
+        }),
+      }
     }
   }
   if (!source) return result.quote ? { kind: '本人原话' as const, text: result.quote } : undefined
@@ -187,6 +190,29 @@ type Offer = NonNullable<ReturnType<typeof previewProject>>
 
 export async function reviewProjectOffer(store: Store, owner: string, now: number, goal?: string) {
   return previewProject((await read(store, owner, now)).book, now, goal)
+}
+
+// 仅从本人看到的完整建议修改所引记忆。不能把拒绝建议理解成要求遗忘。
+export async function reviseProjectBasis(
+  store: Store,
+  owner: string,
+  offer: Offer,
+  keep: string | null,
+  now: number,
+) {
+  const { book, revision } = await read(store, owner, now)
+  const goal = offer?.discussion?.terms?.matterId
+  const current = previewProject(book, now, goal)
+  if (
+    !current?.basis ||
+    !('memory' in current.basis) ||
+    !current.basis.memory ||
+    !isDeepStrictEqual(current, offer)
+  )
+    return false
+  const { ref, position } = current.basis.memory
+  if (!reviseCitation(book, goal, ref, position, keep, now)) return false
+  return store.save(owner, revision, book)
 }
 
 export async function reviewPreparedMaterials(

@@ -171,10 +171,14 @@ export async function suggestProjectStep(
   if (!limit) return { kind: 'noTime' } as const
   if (suspendedService(book, ask.service, now)) return { kind: 'unavailable' } as const
   const sources = evidence ? evidence.quotes : statements.map((text) => ({ source: '本人', text }))
+  const excerpts = previous?.replies.flatMap((line, i) =>
+    'excerpt' in line && line.excerpt ? [i + 1] : [],
+  )
   const prompt = JSON.stringify({
     项目: item.title,
     上次约定的一步: previous?.step,
     本人原话: statements,
+    ...(excerpts?.length && { 本人选留的原话片段编号: excerpts }),
     ...(previous && { 历史回复对应的步骤: previous.replies.map((r) => r.step ?? null) }),
     上次追问: prior?.question,
     最长空档分钟: limit,
