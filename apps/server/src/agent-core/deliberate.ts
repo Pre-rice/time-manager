@@ -2,7 +2,16 @@ import { z } from 'zod'
 import { describeSubmission } from './submission'
 import { conflicts } from './conflicts'
 import type { Ask } from './agreements'
-import { blocked, startNotice, margin, type Action, type Snapshot, type State } from './actions'
+import {
+  blocked,
+  lastProactiveInvitation,
+  startNotice,
+  margin,
+  type Action,
+  type Contact,
+  type Snapshot,
+  type State,
+} from './actions'
 import type { Exchange } from './commitments'
 import { invitationHistory, review, type Context, type ScheduledReview } from './review'
 
@@ -96,13 +105,44 @@ function options(
   return list
 }
 
+function purpose(c: Contact) {
+  if (c.basis?.kind === 'invitation') {
+    if (c.basis.channel === 'conversation') return '对话中提及项目'
+    return c.basis.channel === 'first' ? '约定的首个空档邀请' : '可选的主动邀请'
+  }
+  if (c.invitation) return '项目邀请，方式未记录'
+  if (c.share) return '资料转达'
+  if (c.alert || c.startBy !== undefined || c.risks?.length) return '截止或排期提醒'
+  if (c.checkIn) return '约定询问'
+  if (c.notice) return '通知转达'
+  return '其他联系'
+}
+
+type InvitationReview = ScheduledReview & {
+  invitations: DecideFromOptions
+  hasInvitationReply?(id: string, goal: string, sent: number): boolean
+}
+
+// 即使中间插入多条提醒，仍保留上次主动邀请的时间。不给模型转发步骤、留言或答复正文。
+function previousInvitation(state: State, now: number, decide: InvitationReview) {
+  const last = lastProactiveInvitation(state)
+  if (!last?.invitation || last.at > now || last.subjects.length !== 1) return
+  const reply = decide.hasInvitationReply?.(last.invitation, last.subjects[0]!.id, last.at)
+  return {
+    方式: purpose(last),
+    距今分钟: now - last.at,
+    直接回复: reply === undefined ? '未知' : reply ? '已收到' : '未见记录',
+  }
+}
+
 export type DecideFromOptions = (input: {
   此刻: string
   本人原话: string[]
   本人这次说?: string
   当前工作最晚起点?: string
   最近提醒过的到期事项?: { 事项: string; 到期: string; 进度: string }[]
-  之前的联系: { 时间: string; 涉及: string[]; 排期提醒对应的最晚起点?: string }[]
+  之前的联系: { 时间: string; 涉及: string[]; 用途?: string; 排期提醒对应的最晚起点?: string }[]
+  上次主动邀请?: ReturnType<typeof previousInvitation>
   资料: { 编号: number; 来源: string; 原文: string[] | null }[]
   选项: {
     编号: number
@@ -126,7 +166,7 @@ export async function deliberate(
   facts: Snapshot,
   now: number,
   timeZone: string,
-  decide: DecideFromOptions | (ScheduledReview & { invitations: DecideFromOptions }),
+  decide: DecideFromOptions | InvitationReview,
   checkCitation?: CheckCitation,
   ask?: Ask,
   exchange?: Exchange,
@@ -168,7 +208,10 @@ export async function deliberate(
       }))
       const choose = invitations ? decide.invitations : decide
       const plan = context.capacity.plan
-      const history = invitations ? invitationHistory(context) : undefined
+      // 普通回顾已移除联系依据。选时只从原记录提取用途，不复制任何历史正文。
+      const history = invitations
+        ? invitationHistory({ ...context, contacts: state.contacts })
+        : undefined
       const recent = history?.recent ?? context.contacts
       decision = await choose({
         ...(history && {
@@ -193,8 +236,10 @@ export async function deliberate(
         本人原话: snapshot.wishes,
         ...(context.exchange && { 本人这次说: context.exchange.text }),
         资料: context.exchange || invitations ? [] : structuredClone(documents),
+        ...(invitations && { 上次主动邀请: previousInvitation(state, now, decide) }),
         之前的联系: recent.map((c) => ({
           时间: time(c.at),
+          ...(invitations && { 用途: purpose(c) }),
           ...(c.startBy !== undefined && { 排期提醒对应的最晚起点: time(c.startBy) }),
           涉及: snapshot.matters
             .filter((m) => !m.done && c.subjects.some((s) => s.id === m.id))

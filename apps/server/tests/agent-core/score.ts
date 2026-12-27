@@ -39,6 +39,16 @@ const panel = new Map<(typeof experiments)[number], number>([
 ])
 
 export function score(group: (typeof experiments)[number], rows: object[]) {
+  if (group === 'invitationContext') {
+    const count = (visible: boolean) => {
+      const results = rows.filter((r) => 'visible' in r && r.visible === visible && 'match' in r)
+      return {
+        matches: results.filter((r) => 'match' in r && r.match === true).length,
+        unreached: 6 - results.length,
+      }
+    }
+    return { group, masked: count(false), visible: count(true) }
+  }
   if (group === 'projectSteps') {
     const results = rows.filter((r) => 'routeMatch' in r)
     return {

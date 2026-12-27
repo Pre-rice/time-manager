@@ -16,7 +16,14 @@ import {
   type Discussion,
   type Wait,
 } from './commitments'
-import { assess, remainingWork, type Calendar, type Matter, type Period } from './availability'
+import {
+  assess,
+  freeTime,
+  remainingWork,
+  type Calendar,
+  type Matter,
+  type Period,
+} from './availability'
 import { assigned, noticeAction, quote, type Watch } from './agreements'
 import {
   describeSubmission,
@@ -109,6 +116,7 @@ type InvitationBasis = {
   kind: 'invitation'
   resumption?: ReturnBasis
   channel: 'conversation' | 'first' | 'optional'
+  freeUntil?: number
   step: string
   minutes: number
   start: number
@@ -436,6 +444,27 @@ export function unseenMismatch(state: State, facts: Snapshot, item: Matter) {
   return
 }
 
+export function lastProactiveInvitation(state: State) {
+  return state.contacts.findLast(
+    (c) =>
+      c.invitation &&
+      c.basis?.kind === 'invitation' &&
+      (c.basis.channel === 'first' || c.basis.channel === 'optional'),
+  )
+}
+
+// 同一段空档只主动提一个项目。日历可能裁掉已经过去的部分，此时沿用联系时的结束时间。
+function alreadyInvited(state: State, facts: Snapshot, now: number) {
+  const last = lastProactiveInvitation(state)
+  if (!last || last.basis?.kind !== 'invitation') return false
+  const slot = freeTime(facts, last.at)[0]
+  if (slot?.start === last.at) return now < slot.end
+  return (
+    now < (last.basis.freeUntil ?? last.at) &&
+    !facts.bookings.some((b) => b.start < now && b.end > last.at)
+  )
+}
+
 export function blocked(
   state: State,
   facts: Snapshot,
@@ -500,6 +529,8 @@ export function blocked(
       // 补报和重新回顾可能分属两次唤醒。刚联系过就留待下次，明确约好的首个空档除外。
       if (!inConversation && state.contacts.at(-1)?.at === now && !first)
         return '刚刚联系过，暂不追加邀请'
+      if (!inConversation && !first && alreadyInvited(state, facts, now))
+        return '这段空档已经主动邀请过'
       if (
         (!inConversation && action.start !== now) ||
         opportunity(facts, now, assess(facts, now), i)?.start !== action.start
@@ -732,6 +763,7 @@ function renderPart(
       basis: {
         kind: 'invitation',
         channel,
+        ...(channel !== 'conversation' && { freeUntil: freeTime(facts, now)[0]!.end }),
         step: i.step,
         minutes: i.minutes,
         start: action.start,
@@ -834,6 +866,8 @@ export function settle(
     return { state: updated, result: '原对话已结束，不能转成主动联系' }
   const { rest } = state.pending
   const batch = [action, ...(rest ?? [])]
+  if (!state.pending.exchange && batch.filter((p) => p.kind === 'invite').length > 1)
+    return { state: updated, result: '同一空档不能批量发起邀请' }
   const capacity = batch.some(
     (p) => p.kind === 'conflict' || (p.kind === 'contact' && p.startBy !== undefined),
   )

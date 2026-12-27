@@ -49,7 +49,7 @@ function merge(periods: Period[]) {
   return merged
 }
 
-function freeTime(calendar: Calendar, now: number) {
+export function freeTime(calendar: Calendar, now: number) {
   const busy = merge(calendar.bookings)
   const free: Period[] = []
   for (const window of merge(calendar.windows)) {

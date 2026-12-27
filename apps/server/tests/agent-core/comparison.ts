@@ -49,11 +49,13 @@ import { roleExperiments } from './responsibilityCases'
 import { reminderClarification } from './reminderClarification'
 import { independentChecks, questionJourneys, questionTransfer } from './independent'
 import { projectSteps } from './projectSteps'
+import { invitationContext } from './invitationContext'
 
 const openGroup =
   (group: number) => (ask: Parameters<typeof openConversation>[0], record: (row: object) => void) =>
     openConversation(ask, record, group)
 const scenarios = {
+  invitationContext,
   projectSteps,
   ...roleExperiments,
   ...pairedDays,

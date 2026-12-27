@@ -7,13 +7,19 @@ import { generateDrizzleJson, generateMigration } from 'drizzle-kit/api'
 import { confirmPreparation } from '../../src/agent-core/preparation'
 import { startWorker } from '../../src/agent-core/continuous'
 import { changeReminders, inboxStatus, retrySignal } from '../../src/agent-core/handoff'
-import { receive, receiveByScope, wake } from '../../src/agent-core/durable'
+import {
+  receive,
+  receiveByResponsibility,
+  receiveByScope,
+  wake,
+} from '../../src/agent-core/durable'
 import { ambiguous, ids, threeCourses } from './reminderClarification'
 import { serviceReady, work } from '../../src/agent-core/worker'
 import { ModelUnavailable, recoveriesPerMinute } from '../../src/agent-core/responsibilities'
 import { accept, message, fresh, monday, evening } from './direct'
 import { courses, morning } from './dialogue'
 import { advance, late, project, tomorrow, twoProjects } from './conditions'
+import { sameNight } from './invitationContext'
 import {
   editInitiative,
   reviewInitiative,
@@ -75,6 +81,35 @@ async function experiment() {
 }
 
 describe.skipIf(!local)('隔离库的约定、唤醒与回执', () => {
+  it('回复已发邀请后重启，不在同一空档追问另一个项目。下一段空档两个进程共用一次判断', async () => {
+    const { db, store, restart } = await experiment()
+    const owner = 'evening'
+    const data = await sameNight(owner)
+    data.state.next = evening
+    await db.seed(data)
+    expect(
+      await wake(store, owner, evening, async () => ({ picks: [1], reason: '先剪片' })),
+    ).toContain('毕业短片')
+    const id = (await store.load(owner)).book.state.contacts[0]!.invitation!
+    await receiveByResponsibility(
+      store,
+      { owner, id: 'thanks', focus: 'film', replyToInvitation: id, text: '谢谢' },
+      evening + 1,
+      async () => ({ date: false, scope: 'current', follow: { kind: 'none' } }),
+    )
+    expect(await store.due(evening + 1)).toEqual([owner])
+    expect(await restart(evening + 1, 'overview')).toEqual([])
+    const next = evening + 35
+    expect(await store.due(next - 1)).toEqual([])
+    const race = await Promise.all([restart(next, 'overview'), restart(next, 'overview')])
+    expect(race.flat()).toEqual(['模拟回顾 ' + owner, expect.stringContaining('晨读')])
+    const { book } = await store.load(owner)
+    expect(book.state.contacts).toMatchObject([
+      { at: evening, basis: { freeUntil: evening + 30 } },
+      { at: next },
+    ])
+    expect(book.receipts[0]!.turn.replyToInvitation).toBe(id)
+  }, 20000)
   it('今晚被误标成长期。新进程在午夜重看约定，次日晚只邀请一次', async () => {
     const owner = 'tonight'
     const { db, store, restart } = await experiment()
