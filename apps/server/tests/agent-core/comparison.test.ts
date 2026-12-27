@@ -2,6 +2,71 @@ import { expect, it, vi } from 'vitest'
 import { compare, decodeJudgment } from './comparison'
 import { opening } from './opening'
 import { score } from './score'
+import { projectSteps } from './projectSteps'
+
+it('建议对照按实际追问计数。即使路径全对，也不能把脱离材料的动作算成好建议', async () => {
+  const rows: object[] = []
+  let calls = 0
+  const wrong = { kind: 'offer', step: '到柜台排队办证明', minutes: 5, cite: 1 }
+  await compare(
+    'isolation',
+    async () => {
+      const answer = [
+        wrong,
+        { kind: 'quiet' },
+        { kind: 'quiet' },
+        wrong,
+        { kind: 'clarify', question: '选哪条？' },
+        wrong,
+        wrong,
+      ][calls++]
+      return Response.json({
+        id: 'mock',
+        model: 'offline',
+        created: 1,
+        choices: [
+          {
+            index: 0,
+            finish_reason: 'stop',
+            message: { role: 'assistant', content: JSON.stringify(answer) },
+          },
+        ],
+        usage: { prompt_tokens: 50, completion_tokens: 10, total_tokens: 60 },
+      })
+    },
+    (r) => rows.push(r),
+    'projectSteps',
+  )
+  expect(calls).toBe(7)
+  expect(score('projectSteps', rows)).toEqual({
+    group: 'projectSteps',
+    expected: 6,
+    unreached: 0,
+    routeMatches: 6,
+    quality: '待逐条核对',
+  })
+  expect(rows.at(-1)).toMatchObject({
+    starts: 7,
+    turns: [{ input: { 最长空档分钟: 8 } }],
+    proposal: expect.stringContaining(wrong.step),
+  })
+  expect(rows).toContainEqual(
+    expect.objectContaining({
+      name: '缺一个选择',
+      receipts: [expect.any(Object), expect.any(Object)],
+    }),
+  )
+  const quiet: object[] = []
+  await projectSteps(
+    async () => ({ kind: 'quiet' }),
+    (r) => quiet.push(r),
+  )
+  expect(quiet[1]).toMatchObject({
+    turns: [{ input: { 依据: [{ 原文: expect.stringContaining('仅适用于2025年') }] } }],
+  })
+  expect(score('projectSteps', quiet)).toMatchObject({ routeMatches: 2, unreached: 0 })
+  expect(score('projectSteps', quiet.slice(0, 2))).toMatchObject({ routeMatches: 1, unreached: 4 })
+})
 
 it('只拆掉完整回答外的一层 JSON 代码框，不修补结构或抽取局部指令', () => {
   const value = { alerts: [{ id: 2, decision: '照旧' }] }
