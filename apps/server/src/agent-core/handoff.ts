@@ -6,6 +6,7 @@ import { unresolvedSignals } from './attribution'
 import {
   read,
   applyControls,
+  applyConfirmed,
   waitingFor,
   schedule,
   type Book,
@@ -15,6 +16,7 @@ import {
 } from './durable'
 import { recoveryFor, completeTurn, requestLimit, restoredAt } from './responsibilities'
 import { pausedTitles, pauseNotice, readingStop } from './pendingReadings'
+import { pendingDecision, type Decision } from './pendingDecision'
 import { preparationProgress } from './preparation'
 import { submissionRows } from './submissionReview'
 import {
@@ -47,6 +49,7 @@ type ReminderConfirmation = {
 type Choice = { owner: string; revision: number; id: string; text: string } & (
   | { kind: 'stopReading'; title: string; matterId: string; grant: string; confirmation: string }
   | { kind: 'keepReminder'; target: Target }
+  | Decision
 )
 
 function describe({ book, revision }: Edition, now: number) {
@@ -118,9 +121,14 @@ function describe({ book, revision }: Edition, now: number) {
         ? e.outage.retryAfter
         : undefined
     const blocked = (recovery.kind === 'blocked' || limited) && now >= e.at
+    const decision = (blocked || e.outage) && pendingDecision(book, e, now)
+    if (decision) choices.push({ ...base, ...decision })
+    // 有进度或邀请待办时，不能用只改提醒的表单结清整句话。
     // 本人明确整句只涉及提醒时，可直接办完。已经重新指定的项只展示，不能用旧话改回去。
     if (
       !index &&
+      !e.impact &&
+      !e.replyScope &&
       (blocked || (e.reminderPlan && now >= e.at)) &&
       e.targets?.length &&
       !questions.length &&
@@ -186,6 +194,7 @@ function describe({ book, revision }: Edition, now: number) {
             (t) => '「' + t.title + '」按原话“' + t.quote + '”保留原提醒，仍须核对其他约定。',
           ),
           ...pausedReadings.map(pauseNotice),
+          decision && '可以直接确认整句处理方式。' + decision.label + '。',
           stop && '可以直接确认停止查阅「' + stop.title + '」。',
           choices.some((c) => c.kind === 'keepReminder') && '可以先单独保留一项提醒。',
           remindersOnly &&
@@ -488,6 +497,7 @@ function finish(
   now: number,
   reply: string,
   extra: Pick<Receipt, 'matterId' | 'alerts' | 'controls'>,
+  outcome: Receipt['outcome'] = { kind: 'none', reply: '' },
 ) {
   completeTurn(book, 0, {
     turn: entry.turn,
@@ -498,7 +508,7 @@ function finish(
     ...(entry.superseded && { superseded: entry.superseded }),
     ...extra,
     reply,
-    outcome: { kind: 'none', reply: '' },
+    outcome,
     contactCount: book.state.contacts.length,
     confirmedAt: now,
   })
@@ -548,6 +558,21 @@ export async function takeOver(store: Store, owner: string, choice: Choice, now:
   if (selected.kind === 'keepReminder') {
     // 此处是本人对整句影响的直接确认。保留其余对象，也不把原话作为可删去的维持分句。
     keepReminder(entry, selected.target, now)
+  } else if (selected.kind === 'confirmStatement') {
+    const { matterId, outcome, stop } = selected
+    const alerts =
+      entry.alerts?.filter(
+        (a) => a.confirmedAt !== undefined && !entry.superseded?.some((t) => sameContact(t, a)),
+      ) ?? []
+    const changes: ContactReview[] = stop ? [{ ...stop, decision: '停止', confirmedAt: now }] : []
+    const reply = [
+      applyConfirmed(book, entry, now, outcome, matterId),
+      ...commitContacts(book, entry.turn, now, changes),
+      (alerts.length || entry.superseded?.length) && '已保留你后来选定的提醒设置。',
+    ]
+      .filter(Boolean)
+      .join('\n')
+    finish(book, entry, now, reply, { matterId, alerts: [...alerts, ...changes] }, outcome)
   } else {
     const { matterId, grant, confirmation, title } = selected
     const controls = [

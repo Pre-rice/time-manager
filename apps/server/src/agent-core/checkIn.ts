@@ -234,7 +234,7 @@ export function askProgress(title: string) {
 export const progressOptions = ['还在做', '做完了，还没提交', '已提交'] as const
 export type ProgressChoice = (typeof progressOptions)[number]
 
-function report(title: string, basis: 'finished' | 'submitted') {
+export function report(title: string, basis: 'finished' | 'submitted') {
   return {
     kind: 'report',
     basis,

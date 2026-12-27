@@ -64,12 +64,15 @@ export async function serviceReady(
     }
     if (
       (!book.inbox.length &&
+        !suspendedService(book, service, now) &&
         !book.preparations?.some(
           (p) => p.waiting?.service === service || p.step.kind === 'running',
         )) ||
       book.modelReady?.some((r) => r.service === service && r.epoch >= epoch)
     )
       return false
+    if (book.modelPauses)
+      book.modelPauses = book.modelPauses.filter((p) => p.service !== service || p.epoch > epoch)
     book.modelReady = [
       ...(book.modelReady ?? []).filter((r) => r.service !== service),
       { service, epoch, at },

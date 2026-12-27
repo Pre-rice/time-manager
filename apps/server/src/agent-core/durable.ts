@@ -10,6 +10,7 @@ import {
   ModelUnavailable,
   receiptFor,
   recoveriesPerDay,
+  rememberPause,
   requestLimit,
   retryAt,
   suspendedService,
@@ -172,6 +173,7 @@ export type Book = {
   alertResets?: Record<string, number>
   retryMinutes?: number[]
   modelReady?: { service: string; epoch: number; at: number }[]
+  modelPauses?: (NonNullable<Incoming['outage']> & { retryAfter: number })[]
   preparations?: Preparation[]
   projectReturns?: ProjectReturn[]
   projectMemories?: ProjectMemory[]
@@ -567,7 +569,7 @@ function apply(book: Book, outcome: Outcome, first: Incoming, now: number, matte
 }
 
 // 直接点名或明确回复已发询问时，只核对这份进度所依赖的事实。还有在办询问时仍按整版核对。
-function progressSubject(facts: Snapshot, turn: Turn, quoted?: { matterId: string }) {
+export function progressSubject(facts: Snapshot, turn: Turn, quoted?: { matterId: string }) {
   if (!quoted && (turn.focus || turn.replyToCheckIn || turn.replyToSignal || turn.replyToTiming))
     return
   const named = quoted
@@ -581,6 +583,17 @@ function progressSubject(facts: Snapshot, turn: Turn, quoted?: { matterId: strin
   )
     return
   return { item, reports: (facts.progress ?? []).filter((p) => p.matterId === item.id) }
+}
+
+// 本人核对整句后沿用对话的写入路径。调用方在同一版快照上重建并核对全部选项。
+export function applyConfirmed(
+  book: Book,
+  first: Incoming,
+  now: number,
+  outcome: Extract<Outcome, { kind: 'report' | 'timing' }>,
+  matterId: string,
+) {
+  return apply(book, outcome, first, now, matterId)
 }
 
 type Protocol = 'legacy' | 'scope' | 'together' | 'roles'
@@ -1196,15 +1209,24 @@ function metered(
         for (let i = 0; i < 3; i++) {
           const latest = await read(store, turn.owner, minute)
           const current = latest.book.inbox.find((e) => e.turn.id === turn.id)
-          if (current?.requests !== request || (key && current[key]?.attempts !== claim?.attempts))
-            return null
-          current.outage = {
+          const outage = {
             service: error.service,
             epoch: error.epoch,
             at: minute,
             ...(error.retryAfter !== undefined &&
               error.retryAfter > minute && { retryAfter: error.retryAfter }),
           }
+          const changed = rememberPause(latest.book, outage)
+          if (
+            current?.requests !== request ||
+            (key && current[key]?.attempts !== claim?.attempts)
+          ) {
+            // 本人已接手时只保存服务给出的等待期限，不能恢复旧消息。
+            if (!changed || (await store.save(turn.owner, latest.revision, latest.book)))
+              return null
+            continue
+          }
+          current.outage = outage
           for (const peer of peers) {
             const member = latest.book.inbox.find((e) => e.turn.id === peer.turn.id)
             if (member && isDeepStrictEqual(member.reviewRecovery, claim) && !member.alerts) {

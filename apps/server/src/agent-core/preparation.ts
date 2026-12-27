@@ -7,7 +7,7 @@ import { conditions, retained, type Proposal } from './mandate'
 import { remainingStatement } from './openMandates'
 import { stopped } from './submissionContact'
 import { pendingReadings, readingPaused } from './pendingReadings'
-import { ModelUnavailable, restoredAt, suspendedService } from './responsibilities'
+import { ModelUnavailable, rememberPause, restoredAt, suspendedService } from './responsibilities'
 import type { Ask } from './agreements'
 import type { Book, Store } from './durable'
 
@@ -660,9 +660,17 @@ export async function prepare(
   for (let i = 0; i < 3; i++) {
     const saved = await store.load(owner)
     const at = time(start)
-    if (at >= expires) return save('结果已过期')
+    const paused = result.waiting && rememberPause(saved.book, result.waiting)
     const p = current(saved.book, at)
-    if (!p) return
+    if (!p) {
+      // 委托已撤回或过期，拒绝旧结果。明确的服务期限仍对其他任务有效。
+      if (at >= expires && saved.revision === revision) {
+        if (result.waiting) rememberPause(book, result.waiting)
+        return save('结果已过期')
+      }
+      if (!paused || (await store.save(owner, saved.revision, saved.book))) return
+      continue
+    }
     if (expired(p.evidence, at) || (result.evidence && expired(result.evidence, at))) {
       p.step = end('资料已失效')
       if (await store.save(owner, saved.revision, saved.book)) return

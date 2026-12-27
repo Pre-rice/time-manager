@@ -3,7 +3,11 @@ import type { Ask } from '../../src/agent-core/agreements'
 import { pollOutages } from '../../src/agent-core/continuous'
 import { receive, resume, type Store } from '../../src/agent-core/durable'
 import { confirmReminders, inboxStatus } from '../../src/agent-core/handoff'
-import { ModelUnavailable, requestLimit } from '../../src/agent-core/responsibilities'
+import {
+  ModelUnavailable,
+  requestLimit,
+  suspendedService,
+} from '../../src/agent-core/responsibilities'
 import { serviceReady, work, workAt } from '../../src/agent-core/worker'
 import { accept, memory, message, monday, evening } from './direct'
 import { owner } from './mixedWeek'
@@ -132,9 +136,11 @@ it('核验比断线回执先写入时仍可接续，之后迟到的失败不能�
   expect(await s.due(monday, 'work')).toEqual([owner])
   await work(s, owner, monday, async () => {
     await resume(s, owner, monday, async () => accept)
-    throw new ModelUnavailable('flash', 3)
+    throw new ModelUnavailable('flash', 3, monday + 30)
   })
+  expect(suspendedService(await saved(s), 'flash', monday + 1)?.retryAfter).toBe(monday + 30)
   await ready(s, 3)
+  expect(suspendedService(await saved(s), 'flash', now)).toBeUndefined()
   expect((await saved(s)).inbox).toEqual([])
   expect(await s.due(monday, 'work')).toEqual([])
   expect(await work(s, owner, evening, down)).toMatchObject({ kind: 'contact' })

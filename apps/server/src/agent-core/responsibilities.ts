@@ -41,8 +41,35 @@ export function restoredAt(book: Book, fault: Outage) {
   )?.at
 }
 
+// 明确的等待期限属于账号和服务，办完原话或终止委托不会使服务提前恢复。
+// 每个服务只留最新一次。并发报告同一次中断时不能缩短已经承诺的等待时间。
+export function rememberPause(book: Book, outage: Outage) {
+  const { service, epoch, retryAfter, at } = outage
+  if (
+    retryAfter === undefined ||
+    retryAfter <= at ||
+    book.modelReady?.some((r) => r.service === service && r.epoch >= epoch)
+  )
+    return
+  const prior = book.modelPauses?.find((p) => p.service === service)
+  if (prior && prior.epoch > epoch) return
+  const same = prior?.epoch === epoch ? prior : undefined
+  if (same && same.at >= at && same.retryAfter >= retryAfter) return
+  book.modelPauses = [
+    ...(book.modelPauses ?? []).filter((p) => p.service !== service && p.retryAfter > at),
+    {
+      service,
+      epoch,
+      at: Math.max(at, same?.at ?? at),
+      retryAfter: Math.max(retryAfter, same?.retryAfter ?? retryAfter),
+    },
+  ]
+  return true
+}
+
 // 收件和资料判断都可能先遇到停服。已无余量的任务仍能证明停服，但不用为它查询恢复状态。
 export function* modelOutages(book: Book) {
+  for (const outage of book.modelPauses ?? []) yield { outage, resume: false }
   for (const { outage, requests } of book.inbox)
     if (outage) yield { outage, resume: (requests ?? 0) < requestLimit }
   for (const p of book.preparations ?? [])
@@ -67,7 +94,8 @@ export function suspendedService(book: Book, service: string | undefined, now: n
     if (
       !latest ||
       outage.epoch > latest.epoch ||
-      (outage.epoch === latest.epoch && outage.at > latest.at)
+      (outage.epoch === latest.epoch &&
+        (outage.retryAfter ?? -Infinity) > (latest.retryAfter ?? -Infinity))
     )
       latest = outage
   }
@@ -173,6 +201,8 @@ export function receiptFor(book: Book, id: string) {
 // 位置代表收件顺序，同一分钟收下多条也不依赖完成先后或系统时间。
 export function completeTurn(book: Book, index: number, receipt: Receipt) {
   const pending = book.inbox[index]!
+  // 旧存档可能只在待办消息上有停服期限。
+  if (pending.outage) rememberPause(book, pending.outage)
   book.inbox.splice(index, 1)
   delete receipt.independent
   delete receipt.reviewRecovery

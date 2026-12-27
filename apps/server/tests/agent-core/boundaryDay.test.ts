@@ -101,6 +101,32 @@ it.each(['恢复', '撤权', '用尽预算'])(
   },
 )
 
+it('第一份资料判断期间撤权，拒绝旧成果，第二份仍遵守服务等待时间', async () => {
+  const s = await publishedDay()
+  const ask = Object.assign(
+    async () => {
+      const { book, revision } = await s.load(owner)
+      book.facts.grants = book.facts.grants.filter((g) => g.matterId !== 'project')
+      book.facts.version++
+      expect(await s.save(owner, revision, book)).toBe(true)
+      throw new ModelUnavailable('flash', 2, now + 7)
+    },
+    { service: 'flash' },
+  )
+  await work(s, owner, now + 2, ask)
+  const store = await restart(s)
+  const up = model('正常')
+  await work(store, owner, now + 3, up.ask)
+  expect(up.calls).toEqual([])
+  for (let i = 0; i < 2; i++) await work(store, owner, now + 7, up.ask)
+  expect(up.calls).toEqual(['资料'])
+  const after = await saved(store)
+  expect(after.preparations!.filter((p) => p.step.kind === 'share').map((p) => p.matterId)).toEqual(
+    ['camp'],
+  )
+  expect(after.facts.grants.some((g) => g.matterId === 'project')).toBe(false)
+})
+
 it('服务没有提前恢复时按明确期限接续，失败请求也占预算', async () => {
   const s = await publishedDay()
   const ask = Object.assign(
