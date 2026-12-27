@@ -34,6 +34,7 @@ import {
   reviewProjectOffer,
 } from '../../src/agent-core/projectDiscussion'
 import { suggestProjectStep } from '../../src/agent-core/projectSuggestion'
+import { editProjectMemory, reviewProjectMemory } from '../../src/agent-core/projectMemory'
 import { interrupt, keep, now as interruptedAt } from './interruption'
 import { lab } from './campus'
 import { earlier, initial, later, twoCourses } from './recovery'
@@ -81,6 +82,73 @@ async function experiment() {
 }
 
 describe.skipIf(!local)('隔离库的约定、唤醒与回执', () => {
+  it('两个数据库连接并发改选只有一份生效。相同项目编号不串号，清除重选不会复活旧提议', async () => {
+    const { db, store, name } = await experiment()
+    const other = checkpoint(name)
+    onTestFinished(() => other.pool.end())
+    const now = evening + 5
+    const goal = 'film'
+    const conversation = '项目'
+    for (const owner of ['甲', '乙']) {
+      await db.seed(await project(owner))
+      await advance(store, owner, monday, evening)
+      const invitation = (await store.load(owner)).book.state.contacts[0]!.invitation!
+      await receiveByResponsibility(
+        store,
+        {
+          owner,
+          focus: goal,
+          conversation,
+          id: '1',
+          text: owner + '的片头剪好了。',
+          replyToInvitation: invitation,
+        },
+        evening + 1,
+        async () => ({ date: false, scope: 'current', follow: { kind: 'none' } }),
+      )
+      const view = (await reviewProjectMemory(store, owner, goal, conversation, now))!
+      const saves = await Promise.all(
+        [store, other.store].map((s) =>
+          editProjectMemory(s, owner, view, { selected: ['1'] }, now),
+        ),
+      )
+      expect(saves.sort()).toEqual([false, true])
+    }
+    const view = (await reviewProjectMemory(other.store, '甲', goal, conversation, now))!
+    const request = {
+      owner: '甲',
+      goal,
+      resume: view.resume!,
+      id: '接着做',
+      text: '继续吧',
+      until: tomorrow + 30,
+    }
+    const model = vi.fn(async () => ({
+      kind: 'offer',
+      step: '给片头加上标题',
+      minutes: 10,
+      cite: 1,
+    }))
+    expect((await suggestProjectStep(store, { ...request, owner: '乙' }, now, model)).kind).toBe(
+      'stale',
+    )
+    expect((await suggestProjectStep(store, request, now, model)).kind).toBe('offer')
+    expect((await reviewProjectOffer(other.store, '甲', now, goal))?.basis).toMatchObject({
+      text: '甲的片头剪好了。',
+    })
+    const current = () => reviewProjectMemory(other.store, '甲', goal, conversation, now)
+    expect(await editProjectMemory(store, '甲', (await current())!, null, now)).toBe(true)
+    expect(await editProjectMemory(store, '甲', (await current())!, { selected: ['1'] }, now)).toBe(
+      true,
+    )
+    expect((await current())!.resume).not.toBe(view.resume)
+    expect(await reviewProjectOffer(other.store, '甲', now, goal)).toBeUndefined()
+    expect(
+      (await suggestProjectStep(other.store, { ...request, id: '重放' }, now, model)).kind,
+    ).toBe('stale')
+    expect(model).toHaveBeenCalledOnce()
+  })
+
   it('回复已发邀请后重启，不在同一空档追问另一个项目。下一段空档两个进程共用一次判断', async () => {
     const { db, store, restart } = await experiment()
     const owner = 'evening'

@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from 'node:util'
 import { pruneProjectReturns, resumeProject, type ProjectReturn } from './projectReturn'
 import type { StepDraft } from './projectSuggestion'
+import type { ProjectMemory } from './projectMemory'
 import {
   completeTurn,
   independent,
@@ -171,6 +172,7 @@ export type Book = {
   modelReady?: { service: string; epoch: number; at: number }[]
   preparations?: Preparation[]
   projectReturns?: ProjectReturn[]
+  projectMemories?: ProjectMemory[]
   stepDrafts?: StepDraft[]
   stepAttempts?: { id: string; until: number }[]
   overview?: Overview

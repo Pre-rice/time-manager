@@ -5,6 +5,7 @@ import type { Ask } from './agreements'
 import { fitStep, outstanding, type Exchange, type Invitation } from './commitments'
 import { assess } from './availability'
 import type { StepDraft } from './projectSuggestion'
+import { projectMemory } from './projectMemory'
 import { sharedExcerpts } from './preparation'
 import { read, schedule, type Book, type Store } from './durable'
 import {
@@ -79,15 +80,40 @@ export async function reviewProjectReply(store: Store, owner: string, goal: stri
   return projectReply((await read(store, owner, now)).book, goal, now)
 }
 
+// 同一处核对提问、追问、重开和接受时的依据。不能在两种选择之间自动回退。
+export function resolveResume(book: Book, goal: string, ref: string, now: number) {
+  if (typeof ref !== 'string') return
+  if (ref.startsWith('project:')) {
+    const memory = projectMemory(book, goal, now)
+    if (memory?.ref !== ref) return
+    return {
+      ref,
+      step: memory.step,
+      replies: memory.replies.map(({ at, text, step }) => ({ at, text, ...(step && { step }) })),
+    }
+  }
+  const reply = projectReply(book, goal, now)
+  if (!reply || reply.ref !== ref) return
+  return {
+    ref,
+    step: reply.step,
+    replies: reply.replies.map((r) => ({ ...r, step: reply.step })),
+  }
+}
+
 // 重新打开或答应时不能拿新材料顶替。
 function support(book: Book, draft: StepDraft, now: number) {
   const { source, goal, result } = draft
   if (result.kind !== 'offer') return
   if (draft.resume !== undefined) {
-    const reply = projectReply(book, goal, now)
-    if (!reply || reply.ref !== draft.resume) return
+    const reply = resolveResume(book, goal, draft.resume, now)
+    if (!reply) return
     const cited = reply.replies[result.cite - 1]
-    if (!source && cited) return { kind: '本人原话' as const, ...cited, step: reply.step }
+    if (!source && cited) {
+      // 真实原文可能已经被补充或纠正。展示和答应时不能把旧引文单独拿出来。
+      const later = reply.replies.slice(result.cite)
+      return { kind: '本人原话' as const, ...cited, ...(later.length && { later }) }
+    }
   }
   if (!source) return result.quote ? { kind: '本人原话' as const, text: result.quote } : undefined
   const saved = sharedExcerpts(book, goal, source.position, now)

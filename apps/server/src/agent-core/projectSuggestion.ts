@@ -7,7 +7,7 @@ import type { Snapshot } from './actions'
 import { discuss } from './discussion'
 import { read, type Book, type Store } from './durable'
 import { sharedExcerpts } from './preparation'
-import { previewProject, projectReply } from './projectDiscussion'
+import { previewProject, resolveResume } from './projectDiscussion'
 import { suspendedService } from './responsibilities'
 
 // 本人在这个项目里商量下一步。可引用一次转达，或直接接着回答上一问。
@@ -16,7 +16,7 @@ export type StepRequest = Exchange & {
   goal: string
   until: number
   position?: number
-  // 本人选中「接着这条回复商量」时携带的引用，普通提问不自动读取。
+  // 本人选择接续一段回复或已确认的项目记录。普通提问不自动读取。
   resume?: string
   replyTo?: string
 }
@@ -96,7 +96,7 @@ function pendingQuestion(book: Book, goal: string, title: string, now: number) {
     return
   const evidence = prior.source ? sharedExcerpts(book, goal, prior.source.position, now) : undefined
   if (prior.source && !isDeepStrictEqual(prior.source, evidence?.reference)) return
-  if (prior.resume !== undefined && projectReply(book, goal, now)?.ref !== prior.resume) return
+  if (prior.resume !== undefined && !resolveResume(book, goal, prior.resume, now)) return
   return {
     replyTo: prior.id,
     resume: prior.resume,
@@ -157,8 +157,8 @@ export async function suggestProjectStep(
   )
     return stale
   const ref = prior ? prior.resume : resume
-  const previous = ref !== undefined ? projectReply(book, goal, now) : undefined
-  if (ref !== undefined && (!previous || previous.ref !== ref)) return stale
+  const previous = ref !== undefined ? resolveResume(book, goal, ref, now) : undefined
+  if (ref !== undefined && !previous) return stale
   const statements = previous?.replies.map((r) => r.text) ?? []
   if (prior) statements.push(prior.original)
   statements.push(text)
@@ -172,6 +172,7 @@ export async function suggestProjectStep(
     项目: item.title,
     上次约定的一步: previous?.step,
     本人原话: statements,
+    ...(previous && { 历史回复对应的步骤: previous.replies.map((r) => r.step ?? null) }),
     上次追问: prior?.question,
     最长空档分钟: limit,
     ...(evidence && { 委托查阅范围: evidence.reference.edition }),
