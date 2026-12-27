@@ -2,6 +2,7 @@ import { and, eq, lte, sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { integer, jsonb, pgTable, text, timestamp } from 'drizzle-orm/pg-core'
 import pg from 'pg'
+import type { ContactStore } from '../../src/agent-core/contactInbox'
 import { wakeAt, type Store, type Book } from '../../src/agent-core/durable'
 import { waitingServices, workAt, type RecoveryStatus } from '../../src/agent-core/worker'
 
@@ -22,6 +23,7 @@ export function checkpoint(name: string) {
     workAt: timestamp('work_at', { withTimezone: true }),
     outages: text('outages').array().notNull(),
     monitor: jsonb('monitor').$type<RecoveryStatus>(),
+    seen: jsonb('seen').$type<Record<string, number>>().notNull().default({}),
     book: jsonb('book').$type<Book>().notNull(),
   })
   const pool = new pg.Pool({ connectionString: url, max: 2 })
@@ -79,7 +81,27 @@ export function checkpoint(name: string) {
       return rows.flatMap(({ owner, outages }) => outages.map((service) => ({ owner, service })))
     },
   }
+  const contacts: ContactStore = {
+    async load(owner) {
+      const [row] = await db
+        .select({ revision: table.revision, book: table.book, seen: table.seen })
+        .from(table)
+        .where(eq(table.owner, owner))
+      if (!row) throw new Error('未找到账号记录')
+      return row
+    },
+    async mark(owner, revision, batch, now) {
+      // 在数据库当前值前拼接，冲突键保留右侧的首次确认时间。
+      const [row] = await db
+        .update(table)
+        .set({ seen: sql`jsonb_build_object(${batch}::text, ${now}::bigint) || ${table.seen}` })
+        .where(and(eq(table.owner, owner), eq(table.revision, revision)))
+        .returning({ at: sql<number>`${table.seen} -> ${batch}::text` })
+      return row?.at
+    },
+  }
   return {
+    contacts,
     pool,
     table,
     store,

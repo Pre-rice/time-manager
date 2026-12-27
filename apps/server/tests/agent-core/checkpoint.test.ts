@@ -48,6 +48,7 @@ import { earlier, initial, later, twoCourses } from './recovery'
 import { pair } from './openConversation'
 import { checkpoint } from './checkpoint'
 import { auditContacts } from '../../src/agent-core/contactAudit'
+import { confirmContact, openContacts } from '../../src/agent-core/contactInbox'
 import { move, setup } from './sharedDays'
 import { arrange, night, warning } from './night'
 import { outstanding } from '../../src/agent-core/commitments'
@@ -124,8 +125,8 @@ describe.skipIf(!local)('隔离库的约定、唤醒与回执', () => {
     expect((await reopened.store.load(owner)).book.state.contacts).toEqual([])
   })
 
-  it('三门改期落库后进程退出，重启没有补发，也没有观察到原来的返回', async () => {
-    const { db, store, restart } = await experiment()
+  it('三门改期落库后进程退出，重启不补发。本人能找回并跨连接确认，仍缺原来的返回', async () => {
+    const { db, store, name, restart } = await experiment()
     const owner = 'student'
     const initial = await setup()
     await db.seed((await initial.load(owner)).book)
@@ -145,6 +146,80 @@ describe.skipIf(!local)('隔离库的约定、唤醒与回执', () => {
     expect(status.submissions.map((s) => [s.matterId, s.due, s.lastAlertRecordedAt])).toEqual(
       ids.map((id) => [id, at(3, 22), evening + 1]),
     )
+    const now = evening + 2
+    const page = await openContacts(db.contacts, owner, now)
+    expect(page.unconfirmed).toBe(2)
+    const [alerts, question] = page.batches
+    expect(alerts!.parts).toMatchObject(
+      ids.map((matterId) => ({ kind: '提交时间变更', matterId, due: at(3, 22) })),
+    )
+    expect(question!.parts).toEqual([
+      { kind: '进度询问', text: '当时询问了「生态学 · 观鸟记录」是否完成。' },
+    ])
+    const other = checkpoint(name)
+    onTestFinished(() => other.pool.end())
+    expect(await openContacts(other.contacts, owner, now + 1)).toEqual(page)
+    const before = await store.load(owner)
+    const results = await Promise.all([
+      confirmContact(other.contacts, owner, alerts!.reference, now + 1),
+      confirmContact(db.contacts, owner, alerts!.reference, now + 1),
+      confirmContact(db.contacts, owner, question!.reference, now + 1),
+    ])
+    expect(results).toEqual([now + 1, now + 1, now + 1])
+    expect(await store.load(owner)).toEqual(before)
+    expect(await store.save(owner, before.revision, before.book)).toBe(true)
+    expect(await restart(now + 2, 'scan')).toEqual([])
+    const reopened = checkpoint(name)
+    onTestFinished(() => reopened.pool.end())
+    expect(await confirmContact(reopened.contacts, owner, alerts!.reference, now + 3)).toBe(now + 1)
+    const after = await openContacts(reopened.contacts, owner, now + 3)
+    expect(after.unconfirmed).toBe(0)
+    expect(after.batches.map((b) => b.seenAt)).toEqual([now + 1, now + 1])
+    expect(auditContacts((await store.load(owner)).book.state, []).batches[1]!.results).toEqual([])
+  })
+
+  it('确认时另一连接先改期，旧页面不能把新内容标为已读，也不能串到同批次的其他账号', async () => {
+    const { db, name } = await experiment()
+    const other = checkpoint(name)
+    onTestFinished(() => other.pool.end())
+    const owner = 'student'
+    const initial = await setup()
+    await wake(initial, owner, evening)
+    await move(initial, evening + 1, [0, 1, 2])
+    await wake(initial, owner, evening + 1)
+    const { book } = await initial.load(owner)
+    await db.seed(book)
+    const another = blank('another')
+    another.state.contacts = book.state.contacts
+    await db.seed(another)
+    const now = evening + 2
+    const { reference } = (await openContacts(db.contacts, owner, now)).batches[0]!
+    expect(await confirmContact(db.contacts, 'another', reference, now)).toBeUndefined()
+    const racing = {
+      ...db.contacts,
+      async mark(...args: Parameters<typeof db.contacts.mark>) {
+        const s = book.school!.samples[0]!
+        await feed(
+          other.store,
+          {
+            ...sample,
+            courseId: s.courseId,
+            assignmentId: s.assignmentId,
+            checked: now,
+            revision: 3,
+            due: at(3, 17),
+          },
+          now,
+        )
+        return db.contacts.mark(...args)
+      },
+    }
+    expect(await confirmContact(racing, owner, reference, now)).toBeUndefined()
+    const current = await openContacts(other.contacts, owner, now)
+    expect(current.unconfirmed).toBe(2)
+    expect(current.batches[0]!.parts).toContainEqual(expect.objectContaining({ due: at(3, 17) }))
+    expect(await confirmContact(db.contacts, owner, current.batches[0]!.reference, now)).toBe(now)
+    expect((await openContacts(other.contacts, 'another', now)).unconfirmed).toBe(2)
   })
 
   it('两个数据库连接并发改选只有一份生效。相同项目编号不串号，清除重选不会复活旧提议', async () => {

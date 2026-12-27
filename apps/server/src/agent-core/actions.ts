@@ -133,8 +133,10 @@ export type Contact = {
   basis?: { kind: 'submission'; target: Target } | InvitationBasis
   invitation?: string
   checkIn?: string
+  checkInTopic?: CheckIn['topic']
   alert?: string
   reminded?: boolean
+  rescheduled?: true
   share?: { grant: string; confirmation?: string }
   signal?: { key: string; conversation: string; phase: SignalAction['phase'] }
   startBy?: number
@@ -734,6 +736,7 @@ function renderPart(
       at: now,
       alert: action.key,
       reminded: remind,
+      ...(fresh && item.submission!.alert?.previous && { rescheduled: true }),
       subjects: subjects(facts, [item.id]),
       ...(mismatch && { mismatch: mismatch.turn }),
       text: describeAlert(item, { fresh, included, remind }, mismatch),
@@ -745,6 +748,7 @@ function renderPart(
     return {
       at: now,
       checkIn: q.id,
+      checkInTopic: q.topic,
       subjects: subjects(facts, [q.matterId]),
       text: checkInText(q, title),
     }
