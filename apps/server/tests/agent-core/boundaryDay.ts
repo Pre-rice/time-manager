@@ -19,7 +19,7 @@ export const stopCamp = '冬令营别查了。'
 export const restart = async (s: Store) => memory(JSON.parse(JSON.stringify(await saved(s))))
 
 // 先按原约定问生态学。19:01 本人回答，随后三门课改期，19:02 两份资料发布，21:15 有空剪片。
-export async function startDay() {
+export async function beforeQuestion(cameraAt = now + 1) {
   const b = await saved(await setup())
   const jobs = pair()
   jobs.facts.grants[1]!.sources = [guide]
@@ -27,9 +27,13 @@ export async function startDay() {
   b.facts.matters.push(...jobs.facts.matters)
   b.facts.grants.push(...jobs.facts.grants)
   b.preparations = jobs.preparations!
-  for (const p of b.preparations) p.next = now + 1
+  for (const p of b.preparations) p.next = p.matterId === 'project' ? cameraAt : now + 1
   b.facts.version++
-  const store = memory(b)
+  return memory(b)
+}
+
+export async function startDay() {
+  const store = await beforeQuestion()
   if (!(await wake(store, owner, evening))?.includes('生态学')) throw Error('没有按约定发问')
   return store
 }

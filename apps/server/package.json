@@ -17,6 +17,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "agent:replay": "tsx scripts/agent-replay.ts",
+    "agent:audit": "tsx scripts/agent-audit.ts",
     "agent:runner": "tsx scripts/agent-runner.ts",
     "agent:runner:start": "node dist/runner.js",
     "agent:runner:smoke": "tsx scripts/agent-runner-smoke.ts",

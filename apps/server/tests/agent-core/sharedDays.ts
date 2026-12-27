@@ -1,4 +1,6 @@
 import type { Ask } from '../../src/agent-core/agreements'
+import type { Observation } from '../../src/agent-core/contactAudit'
+import type { State } from '../../src/agent-core/actions'
 import {
   receive,
   receiveByScope,
@@ -53,7 +55,12 @@ export async function move(store: Store, now: number, indices: number[]) {
 
 type Variant = '正常' | '第二次中断' | '核实后重启' | '持续断服'
 // 周一建档固定。两套入口从周二的同一条询问开始，后续无人接手。
-export async function sharedDays(variant: Variant, ask: Ask, send = receiveTogether) {
+export async function sharedDays(
+  variant: Variant,
+  ask: Ask,
+  send = receiveTogether,
+  trace?: { messages: Observation[]; state?: State },
+) {
   let store = await setup()
   let now = monday
   let calls = 0,
@@ -76,7 +83,10 @@ export async function sharedDays(variant: Variant, ask: Ask, send = receiveToget
       }
       now = Math.max(now, next)
       const message = await work(store, owner, now, model)
-      if (message?.kind === 'contact') sent.push(message.text)
+      if (message?.kind === 'contact') {
+        trace?.messages.push({ ...message, at: now })
+        sent.push(message.text)
+      }
     }
     throw Error('后台没有按期推进')
   }
@@ -113,6 +123,7 @@ export async function sharedDays(variant: Variant, ask: Ask, send = receiveToget
   store = memory(JSON.parse(JSON.stringify(await saved(store))))
   await advance(tomorrow + 30)
   const b = await saved(store)
+  if (trace) trace.state = b.state
   const { contacts, readings } = b.state
   const [question, alert, invite] = contacts
   const { progress, stoppedSubmissions: stops, timings } = b.facts
