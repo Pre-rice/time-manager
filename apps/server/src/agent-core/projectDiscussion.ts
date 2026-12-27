@@ -6,7 +6,7 @@ import { fitStep, outstanding, type Exchange, type Invitation } from './commitme
 import { assess } from './availability'
 import type { StepDraft } from './projectSuggestion'
 import { projectMemory } from './projectMemory'
-import { sharedExcerpts } from './preparation'
+import { projectEvidence, retainedMaterials } from './preparation'
 import { read, schedule, type Book, type Store } from './durable'
 import {
   changeReturn,
@@ -116,10 +116,11 @@ function support(book: Book, draft: StepDraft, now: number) {
     }
   }
   if (!source) return result.quote ? { kind: '本人原话' as const, text: result.quote } : undefined
-  const saved = sharedExcerpts(book, goal, source.position, now)
+  const saved = projectEvidence(book, goal, source, now)
   if (!saved || !isDeepStrictEqual(saved.reference, source)) return
   const quote = saved.quotes[result.cite - 1]
   if (!quote) return
+  if ('retained' in source) return { kind: '本人选用的留存' as const, ...quote, ...source }
   return {
     kind: '已转达' as const,
     ...quote,
@@ -186,6 +187,15 @@ type Offer = NonNullable<ReturnType<typeof previewProject>>
 
 export async function reviewProjectOffer(store: Store, owner: string, now: number, goal?: string) {
   return previewProject((await read(store, owner, now)).book, now, goal)
+}
+
+export async function reviewPreparedMaterials(
+  store: Store,
+  owner: string,
+  goal: string,
+  now: number,
+) {
+  return retainedMaterials((await read(store, owner, now)).book, goal, now)
 }
 
 // 展示的是这次约定和已转达资料的索引。保存成功后才能让本人针对这份提议作答。

@@ -71,6 +71,10 @@ export function conditions(job: Preparation) {
   return undefined
 }
 
+export function retained() {
+  return { kind: 'end', reason: '保留资料，不主动联系', retained: true } as const
+}
+
 // 停查、仅取消联系、暂停等完整重述，均不能让旧的待发结论继续生效。
 export function restrict(
   job: Preparation,
@@ -102,8 +106,7 @@ export function restrict(
     job.step = { kind: 'end', reason: '本人已叫停' }
     return '已停止查阅，不再主动转达。'
   }
-  if (job.step.kind === 'share' || job.step.kind === 'verify')
-    job.step = { kind: 'end', reason: '保留资料，不主动联系' }
+  if (job.step.kind === 'share' || job.step.kind === 'verify') job.step = retained()
   return job.step.kind === 'paused' ? '准备仍暂停，已取消主动转达。' : '保留准备，不再主动转达。'
 }
 

@@ -6,22 +6,23 @@ import { fitStep, outstanding, type Discussion, type Exchange } from './commitme
 import type { Snapshot } from './actions'
 import { discuss } from './discussion'
 import { read, type Book, type Store } from './durable'
-import { sharedExcerpts } from './preparation'
+import { projectEvidence } from './preparation'
 import { previewProject, resolveResume } from './projectDiscussion'
 import { suspendedService } from './responsibilities'
 
-// 本人在这个项目里商量下一步。可引用一次转达，或直接接着回答上一问。
+// 本人在这个项目里商量下一步。可指定一次转达或一份留存，或直接接着回答上一问。
 // 联系范围、有效期、账号和项目均由可信入口给出。
 export type StepRequest = Exchange & {
   goal: string
   until: number
   position?: number
+  retained?: string
   // 本人选择接续一段回复或已确认的项目记录。普通提问不自动读取。
   resume?: string
   replyTo?: string
 }
 
-type Reference = NonNullable<ReturnType<typeof sharedExcerpts>>['reference']
+type Reference = NonNullable<ReturnType<typeof projectEvidence>>['reference']
 export type StepDraft = {
   id: string
   goal: string
@@ -94,7 +95,7 @@ function pendingQuestion(book: Book, goal: string, title: string, now: number) {
     prior.until <= now
   )
     return
-  const evidence = prior.source ? sharedExcerpts(book, goal, prior.source.position, now) : undefined
+  const evidence = prior.source ? projectEvidence(book, goal, prior.source, now) : undefined
   if (prior.source && !isDeepStrictEqual(prior.source, evidence?.reference)) return
   if (prior.resume !== undefined && !resolveResume(book, goal, prior.resume, now)) return
   return {
@@ -129,7 +130,9 @@ export async function suggestProjectStep(
   ask: Ask,
   clock = () => now,
 ) {
-  const { owner, id, goal, text, until, position, replyTo, resume } = structuredClone(input)
+  const request = structuredClone(input)
+  const { owner, id, goal, text, until, position, retained, replyTo, resume } = request
+  const specified = position !== undefined || retained !== undefined
   const stale = { kind: 'stale' } as const
   if (
     !id.trim() ||
@@ -152,7 +155,7 @@ export async function suggestProjectStep(
     (!prior ||
       prior.replyTo !== replyTo ||
       prior.until !== until ||
-      position !== undefined ||
+      specified ||
       resume !== undefined)
   )
     return stale
@@ -162,8 +165,8 @@ export async function suggestProjectStep(
   const statements = previous?.replies.map((r) => r.text) ?? []
   if (prior) statements.push(prior.original)
   statements.push(text)
-  const evidence = position ? sharedExcerpts(book, goal, position, now) : prior?.evidence
-  if (position && !evidence) return stale
+  const evidence = specified ? projectEvidence(book, goal, request, now) : prior?.evidence
+  if (specified && !evidence) return stale
   const limit = budget(facts, now, until)
   if (!limit) return { kind: 'noTime' } as const
   if (suspendedService(book, ask.service, now)) return { kind: 'unavailable' } as const
@@ -194,8 +197,7 @@ export async function suggestProjectStep(
     Number.isSafeInteger(at) &&
     at >= now &&
     at < Math.min(until, now + 5) &&
-    (!evidence ||
-      isDeepStrictEqual(evidence, sharedExcerpts(book, goal, evidence.reference.position, at)))
+    (!evidence || isDeepStrictEqual(evidence, projectEvidence(book, goal, evidence.reference, at)))
   if (!valid(start)) return stale
   const answer = decision.safeParse(await ask(instruction, prompt)).data
   const at = clock()

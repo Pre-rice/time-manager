@@ -1,0 +1,189 @@
+import { expect, it, vi } from 'vitest'
+import { receive, wake, type Book, type Store } from '../../src/agent-core/durable'
+import {
+  answerProjectStep,
+  reviewPreparedMaterials,
+  reviewProjectOffer,
+} from '../../src/agent-core/projectDiscussion'
+import { reviewProjectQuestion, suggestProjectStep } from '../../src/agent-core/projectSuggestion'
+import { memory, monday } from './direct'
+import { pair } from './openConversation'
+import { advancePreparation, guide, office, proof, readGuide, release } from './preparation'
+import { goal, researched, tonight } from './projectReturn'
+
+const owner = 'student'
+const now = monday + 7
+const request = { owner, goal, id: 'start', text: '先从哪里开始？', until: tonight + 30 }
+const pick = { kind: 'offer', step: '列出办证明前要问的问题', minutes: 10, cite: 4 }
+const book = async (s: Store) => (await s.load(owner)).book
+const view = (s: Store, at = now) => reviewPreparedMaterials(s, owner, goal, at)
+
+it('本人打开查好的整份资料，不耗次数、不触发联系。只把指定的一份用于讨论，不能带回主动邀请', async () => {
+  const s = await researched(owner, readGuide, false)
+  const before = await book(s)
+  expect(before.state.contacts).toEqual([])
+  const [file] = await view(s)
+  expect(file!.mandate).toEqual([before.receipts[0]!.turn.text])
+  expect(file!.availableUntil).toBe(before.facts.grants[0]!.until)
+  expect(file!.quotes.filter((q) => q.selected).map((q) => q.source)).toEqual([guide, office])
+  expect(file!.quotes).toHaveLength(4)
+  expect(await book(s)).toEqual(before)
+  const { retained } = file!.reference
+  const quiet = vi.fn(async (_: string, input: string) => {
+    expect(input).not.toContain(office)
+    return { kind: 'quiet' }
+  })
+  expect((await suggestProjectStep(s, { ...request, id: 'plain' }, now, quiet)).kind).toBe('quiet')
+  for (const invalid of [{ retained: '' }, { retained, position: 1 }, { retained: 'unknown' }])
+    expect((await suggestProjectStep(s, { ...request, ...invalid }, now, quiet)).kind).toBe('stale')
+  expect(quiet).toHaveBeenCalledTimes(1)
+  const question = '你准备申请哪里的证明？'
+  const result = await suggestProjectStep(s, { ...request, retained }, now, async (_, input) => {
+    expect(JSON.parse(input).依据).toEqual(
+      file!.quotes.map((q, i) => ({ 编号: i + 1, 来源: q.source, 原文: q.text })),
+    )
+    expect(input).not.toContain(retained)
+    expect(input).not.toContain(file!.mandate[0]!)
+    return { kind: 'clarify', question }
+  })
+  expect(result.kind).toBe('clarify')
+  const restart = memory(JSON.parse(JSON.stringify(await book(s))))
+  expect(await reviewProjectQuestion(restart, owner, goal, now + 1)).toMatchObject({ question })
+  const reply = { ...request, id: 'reply', replyTo: request.id, text: '本校的。' }
+  expect((await suggestProjectStep(restart, { ...reply, retained }, now + 1, quiet)).kind).toBe(
+    'stale',
+  )
+  const next = await suggestProjectStep(restart, reply, now + 1, async (_, input) => {
+    expect(input).toContain(proof)
+    return pick
+  })
+  if (next.kind !== 'offer') throw Error('未能接着上次的资料讨论')
+  const { offer } = next
+  expect(offer.basis).toMatchObject({ kind: '本人选用的留存', retained, text: proof })
+  expect(offer.materials).toEqual([])
+  const accept = (position?: number) =>
+    answerProjectStep(
+      restart,
+      offer,
+      {
+        owner,
+        id: 'agree',
+        text: '好',
+        replyTo: offer.discussion.terms.id,
+      },
+      { matterId: goal, when: 'free' },
+      position ? { position } : null,
+      now + 2,
+      async () => ({ answer: 'accept' }),
+    )
+  expect(await accept(1)).toBe('stale')
+  expect(await accept()).toBe('accept')
+  expect((await book(restart)).state.readings).toEqual(before.state.readings)
+  expect((await book(restart)).state.contacts).toEqual([])
+  expect(JSON.stringify((await book(restart)).facts.invitations)).not.toContain(proof)
+})
+
+it('撤权、换确认、改动未摘录的更正或旧存档缺校验，不能再打开或答应旧建议', async () => {
+  const s = await researched(owner, readGuide, false)
+  const { reference } = (await view(s))[0]!
+  const input = { ...request, retained: reference.retained }
+  expect((await suggestProjectStep(s, input, now, async () => pick)).kind).toBe('offer')
+  expect(await reviewProjectOffer(s, owner, now)).toBeDefined()
+  const ask = vi.fn(async () => pick)
+  const changes: Record<string, (b: Book, p: NonNullable<Book['preparations']>[number]) => void> = {
+    撤权: (b) => (b.facts.grants = []),
+    换确认: (_, p) => (p.confirmation = 'new'),
+    改正文: (_, p) => (p.evidence[0]!.text = '更正，取消办理。'),
+    换摘录: (_, p) => (p.selected = [1]),
+    换届次: (_, p) => (p.edition = '下一届'),
+    旧记录: (_, p) => delete p.selection,
+    暂停: (_, p) => (p.hold = '待确认'),
+    改名: (b) => (b.facts.matters[0]!.title = '其他活动'),
+    停用: (b) => (b.prefs.allowed = false),
+    换范围: (b, p) => {
+      p.scope!.reads++
+      b.facts.grants[0]!.reads++
+    },
+  }
+  for (const [change, alter] of Object.entries(changes)) {
+    const b = await book(s)
+    alter(b, b.preparations![0]!)
+    const other = memory(b)
+    expect(await view(other), change).toEqual([])
+    expect(await reviewProjectOffer(other, owner, now), change).toBeUndefined()
+    expect(
+      (await suggestProjectStep(other, { ...input, id: 'again' }, now, ask)).kind,
+      change,
+    ).toBe('stale')
+  }
+  expect(ask).not.toHaveBeenCalled()
+})
+
+it('思考期间另一份来源过期，迟到的建议不能保存', async () => {
+  const s = await researched(
+    owner,
+    async (q) => ({
+      ...q,
+      kind: 'published',
+      validUntil: q.source === guide ? now + 1 : tonight,
+      paragraphs: ['第一段', '第二段'],
+    }),
+    false,
+  )
+  const file = (await view(s))[0]!
+  expect(file.availableUntil).toBe(now + 1)
+  const { retained } = file.reference
+  const clock = vi
+    .fn()
+    .mockReturnValueOnce(now)
+    .mockReturnValue(now + 1)
+  expect(
+    (await suggestProjectStep(s, { ...request, retained }, now, async () => pick, clock)).kind,
+  ).toBe('stale')
+  expect(await view(s, now + 1)).toEqual([])
+  expect((await book(s)).stepDrafts).toEqual([])
+})
+
+it.each([false, true])(
+  '两个项目用同一来源、不同届次，一份改口时另一份仍独立留存，停查=%s',
+  async (stop) => {
+    const b = pair(owner)
+    for (const [i, p] of b.preparations!.entries()) {
+      p.edition = String(2027 + i)
+      p.scope!.sources = [guide]
+      p.scope!.reads = 1
+      p.step = { kind: 'read', source: guide }
+      p.notify = i === 0
+    }
+    const s = memory(b)
+    const read = vi.fn(async (q: Parameters<typeof readGuide>[0]) => ({
+      ...q,
+      kind: 'published' as const,
+      paragraphs: [q.edition + '年办理须知'],
+    }))
+    const ask = vi.fn(async (_: string, input: string) => {
+      const data = JSON.parse(input)
+      if (data.适用范围 === '2028') return { cite: [1] }
+      const text = stop ? '短片拍摄不用查了。' : '短片拍摄只查不说。'
+      await receive(s, { owner, focus: goal, id: 'stop', text }, release + 1, async () => ({
+        change: stop ? '停止准备' : '只查不说',
+        quote: text,
+      }))
+      return { result: '符合', reason: '须本人办理', cite: [1] }
+    })
+    expect(await advancePreparation(s, owner, ask, read, release + 4)).toEqual([])
+    const after = await book(s)
+    expect(after.preparations!.map((p) => p.decisions)).toEqual([1, 1])
+    expect(read.mock.calls.map(([q]) => q.edition)).toEqual(['2027', '2028'])
+    expect(after.state.contacts).toEqual([])
+    const restart = memory(JSON.parse(JSON.stringify(after)))
+    const at = release + 5
+    const camp = await reviewPreparedMaterials(restart, owner, 'camp', at)
+    expect(camp[0]!.quotes.map((q) => q.text)).toEqual(['2028年办理须知'])
+    const camera = await view(restart, at)
+    expect(camera.flatMap((m) => m.quotes.map((q) => q.text))).toEqual(
+      stop ? [] : ['2027年办理须知'],
+    )
+    expect(await wake(restart, owner, at)).toBeUndefined()
+  },
+)

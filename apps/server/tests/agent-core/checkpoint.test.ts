@@ -31,6 +31,7 @@ import { goal, left, researched, tonight } from './projectReturn'
 import {
   answerProjectStep,
   openReturnMaterial,
+  reviewPreparedMaterials,
   reviewProjectOffer,
 } from '../../src/agent-core/projectDiscussion'
 import { suggestProjectStep } from '../../src/agent-core/projectSuggestion'
@@ -706,6 +707,64 @@ describe.skipIf(!local)('隔离库的约定、唤醒与回执', () => {
     expect(await restart(warning + 2)).toEqual([])
     expect((await store.load(owner)).book.state.contacts).toHaveLength(2)
   }, 30000)
+  it('同一份留存跨连接可用，另一个账号不能引用。答应时并发撤权不能建立邀请', async () => {
+    const { db, store, name } = await experiment()
+    const other = checkpoint(name)
+    onTestFinished(() => other.pool.end())
+    const now = monday + 7
+    for (const owner of ['甲', '乙']) {
+      const ready = await researched(owner, readGuide, false)
+      await db.seed((await ready.load(owner)).book)
+    }
+    const file = (await reviewPreparedMaterials(store, '甲', goal, now))[0]!
+    const request = {
+      id: 'idea',
+      goal,
+      until: tonight + 30,
+      retained: file.reference.retained,
+      text: '接下来做什么？',
+    }
+    const ask = vi.fn(async () => ({
+      kind: 'offer',
+      step: '列出办理证明的材料',
+      minutes: 10,
+      cite: 4,
+    }))
+    expect(
+      (await suggestProjectStep(other.store, { ...request, owner: '乙' }, now, ask)).kind,
+    ).toBe('stale')
+    const owner = '甲'
+    const result = await suggestProjectStep(other.store, { ...request, owner }, now, ask)
+    if (result.kind !== 'offer') throw Error('没有取得留存材料')
+    expect(ask).toHaveBeenCalledTimes(1)
+    const { offer } = result
+    expect(await reviewProjectOffer(store, owner, now, goal)).toEqual(offer)
+    const reply = { owner, id: 'accept', text: '好', replyTo: offer.discussion.terms.id }
+    const answer = vi.fn(async () => {
+      const { book, revision } = await other.store.load(owner)
+      book.facts.grants = []
+      book.facts.version++
+      expect(await other.store.save(owner, revision, book)).toBe(true)
+      return { answer: 'accept' }
+    })
+    expect(
+      await answerProjectStep(
+        store,
+        offer,
+        reply,
+        { matterId: goal, when: 'free' },
+        null,
+        now + 1,
+        answer,
+      ),
+    ).toBe('stale')
+    expect(answer).toHaveBeenCalledTimes(1)
+    expect(await reviewPreparedMaterials(store, owner, goal, now + 2)).toEqual([])
+    expect(await reviewProjectOffer(store, owner, now + 2, goal)).toBeUndefined()
+    expect((await store.load(owner)).book.facts.invitations).toBeUndefined()
+    expect(await reviewPreparedMaterials(store, '乙', goal, now + 2)).toHaveLength(1)
+  })
+
   it('建议和追问可从数据库接续。两个进程只邀请明确答应的一人，不再重查', async () => {
     const { db, store, restart } = await experiment()
     const now = monday + 7

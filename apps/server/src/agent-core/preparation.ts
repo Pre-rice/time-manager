@@ -2,8 +2,8 @@ import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
 import { active, blocked, followUp } from './actions'
 import { selectRequirements } from './criteria'
-import { readTogether, selectExcerpts, verified, type Reading } from './reading'
-import { conditions, type Proposal } from './mandate'
+import { readTogether, selectExcerpts, selectionId, verified, type Reading } from './reading'
+import { conditions, retained, type Proposal } from './mandate'
 import { remainingStatement } from './openMandates'
 import { stopped } from './submissionContact'
 import { pendingReadings, readingPaused } from './pendingReadings'
@@ -32,7 +32,7 @@ type Step =
   | { kind: 'share'; proof: number[] }
   | { kind: 'paused'; read?: { kind: 'read'; source: string } }
   | { kind: 'running'; revision: number }
-  | { kind: 'end'; reason: string }
+  | { kind: 'end'; reason: string; retained?: true }
 
 export type Preparation = {
   waiting?: { service: string; epoch: number; at: number; retryAfter: number }
@@ -53,6 +53,7 @@ export type Preparation = {
   evidence: Excerpt[]
   questions: { source: string; question: string }[]
   selected?: number[]
+  selection?: { at: number; id: string }
 }
 
 function access(book: Book, p: Preparation, at: number) {
@@ -249,7 +250,7 @@ async function decide(
   const missing = dependency(job, sources, pick.cite)
   if (missing) return missing
   job.selected = pick.cite
-  return job.notify ? { kind: 'verify' } : end('保留资料，不主动联系')
+  return job.notify ? { kind: 'verify' } : retained()
 }
 
 // 附件和未引用的更正同样参与过判断。任一来源已失效，就不能再沿用当时的结论。
@@ -325,6 +326,64 @@ export function sharedExcerpts(book: Book, goal: string, position: number, now: 
 
 export function sharedMaterial(book: Book, goal: string, position: number, now: number) {
   return sharedExcerpts(book, goal, position, now)?.reference
+}
+
+// 只供本人在事项中打开。展示同一委托的全部依据，标明摘录，不把摘录当成已核准的结论。
+export function retainedMaterials(book: Book, goal: string, now: number) {
+  const { facts, preparations = [] } = book
+  const item = facts.matters.find((m) => m.id === goal)
+  if (!book.prefs.allowed || !item || !Number.isSafeInteger(now)) return []
+  const held = pendingReadings(book)
+  return preparations.flatMap((p) => {
+    const { step, selection, selected } = p
+    if (
+      p.matterId !== goal ||
+      p.notify ||
+      p.hold ||
+      step.kind !== 'end' ||
+      !step.retained ||
+      !selection?.id ||
+      selection.at > now ||
+      !selected?.length ||
+      preparations.some((other) => other !== p && other.grant === p.grant) ||
+      readingPaused(book, p, held) ||
+      !access(book, p, now) ||
+      expired(p.evidence, now) ||
+      selection.id !== selectionId(facts.owner, item.title, p, selection.at)
+    )
+      return []
+    return [
+      {
+        reference: { retained: selection.id, edition: p.edition, at: selection.at },
+        mandate: p.mandate!,
+        availableUntil: p.evidence.reduce(
+          (end, e) => Math.min(end, e.validUntil ?? end),
+          Math.min(p.scope!.until, item.due ?? Infinity),
+        ),
+        quotes: p.evidence.map(({ source, text }, i) => ({
+          source,
+          text,
+          selected: selected.includes(i + 1),
+        })),
+      },
+    ]
+  })
+}
+
+// 只能指定一份本人看过的留存，或一次转达。不按标题、来源或最近时间猜测。
+export function projectEvidence(
+  book: Book,
+  goal: string,
+  source: { position?: number; retained?: string },
+  now: number,
+) {
+  if (source.retained !== undefined) {
+    if (source.position !== undefined) return
+    return retainedMaterials(book, goal, now).find((m) => m.reference.retained === source.retained)
+  }
+  return source.position !== undefined
+    ? sharedExcerpts(book, goal, source.position, now)
+    : undefined
 }
 
 function share(book: Book, p: Preparation, proof: number[], now: number) {
@@ -431,7 +490,10 @@ export async function prepare(
     job.decisions >= job.limit
   )
     return save('判断预算已用完')
-  const draft = { ...job, questions: [...job.questions] }
+  const draft: Preparation = { ...job, questions: [...job.questions] }
+  delete draft.selected
+  delete draft.reading
+  const title = facts.matters.find((m) => m.id === job.matterId)!.title
   let run: (start: number) => Promise<Result>
   if (step.kind === 'read') {
     if (!read) return save('未配置公开资料适配器')
@@ -458,7 +520,6 @@ export async function prepare(
       return
     }
     delete job.waiting
-    const title = facts.matters.find((m) => m.id === job.matterId)!.title
     run = async () => ({ step: await decide(ask, step.kind, title, draft, sources) })
     job.decisions++
   }
@@ -482,8 +543,7 @@ export async function prepare(
       (p.notify && !job.notify) ||
       !isDeepStrictEqual(p, { ...job, notify: p.notify }) ||
       !isDeepStrictEqual(access(b, p, at), grant) ||
-      b.facts.matters.find((m) => m.id === p.matterId)?.title !==
-        facts.matters.find((m) => m.id === job.matterId)?.title ||
+      b.facts.matters.find((m) => m.id === p.matterId)?.title !== title ||
       !isDeepStrictEqual(readings(b.state), readings(state))
     )
       return
@@ -539,12 +599,14 @@ export async function prepare(
     if (result.waiting) p.waiting = result.waiting
     p.evidence.push(...(result.evidence ?? []))
     p.questions = draft.questions
-    if (draft.selected) p.selected = draft.selected
+    if (draft.selected) {
+      p.selected = draft.selected
+      const id = selectionId(owner, title, p, at)
+      if (id) p.selection = { at, id }
+    }
     if (draft.reading && p.notify) p.reading = draft.reading
     p.step =
-      !p.notify && (result.step.kind === 'verify' || result.step.kind === 'share')
-        ? end('保留资料，不主动联系')
-        : result.step
+      !p.notify && (result.step.kind === 'verify' || draft.reading) ? retained() : result.step
     p.next = Math.max(result.later ?? 0, at + 1)
     if (await store.save(owner, saved.revision, saved.book)) return
   }

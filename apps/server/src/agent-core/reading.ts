@@ -43,6 +43,25 @@ function digest(prompt: string, job: Preparation, cite: number[]) {
     .digest('hex')
 }
 
+// 本人选用的是整份资料。即使摘录相同，也不能换账号、届次、委托或未摘录的更正。
+export function selectionId(owner: string, title: string, job: Preparation, at: number) {
+  const { confirmation, scope, selected } = job
+  if (!confirmation || !scope || !selected?.length || !Number.isSafeInteger(at)) return
+  return createHash('sha256')
+    .update(
+      JSON.stringify([
+        owner,
+        confirmation,
+        at,
+        scope.until,
+        scope.sources,
+        scope.reads,
+        digest(input(title, job), job, selected),
+      ]),
+    )
+    .digest('hex')
+}
+
 // 只留存且查阅已结束时，只需要一组可定位的原文。这里没有下一步动作和转达选项。
 const excerpts = z.strictObject({ cite: z.array(index).max(6) })
 export async function selectExcerpts(ask: Ask, title: string, job: Preparation) {

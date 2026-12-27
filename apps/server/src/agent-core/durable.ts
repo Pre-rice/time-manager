@@ -353,6 +353,7 @@ export function applyControls(book: Book, first: Incoming, controls: Control[], 
     }
     if (c.action === '解除暂缓') {
       delete job.hold
+      if (!job.notify) restrict(job, '只查不说')
       if (controls.length === 1)
         replies.push('「' + c.title + '」已解除暂缓，仍受原委托和授权限制。')
     } else

@@ -1,6 +1,7 @@
 import { expect, it, vi } from 'vitest'
 import { receive, wakeAt, type Store } from '../../src/agent-core/durable'
 import { confirmPreparation } from '../../src/agent-core/preparation'
+import { reviewPreparedMaterials } from '../../src/agent-core/projectDiscussion'
 import { memory, monday } from './direct'
 import {
   advancePreparation,
@@ -91,6 +92,23 @@ it('本人只托付查阅时，确认不能打开主动联系', async () => {
   expect(await confirmPreparation(store, owner, { ...approval, notify: false }, monday)).toBe(true)
   expect(await advancePreparation(store, owner, choose, readGuide)).toEqual([])
   expect((await job(store)).step).toMatchObject({ reason: '保留资料，不主动联系' })
+})
+
+it('撤回待发转达后本人仍可查阅，不能借留存重新唤醒', async () => {
+  const { store, approval } = await draft()
+  expect(await confirmPreparation(store, owner, approval, monday)).toBe(true)
+  await advancePreparation(store, owner, choose, readGuide, monday + 4)
+  expect((await job(store)).step.kind).toBe('share')
+  const view = () => reviewPreparedMaterials(store, owner, request.focus, monday + 5)
+  expect(await view()).toEqual([])
+  const text = '资料留着，不要主动找我了。'
+  await receive(store, { ...edit, text }, monday + 5, async () => ({
+    change: '只查不说',
+    quote: text,
+  }))
+  expect((await view())[0]!.quotes.filter((q) => q.selected).map((q) => q.text)).toEqual([proof])
+  expect(wakeAt(await load(store))).toBeNull()
+  expect((await load(store)).state.contacts).toEqual([])
 })
 
 it.each(['有新话', '过期', '授权变化', '已完成'])('提议后%s，旧确认不能开工', async (change) => {
