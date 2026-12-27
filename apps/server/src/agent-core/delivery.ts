@@ -113,7 +113,10 @@ function eligibility(state: DeliveryState, now: number) {
 // 先逐份核实接收记录，再考虑其余分项。一次尝试最多成功交出一次，后续只对账。
 export async function transfer(delivery: Delivery, key: Address, clock: () => number) {
   let accepted: string | undefined
-  for (let attempt = 0; attempt < 3; attempt++) {
+  // 接收与结清各自限三次条件写入。最后一次冲突后仍要读回，另一进程可能已办完。
+  let sends = 0
+  let checks = 0
+  for (;;) {
     const state = await delivery.load(key)
     if (!state) return
     const { book, revision, queuedRevision, received } = state
@@ -171,10 +174,13 @@ export async function transfer(delivery: Delivery, key: Address, clock: () => nu
       return decision === '交出'
     })
     if (!parts.length) {
-      if (waiting || (await delivery.finish(key, revision, received))) return
+      if (waiting) return
+      if (++checks > 3) break
+      if (await delivery.finish(key, revision, received)) return
       continue
     }
     if (accepted) return
+    if (++sends > 3) break
     const outgoing = packet(parts)
     if (await delivery.accept(outgoing, revision, now, received))
       accepted = receiptFor(outgoing, now).digest

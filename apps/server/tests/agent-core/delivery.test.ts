@@ -229,6 +229,52 @@ describe.skipIf(!local)('隔离库可靠交接', () => {
     },
   )
 
+  it.each(['最后接收', '交由另一进程确认', '始终冲突'])('接收与确认分别竞争，%s', async (mode) => {
+    const { db, name, key } = await pendingBatch()
+    const other = checkpoint(name)
+    onTestFinished(() => other.pool.end())
+    const clock = () => evening + 2
+    const channel = db.delivery(clock)
+    const peer = other.delivery(clock)
+    const { owner, batch } = key
+    async function interrupt() {
+      const { book, revision } = await other.store.load(owner)
+      expect(await other.store.save(owner, revision, book)).toBe(true)
+    }
+    let attempts = 0
+    let checks = 0
+    const result = transfer(
+      {
+        ...channel,
+        async accept(...args) {
+          if (++attempts < 3 || mode === '始终冲突') await interrupt()
+          return channel.accept(...args)
+        },
+        async finish(...args) {
+          if (++checks < 3) await interrupt()
+          else if (mode === '交由另一进程确认') expect(await peer.finish(...args)).toBe(true)
+          return channel.finish(...args)
+        },
+      },
+      key,
+      clock,
+    )
+    if (mode === '始终冲突') {
+      await expect(result).rejects.toThrow('交接尚未核实')
+      expect(await channel.pending()).toEqual([key])
+      expect((await db.log(owner)).received).toEqual({})
+      expect(checks).toBe(0)
+    } else {
+      await result
+      expect(checks).toBe(3)
+      const log = await db.log(owner)
+      expect(log.outbox).toEqual({})
+      expect(log.received[batch]).toMatchObject([{ positions: [2, 3, 4] }])
+      expect(log.confirmed).toEqual(log.received)
+    }
+    expect(attempts).toBe(3)
+  })
+
   it('两连接同时接收只生效一次，接收后丢应答，撤回后只对账不再发送', async () => {
     const { db, name, key } = await pendingBatch()
     const other = checkpoint(name)
