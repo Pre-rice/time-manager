@@ -2,7 +2,15 @@ import { isDeepStrictEqual } from 'node:util'
 import type { Ask } from './agreements'
 import type { Lookup } from './inquiry'
 import type { ReadPublic } from './preparation'
-import { handleIncoming, read, reviewQueued, wake, wakeAt, type Store, type Book } from './durable'
+import {
+  handleIncoming,
+  read,
+  reviewQueued,
+  wakeBatch,
+  wakeAt,
+  type Store,
+  type Book,
+} from './durable'
 import {
   modelOutages,
   recoveryFor,
@@ -150,8 +158,7 @@ export async function work(
   if ((wakeAt(book) ?? Infinity) <= now) {
     // 索引查询后可能刚好到点。独立扫描时留给唤醒任务，避免两边同时发起查阅。
     if (options === 'recovery') return
-    const text = await wake(store, owner, now, ask, clock, options.lookup, options.readPublic)
-    return text ? { kind: 'contact' as const, owner, text } : undefined
+    return wakeBatch(store, owner, now, ask, clock, options.lookup, options.readPublic)
   }
   const plan = recoveryPlan(book, now)
   if (plan?.kind !== 'scheduled' || plan.at > now) return

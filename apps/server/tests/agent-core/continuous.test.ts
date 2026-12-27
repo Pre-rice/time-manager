@@ -21,6 +21,46 @@ function at(ms: number) {
 }
 afterEach(() => vi.useRealTimers())
 
+it.each(['拒绝', '超时', '完成'])(
+  '停止时等候在途交接，%s后可按批次核对，不重复返回',
+  async (mode) => {
+    const s = memory()
+    await receive(s, message, monday, async () => accept)
+    at(evening * 60000)
+    const opts = options()
+    let release!: () => void
+    const waiting = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const failed = Error('观察端离线')
+    opts.result.mockImplementation(async () => {
+      await waiting
+      if (mode === '拒绝') throw failed
+    })
+    const worker = startWorker(s, opts)
+    await vi.advanceTimersByTimeAsync(1)
+    const batch = (await s.load(owner)).book.state.contacts[0]!.batch
+    expect(opts.result.mock.calls[0]![0].batch).toBe(batch)
+    const stopped = vi.fn()
+    const done = worker.stop().then(stopped)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(stopped).not.toHaveBeenCalled()
+    if (mode === '超时') await vi.advanceTimersByTimeAsync(opts.timeoutMs)
+    release()
+    await done
+    expect(opts.result.mock.calls[0]![1].aborted).toBe(mode === '超时')
+    if (mode === '完成') expect(opts.failed).not.toHaveBeenCalled()
+    else
+      expect(opts.failed.mock.calls).toEqual([
+        [owner, mode === '拒绝' ? failed : Error('后台服务响应超时'), batch],
+      ])
+    const next = startWorker(s, opts)
+    await vi.advanceTimersByTimeAsync(1)
+    await next.stop()
+    expect(opts.result).toHaveBeenCalledOnce()
+  },
+)
+
 function accounts(all: Record<string, Store>): Store {
   return {
     load: (id) => all[id]!.load(id),

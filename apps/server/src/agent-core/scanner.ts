@@ -1,5 +1,5 @@
 import type { Ask } from './agreements'
-import { deliverDue, wake, type Store } from './durable'
+import { dueBatch, wakeBatch, type Store } from './durable'
 import type { Lookup } from './inquiry'
 import type { ReadPublic } from './preparation'
 import { work, workAt } from './worker'
@@ -12,8 +12,8 @@ export type Runtime = {
   stopped?(): boolean
   scanFailed?(scope: 'wake' | 'work', error: unknown): void
   services(owner: string): { ask: Ask; lookup?: Lookup; readPublic?: ReadPublic }
-  result(value: Result): void
-  failed(owner: string, error: unknown): void
+  result(value: Result): unknown
+  failed(owner: string, error: unknown, batch?: string): void
   concurrency: number
 }
 
@@ -59,11 +59,16 @@ export async function runWorker(store: Store, runtime: Runtime) {
               },
             }
           : store
+        let batch: string | undefined
         const task = run(owner, local)
-          .then((result) => {
-            if (result) runtime.result(result)
+          .then(async (result) => {
+            if (!result) return
+            if (result.kind === 'contact') batch = result.batch
+            await runtime.result(result)
           })
-          .catch((error) => runtime.failed(owner, error))
+          .catch((error) =>
+            batch ? runtime.failed(owner, error, batch) : runtime.failed(owner, error),
+          )
           .finally(() => {
             active.delete(owner)
             // 只有独立履约可以逐个核对。常规任务要重查索引，避免为刚履约的人启动服务。
@@ -81,8 +86,7 @@ export async function runWorker(store: Store, runtime: Runtime) {
   }
   const reminders = lane(async (owner, store) => {
     const { ask, lookup, readPublic } = runtime.services(owner)
-    const text = await wake(store, owner, clock(), ask, clock, lookup, readPublic)
-    return text ? { kind: 'contact', owner, text } : undefined
+    return wakeBatch(store, owner, clock(), ask, clock, lookup, readPublic)
   })
   // 只记本分钟已核过且没有联系的版本。索引不提供版本时照常重读。
   const checked = new Map<string, number>()
@@ -91,9 +95,9 @@ export async function runWorker(store: Store, runtime: Runtime) {
   const immediate = lane(async (owner, store) => {
     const at = minute
     const version = versions.get(owner)
-    const text = await deliverDue(store, owner, clock)
-    if (!text && version !== undefined && minute === at) checked.set(owner, version)
-    return text ? { kind: 'contact', owner, text } : undefined
+    const result = await dueBatch(store, owner, clock)
+    if (!result && version !== undefined && minute === at) checked.set(owner, version)
+    return result
   }, 'deliver')
   const recovery = lane(async (owner, store) =>
     work(store, owner, clock(), runtime.services(owner).ask, clock, 'recovery'),

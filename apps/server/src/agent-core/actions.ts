@@ -128,6 +128,8 @@ type InvitationBasis = {
 export type Contact = {
   at: number
   text: string
+  // 同一次后台返回共用编号。历史存档缺少编号时不能按时间推断。
+  batch?: string
   basis?: { kind: 'submission'; target: Target } | InvitationBasis
   invitation?: string
   checkIn?: string

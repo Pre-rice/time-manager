@@ -7,7 +7,8 @@ type Cancellable<F> = F extends (...args: infer A) => infer R
   ? ((...args: [...A, AbortSignal]) => R) & Pick<F, keyof F>
   : never
 
-type Options = Pick<Runtime, 'concurrency' | 'result' | 'failed'> & {
+type Options = Pick<Runtime, 'concurrency' | 'failed'> & {
+  result: Cancellable<Runtime['result']>
   scanFailed(scope: 'wake' | 'work' | 'outages', error: unknown): void
   services(owner: string): { [K in keyof Services]: Cancellable<Services[K]> }
   // 只读可信监测状态，不调用模型、不发送收件内容。没有监测端时沿用原来的恢复通知。
@@ -98,6 +99,12 @@ export function startWorker(store: Store, options: Options) {
   const done = runWorker(store, {
     ...options,
     clock,
+    // 交接失败也可能已经送出。给观察端批次号用于核对，不能借超时自动重发。
+    result: bounded(
+      async (value: Parameters<Runtime['result']>[0], signal: AbortSignal) =>
+        options.result(value, signal),
+      timeout,
+    ),
     services(owner) {
       const api = options.services(owner)
       return {

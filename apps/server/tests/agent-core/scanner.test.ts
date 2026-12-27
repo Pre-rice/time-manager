@@ -77,6 +77,7 @@ async function scan(s: Store, topic: Topic, delay: number, from = start) {
   expect(events.filter((e) => e.kind === 'receipt')).toHaveLength(1)
   const sent = events.filter((e) => e.kind === 'contact')
   expect(sent.map((e) => e.at)).toEqual(book.state.contacts.map((c) => c.at))
+  expect(sent.map((e) => 'batch' in e && e.batch)).toEqual(book.state.contacts.map((c) => c.batch))
   return sent
 }
 
@@ -97,7 +98,15 @@ it.each([0, 1, 90])('慢判断在约定起点后 %i 分钟返回，串行等待�
     const sent = await scan(await interrupted(topic), topic, delay)
     expect(sent).toEqual(
       topic === '插画'
-        ? [{ kind: 'contact', owner, text: '「期末论文」做完了吗？', at: evening }]
+        ? [
+            {
+              kind: 'contact',
+              owner,
+              text: '「期末论文」做完了吗？',
+              at: evening,
+              batch: expect.any(String),
+            },
+          ]
         : [],
     )
   }
