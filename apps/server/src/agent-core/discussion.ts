@@ -22,6 +22,28 @@ export function discuss(state: State, current: Snapshot, now: number, terms: Ter
     )
   )
     throw new Error('原邀请仍有效，不能另约一次')
+  const original = describeStep(current, now, terms)
+  const after = structuredClone(terms.after)
+  const invitation = {
+    id,
+    matterId,
+    step,
+    minutes,
+    until,
+    timeZone,
+    when,
+    original,
+    ...(after && { after }),
+  }
+  check(state, { ...current, invitations: replacing(current, invitation) }, now)
+  const version = current.version + 1
+  return { ...current, version, discussion: { version, shownAt: now, terms: invitation } }
+}
+
+// 草稿跨日后按最新的偏好和暂停条件核对本人看到的条款。
+export function describeStep(current: Snapshot, now: number, terms: Terms) {
+  const { matterId, step, minutes, until, timeZone, when, after } = terms
+  const matter = current.matters.find((m) => m.id === matterId)!
   const zone = createBusinessTimeZone(timeZone)
   const time = (minute: number) => zone.format(new Date(minute * 60000)).slice(0, 16)
   const end = time(until)
@@ -36,7 +58,6 @@ export function discuss(state: State, current: Snapshot, now: number, terms: Ter
           : '你现在暂停了主动邀请。只有你重新开启后，我才会考虑在空档叫你一次'
     }
   }
-  const after = structuredClone(terms.after)
   let condition = ''
   if (after) {
     const item = current.matters.find((m) => m.id === after.matterId)
@@ -54,21 +75,7 @@ export function discuss(state: State, current: Snapshot, now: number, terms: Ter
     remembered += `到 ${changeAt} 后恢复原来的约定「${later.original}」。`
   }
   const agreement = `「${matter.title}」的下一步是${step}，预计 ${minutes} 分钟。在 ${end}（${timeZone}）之前，${condition}${scope}。`
-  const original = agreement + remembered + '这样可以吗？'
-  const invitation = {
-    id,
-    matterId,
-    step,
-    minutes,
-    until,
-    timeZone,
-    when,
-    original,
-    ...(after && { after }),
-  }
-  check(state, { ...current, invitations: replacing(current, invitation) }, now)
-  const version = current.version + 1
-  return { ...current, version, discussion: { version, shownAt: now, terms: invitation } }
+  return agreement + remembered + '这样可以吗？'
 }
 
 // 直到本人答应下一次邀请才替换已结束的约定。旧联系仍按原编号留在记录中。

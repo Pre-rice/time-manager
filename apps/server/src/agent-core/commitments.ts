@@ -145,7 +145,11 @@ export function outstanding(state: State, facts: Snapshot, now: number) {
 }
 
 // 条件跟随同一事项的最新记录。已从待办中消失，不代表截止已过或已经完成。
-export function invitationCondition(facts: Snapshot, i: Invitation, now: number): {
+export function invitationCondition(
+  facts: Snapshot,
+  i: Invitation,
+  now: number,
+): {
   ready: boolean
   blockedBy?: '待澄清' | '原邀请' | '时机偏好'
   next?: number
@@ -219,9 +223,20 @@ export function opportunity(
   capacity: ReturnType<typeof assess>,
   i: Invitation,
   future = false,
+) {
+  if (!invitationCondition(facts, i, now).ready) return
+  return fitStep(facts, now, capacity, i, future)
+}
+
+// 商议前只试排时间，不需要先造一份本人已经同意的邀请。
+export function fitStep(
+  facts: Snapshot,
+  now: number,
+  capacity: ReturnType<typeof assess>,
+  i: Pick<Invitation, 'minutes' | 'until'>,
+  future = false,
 ): (Period & { freeMinutes: number; minutesToLatestStart?: number }) | undefined {
   if (
-    !invitationCondition(facts, i, now).ready ||
     capacity.unknown.length ||
     capacity.unverified.length ||
     capacity.unplaceable.length ||

@@ -21,8 +21,13 @@ import {
 } from '../../src/agent-core/timingReview'
 import { ordinary } from './overview'
 import { cameraChoice, equipment, release, reservation, readGuide, office } from './preparation'
-import { left, tonight } from './projectReturn'
-import { openReturnMaterial } from '../../src/agent-core/projectDiscussion'
+import { goal, left, researched, tonight } from './projectReturn'
+import {
+  answerProjectStep,
+  openReturnMaterial,
+  reviewProjectOffer,
+} from '../../src/agent-core/projectDiscussion'
+import { suggestProjectStep } from '../../src/agent-core/projectSuggestion'
 import { interrupt, keep, now as interruptedAt } from './interruption'
 import { lab } from './campus'
 import { earlier, initial, later, twoCourses } from './recovery'
@@ -597,6 +602,71 @@ describe.skipIf(!local)('隔离库的约定、唤醒与回执', () => {
     expect(await store.due(warning + 2)).toEqual([owner])
     expect(await restart(warning + 2)).toEqual([])
     expect((await store.load(owner)).book.state.contacts).toHaveLength(2)
+  }, 30000)
+  it('建议和追问可从数据库接续。两个进程只邀请明确答应的一人，不再重查', async () => {
+    const { db, store, restart } = await experiment()
+    const now = monday + 7
+    const step = '列出办证明前要确认的问题'
+    for (const owner of ['接受', '未回复']) {
+      await db.seed((await (await researched(owner)).load(owner)).book)
+      const request = {
+        owner,
+        goal,
+        until: at(18, 0),
+        id: 'first-step',
+        text: '下一步怎么准备？',
+        position: 1,
+      }
+      const ask = vi.fn(async () => ({ kind: 'clarify', question: '资格证明办好了吗？' }))
+      const start = () => suggestProjectStep(store, request, now, ask)
+      expect((await Promise.all([start(), start()])).map((r) => r.kind).sort()).toEqual([
+        'clarify',
+        'stale',
+      ])
+      expect(ask).toHaveBeenCalledTimes(1)
+      const reply = {
+        owner,
+        goal,
+        until: request.until,
+        id: 'more',
+        text: '没办过。',
+        replyTo: request.id,
+      }
+      expect(
+        (
+          await suggestProjectStep(store, reply, now + 1, async () => ({
+            kind: 'offer',
+            step,
+            minutes: 10,
+            cite: 1,
+          }))
+        ).kind,
+      ).toBe('offer')
+      const offer = await reviewProjectOffer(store, owner, now + 2)
+      expect(offer?.basis).toMatchObject({ kind: '已转达', source: office })
+      if (owner === '未回复') continue
+      const agree = { owner, id: 'ok', text: '行', replyTo: offer!.discussion.terms.id }
+      expect(
+        await answerProjectStep(
+          store,
+          offer!,
+          agree,
+          { matterId: goal, when: 'free' },
+          null,
+          now + 2,
+          async () => ({ answer: 'accept' }),
+        ),
+      ).toBe('accept')
+    }
+    const events = (
+      await Promise.all([restart(tonight, 'overview'), restart(tonight, 'overview')])
+    ).flat()
+    expect(events.filter((s) => s.startsWith('模拟回顾'))).toEqual(['模拟回顾 接受'])
+    expect((await store.load('未回复')).book.state.contacts).toHaveLength(1)
+    const { book } = await store.load('接受')
+    expect(book.state.contacts).toHaveLength(2)
+    expect(book.state.contacts[1]!.text).toContain(step)
+    expect(await openReturnMaterial(store, '接受', 2, tonight)).toBeUndefined()
   }, 30000)
   it('两周后两个进程竞争接续，同名项目和相同联系序号只能打开各自的原文', async () => {
     const { db, store, restart } = await experiment()

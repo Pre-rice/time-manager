@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from 'node:util'
 import { pruneProjectReturns, resumeProject, type ProjectReturn } from './projectReturn'
+import type { StepDraft } from './projectSuggestion'
 import {
   completeTurn,
   independent,
@@ -168,6 +169,8 @@ export type Book = {
   modelReady?: { service: string; epoch: number; at: number }[]
   preparations?: Preparation[]
   projectReturns?: ProjectReturn[]
+  stepDrafts?: StepDraft[]
+  stepAttempts?: { id: string; until: number }[]
   overview?: Overview
   school?: School
   facts: Snapshot
@@ -1845,6 +1848,8 @@ export function schedule(book: Book, now: number, resumed = false) {
   const { facts, state, prefs } = book
   if (state.pending) throw new Error('不能接管其他待执行动作')
   pruneProjectReturns(book, now)
+  if (book.stepAttempts) book.stepAttempts = book.stepAttempts.filter((t) => t.until > now)
+  if (book.stepDrafts) book.stepDrafts = book.stepDrafts.filter((d) => d.until > now)
   const waiting = waitingFor(book)
   facts.checkIns = (facts.checkIns ?? []).flatMap((q) => {
     // 窗口内收到的改口，等处理完才清理原约定。窗口过后发来的消息不能让旧询问复活。

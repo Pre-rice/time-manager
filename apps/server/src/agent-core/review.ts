@@ -746,6 +746,7 @@ export async function review(
     delete input.facts.signals
     delete input.facts.signalRule
     delete input.facts.initiative
+    delete input.facts.discussion
     for (const contact of input.contacts) {
       if (contact.share || (contact.basis?.kind === 'invitation' && contact.basis.resumption))
         contact.text = ''

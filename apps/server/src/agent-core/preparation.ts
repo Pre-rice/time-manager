@@ -278,11 +278,11 @@ function material(book: Book, p: Preparation, proof: number[], now: number) {
     '我查了「' + item.title + '」' + p.edition + '的公开说明，找到了你关心的要求。',
     ...quotes.map((q) => q.source + '「' + q.text + '」'),
   ].join('\n')
-  return { text, sources: [...new Set(quotes.map((q) => q.source))] }
+  return { text, quotes, sources: [...new Set(quotes.map((q) => q.source))] }
 }
 
 // 回看只认原联系和原委托，不生成可执行动作，不消耗读取次数。
-export function sharedMaterial(book: Book, goal: string, position: number, now: number) {
+export function sharedExcerpts(book: Book, goal: string, position: number, now: number) {
   const contact = book.state.contacts[position - 1]
   if (
     !contact?.share?.confirmation ||
@@ -311,13 +311,20 @@ export function sharedMaterial(book: Book, goal: string, position: number, now: 
   const result = material(book, p, p.reading.cite, now)
   if (!result || result.text !== contact.text) return
   return {
-    position,
-    at: contact.at,
-    confirmation,
-    digest: p.reading.digest,
-    edition: p.edition,
-    sources: result.sources,
+    reference: {
+      position,
+      at: contact.at,
+      confirmation,
+      digest: p.reading.digest,
+      edition: p.edition,
+      sources: result.sources,
+    },
+    quotes: result.quotes.map(({ source, text }) => ({ source, text })),
   }
+}
+
+export function sharedMaterial(book: Book, goal: string, position: number, now: number) {
+  return sharedExcerpts(book, goal, position, now)?.reference
 }
 
 function share(book: Book, p: Preparation, proof: number[], now: number) {
