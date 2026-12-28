@@ -9,7 +9,9 @@ import { activeReminders, pendingSubmissions, sameContact } from './submissionCo
 export type Address = { owner: string; batch: string }
 export type Packet = Address & { parts: { position: number; text: string }[] }
 export type Received = Address & { at: number; positions: number[]; digest: string }
+export type Continuity = { revision: number; parts: Record<number, string> }
 export type DeliveryState = Edition & {
+  continuity?: Continuity | null
   queuedRevision: number
   seen: boolean
   received: Received[]
@@ -35,11 +37,9 @@ export function receiptFor({ owner, batch, parts }: Packet, at: number): Receive
 }
 
 // 延迟后只允许仍能独立核实的分项。新提醒接管了同一作业时，不再交出前一版。
-function eligibility(state: DeliveryState, now: number) {
-  const { book, revision, queuedRevision } = state
+function eligibility(book: Book, now: number, unchanged: boolean) {
   const { facts, prefs } = book
-  const unchanged = revision === queuedRevision
-  if (state.seen || !prefs.allowed) return () => '关闭' as const
+  if (!prefs.allowed) return () => '关闭' as const
   const quiet = (facts.quietUntil ?? now) > now
   const held = new Set(pendingSubmissions(book, waitingFor(book)))
   const active = activeReminders(book, now)
@@ -75,8 +75,6 @@ function eligibility(state: DeliveryState, now: number) {
       if (c.checkIn && now >= (c.checkInEnd ?? c.at)) return '关闭'
       if (unchanged) return c.checkIn ? '交出' : '关闭'
       if (
-        // 只有紧邻的一次写入能排除中途撤销再原样恢复。没有连续授权记录时不跨过两次变化。
-        revision !== queuedRevision + 1 ||
         !c.deliveryBasis ||
         c.deliveryBasis !== deliveryBasis(book, c) ||
         facts.progress?.some((p) => p.matterId === id) ||
@@ -128,6 +126,44 @@ function eligibility(state: DeliveryState, now: number) {
     if (quiet || held.has(id) || (submissionContactAt(facts, id) ?? Infinity) > now) return '等候'
     return contactLimit(facts, [id], now) ? '关闭' : '交出'
   }
+}
+
+// 只给新入队的询问和资料登记依据。以后每次业务写入只能删减旧项，
+// 缺一版记录也不从最新快照补造。上一版记录必须从存储读取，不能取自调用方传入的业务快照。
+export function continueDelivery(
+  book: Book,
+  revision: number,
+  pending: Record<string, number>,
+  previous: Continuity | null,
+  batch?: string,
+): Continuity {
+  const parts: Record<number, string> = {}
+  if (previous?.revision === revision) {
+    const decisions = new Map<number, ReturnType<typeof eligibility>>()
+    for (const [index, basis] of Object.entries(previous.parts)) {
+      const position = Number(index)
+      const contact = book.state.contacts[position - 1]
+      if (
+        !contact?.batch ||
+        !Object.hasOwn(pending, contact.batch) ||
+        !basis ||
+        contact.deliveryBasis !== basis ||
+        !(contact.checkIn || contact.share)
+      )
+        continue
+      // 存储时只排除已知失效项。实际交出时再按接收时钟核对期限。
+      const decide = decisions.get(contact.at) ?? eligibility(book, contact.at, false)
+      decisions.set(contact.at, decide)
+      if (decide({ contact, position }) === '交出') parts[position] = basis
+    }
+  }
+  if (batch && !Object.hasOwn(pending, batch)) {
+    book.state.contacts.forEach((c, i) => {
+      if (c.batch === batch && c.deliveryBasis && (c.checkIn || c.share))
+        parts[i + 1] = c.deliveryBasis
+    })
+  }
+  return { revision: revision + 1, parts }
 }
 
 type Entries = { contact: Contact; position: number }[]
@@ -234,10 +270,19 @@ export async function transfer(delivery: Delivery, key: Address, clock: () => nu
     const group = contactBatches(book.state).groups.get(key.batch)
     const { entries, packet, sent } = verifiedBatch(group, key, received, now)
     if (accepted && !received.some((r) => r.digest === accepted)) throw Error('无法确认接收端记录')
-    const decide = eligibility(state, now)
+    const decide = eligibility(book, now, revision === queuedRevision)
     let waiting = false
     const parts = entries.filter((entry) => {
-      if (sent.has(entry.position)) return false
+      if (state.seen || sent.has(entry.position)) return false
+      // 两次写入之间可能撤销又重授。缺少逐版记录时，只允许直接相邻的快照。
+      const { contact: c, position } = entry
+      if (
+        (c.checkIn || c.share) &&
+        revision > queuedRevision + 1 &&
+        (state.continuity?.revision !== revision ||
+          state.continuity.parts[position] !== c.deliveryBasis)
+      )
+        return false
       const decision = decide(entry)
       if (decision === '等候') waiting = true
       return decision === '交出'

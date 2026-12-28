@@ -92,10 +92,20 @@ describe.skipIf(!local)('隔离库可靠交接', () => {
     ['本人发来新话', []],
     ['跨分钟', [1]],
     ['旧存档', []],
-    ['撤权后原样恢复', []],
+    ['两次无关课程更新', [1, 2]],
+    ['五次无关课程更新', [1, 2]],
+    ['多次改课后跨分钟', [1]],
+    ['撤权后原样恢复', [1]],
+    ['完结后原样恢复', [2]],
+    ['改约后原样恢复', [2]],
+    ['原文更正后原样恢复', [1]],
+    ['静默后原样恢复', []],
+    ['无连续记录', []],
+    ['连续记录过期', []],
+    ['资料误用询问记录', [1]],
   ] as const)('询问和资料同批，接收前%s，只交出仍可核实的分项', async (mode, expected) => {
     const owner = 'student'
-    const { db, store, name } = await experiment()
+    const { db, store, name, restart } = await experiment()
     const other = checkpoint(name)
     onTestFinished(() => other.pool.end())
     const start = monday + 5
@@ -160,14 +170,41 @@ describe.skipIf(!local)('隔离库可靠交接', () => {
       if (mode === '静默') b.facts.quietUntil = now + 5
       if (mode === '跨分钟') now++
       if (mode === '旧存档') for (const c of b.state.contacts) delete c.deliveryBasis
-      if (mode === '撤权后原样恢复') {
-        const grants = b.facts.grants
-        b.facts.grants = []
+      if (mode.endsWith('原样恢复')) {
+        const restored = structuredClone(b)
+        if (mode === '撤权后原样恢复') b.facts.grants = []
+        if (mode === '完结后原样恢复') lab.done = true
+        if (mode === '改约后原样恢复')
+          b.facts.checkIns = [{ ...book.facts.checkIns![0]!, id: 'later', start: start + 8 }]
+        if (mode === '原文更正后原样恢复') b.preparations![0]!.evidence[0]!.text = '办理流程已取消'
+        if (mode === '静默后原样恢复') b.facts.quietUntil = now + 5
         b.facts.version++
         expect(await other.store.save(owner, revision, b)).toBe(true)
-        b.facts.grants = grants
-        b.facts.version++
-        expect(await other.store.save(owner, revision + 1, b)).toBe(true)
+        restored.facts.version += 2
+        expect(await other.store.save(owner, revision + 1, restored)).toBe(true)
+      } else if (
+        [
+          '两次无关课程更新',
+          '五次无关课程更新',
+          '多次改课后跨分钟',
+          '无连续记录',
+          '连续记录过期',
+          '资料误用询问记录',
+        ].includes(mode)
+      ) {
+        const count = mode === '五次无关课程更新' ? 5 : 2
+        for (let i = 0; i < count; i++) {
+          b.facts.matters.push({
+            id: 'other' + i,
+            title: '体育' + i,
+            due: null,
+            remaining: null,
+            done: false,
+          })
+          b.facts.version++
+          expect(await other.store.save(owner, revision + i, b)).toBe(true)
+        }
+        if (mode === '多次改课后跨分钟') now++
       } else if (mode === '本人叫停准备') {
         const form = (await inboxStatus(other.store, owner, now)).preparations[0]!.stop!
         expect(await stopPreparation(other.store, owner, form, now)).toBe(true)
@@ -182,9 +219,24 @@ describe.skipIf(!local)('隔离库可靠交接', () => {
         b.facts.version++
         expect(await other.store.save(owner, revision, b)).toBe(true)
       }
+      if (mode === '五次无关课程更新' || mode === '撤权后原样恢复') {
+        // 新进程只读数据库，接收成功立刻退出。旧进程此后不能重复交出。
+        await restart(now, 'exitReceived')
+        expect((await db.log(owner)).received[key!.batch]!.flatMap((r) => r.positions)).toEqual(
+          expected,
+        )
+      }
       return channel.accept(...args)
     }
-    await transfer({ ...channel, accept }, key!, clock)
+    const load: typeof channel.load = async (key) => {
+      const snapshot = await channel.load(key)
+      if (mode === '无连续记录' && snapshot) delete snapshot.continuity
+      if (mode === '连续记录过期' && snapshot?.continuity) snapshot.continuity.revision--
+      if (mode === '资料误用询问记录' && snapshot?.continuity)
+        snapshot.continuity.parts[2] = snapshot.continuity.parts[1]!
+      return snapshot
+    }
+    await transfer({ ...channel, accept, load }, key!, clock)
     await transfer(other.delivery(clock), key!, clock)
     const log = await db.log(owner)
     expect(changed).toBe(true)

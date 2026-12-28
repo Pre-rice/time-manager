@@ -3,6 +3,8 @@ import { drizzle } from 'drizzle-orm/node-postgres'
 import { integer, jsonb, pgTable, text, timestamp } from 'drizzle-orm/pg-core'
 import pg from 'pg'
 import {
+  continueDelivery,
+  type Continuity,
   invitationEvidence,
   receiptFor,
   type Delivery,
@@ -31,6 +33,7 @@ export function checkpoint(name: string) {
     monitor: jsonb('monitor').$type<RecoveryStatus>(),
     seen: jsonb('seen').$type<Record<string, number>>().notNull().default({}),
     outbox: jsonb('outbox').$type<Record<string, number>>().notNull().default({}),
+    continuity: jsonb('continuity').$type<Continuity>(),
     received: jsonb('received').$type<Record<string, Received[]>>().notNull().default({}),
     confirmed: jsonb('confirmed').$type<Record<string, Received[]>>().notNull().default({}),
     book: jsonb('book').$type<Book>().notNull(),
@@ -47,10 +50,21 @@ export function checkpoint(name: string) {
   }
   async function save(owner: string, revision: number, book: Book, batch?: string) {
     if (owner !== book.facts.owner || owner !== book.state.owner) throw new Error('账号不符')
+    // 只按存储中的上一版取交集。并发结清可以令记录过期，不能借此重建待发批次。
+    let continuity: Continuity | null = null
+    if (book.state.contacts.some((c) => c.deliveryBasis)) {
+      const [prior] = await db
+        .select({ pending: table.outbox, continuity: table.continuity })
+        .from(table)
+        .where(and(eq(table.owner, owner), eq(table.revision, revision)))
+      if (!prior) return false
+      continuity = continueDelivery(book, revision, prior.pending, prior.continuity, batch)
+    }
     const rows = await db
       .update(table)
       .set({
         revision: revision + 1,
+        continuity,
         book,
         ...schedule(book),
         ...(batch && {
@@ -142,6 +156,7 @@ export function checkpoint(name: string) {
             book: table.book,
             revision: table.revision,
             queuedRevision: sql<number>`${table.outbox} -> ${batch}::text`,
+            continuity: table.continuity,
             seen: sql<boolean>`${table.seen} ? ${batch}`,
             received: records(batch).mapWith((r: Received[]) => r),
           })
