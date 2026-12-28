@@ -32,6 +32,8 @@ import { cameraChoice, equipment, release, reservation, readGuide, office } from
 import { goal, left, researched, tonight } from './projectReturn'
 import {
   answerProjectStep,
+  finishProjectStep,
+  reviewProjectReturn,
   reviseProjectBasis,
   openReturnMaterial,
   reviewPreparedMaterials,
@@ -1088,6 +1090,21 @@ describe.skipIf(!local)('隔离库的约定、唤醒与回执', () => {
     expect(book.state.contacts[1]!.text).toContain(step)
     expect(await openReturnMaterial(store, '接受', 2, tonight)).toBeUndefined()
   }, 30000)
+  it('两人约了一样的步骤。跨连接确认甲提前做好，重启后只邀乙', async () => {
+    const { db, store, name, restart } = await experiment()
+    const other = checkpoint(name)
+    onTestFinished(() => other.pool.end())
+    for (const owner of ['甲', '乙']) await db.seed(await left(owner))
+    const view = (await reviewProjectReturn(store, '甲', goal, monday + 10))!
+    expect(await finishProjectStep(other.store, '乙', view, monday + 10)).toBe(false)
+    expect(await finishProjectStep(other.store, '甲', view, monday + 10)).toBe(true)
+    expect(await finishProjectStep(store, '甲', view, monday + 10)).toBe(false)
+    await restart(tonight, 'overview')
+    const contacts = async (owner: string) =>
+      (await store.load(owner)).book.state.contacts.filter((c) => c.invitation)
+    expect(await contacts('甲')).toHaveLength(0)
+    expect(await contacts('乙')).toHaveLength(1)
+  })
   it('两周后两个进程竞争接续，同名项目和相同联系序号只能打开各自的原文', async () => {
     const { db, store, restart } = await experiment()
     const cases = [

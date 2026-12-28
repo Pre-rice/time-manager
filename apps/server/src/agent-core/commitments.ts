@@ -151,10 +151,16 @@ export function invitationCondition(
   now: number,
 ): {
   ready: boolean
-  blockedBy?: '待澄清' | '原邀请' | '时机偏好'
+  blockedBy?: '待澄清' | '原邀请' | '时机偏好' | '项目进度'
   next?: number
   evidence?: string
 } {
+  // 本人自报整项已完成或已交，暂时不再提这一步。保留原约定，纠正进度后再按有效期判断。
+  if (
+    facts.progress?.some((p) => p.matterId === i.matterId) &&
+    facts.matters.some((m) => m.id === i.matterId && m.due === null && !m.submission)
+  )
+    return { ready: false, blockedBy: '项目进度' }
   if (
     facts.pendingTimings?.some((p) =>
       p.options.some((o) => o.id === i.id && o.goal === i.matterId && o.until > now),

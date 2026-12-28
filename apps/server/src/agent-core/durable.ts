@@ -22,6 +22,7 @@ import { outstanding, type Exchange } from './commitments'
 import { active, check, contactLimit, alertAt, type Snapshot, type State } from './actions'
 import {
   askProgress,
+  confirmsProgress,
   interpret,
   progressOptions,
   selectedProgress,
@@ -1728,6 +1729,28 @@ function applicable(
       ))
   )
     return { kind: 'clarify', reply: '这期间记录变了，还没记下进度。现在做到哪一步了？' }
+  // 约好的步骤还在等空档。「做完了」可能只指这一步，不能顺带结清整个项目或另一项询问。
+  if (
+    'basis' in outcome &&
+    (outcome.basis === 'finished' || outcome.basis === 'submitted') &&
+    candidates(book, now).some((i) => i.matterId === matterId)
+  ) {
+    const project = book.facts.matters.find(
+      (m) => m.id === matterId && m.due === null && !m.submission,
+    )
+    const text = first.turn.text.trim()
+    if (
+      project &&
+      (!text.startsWith(project.title) || !confirmsProgress(text, project.title, outcome.basis))
+    )
+      return {
+        kind: 'clarify',
+        reply:
+          '我还不确定你说的是哪一步，先保留原约定。只做完这一步可以单独结束邀请。整项都完成了，请带上项目名「' +
+          project.title +
+          '」告诉我。',
+      }
+  }
   // 只撤回紧邻的自报。收件时已办完的须逐项相同，两句都在排队时只允许多出第一句自报。
   if (outcome.kind === 'retract' && !outcome.restore && first.progressAtArrival) {
     const prior = book.receipts.at(-1)

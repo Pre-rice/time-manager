@@ -7,9 +7,11 @@ import {
   editInitiative,
   reviewInitiative,
   reviewInvitationContact,
+  timingReview,
 } from '../../src/agent-core/timingReview'
 import {
   editProjectReturn,
+  finishProjectStep,
   openReturnMaterial,
   reviewProjectReturn,
   reviewProjectOffer,
@@ -32,6 +34,84 @@ import {
 } from './projectReturn'
 
 const owner = 'student'
+it('只完成一步就单独结束这次邀请，保留整个项目与另一项询问，重约同一步不能拿旧画面确认', async () => {
+  const b = await left()
+  b.facts.checkIns = [
+    {
+      id: 'q',
+      matterId: goal,
+      topic: 'finished',
+      stop: 'finished',
+      original: '到时候问我整个冬令营做完没',
+      start: tonight,
+      end: tonight + 30,
+    },
+  ]
+  const s = memory(b)
+  const before = await reviewProjectReturn(s, owner, goal, monday + 8)
+  const result = await receiveByResponsibility(
+    s,
+    { owner, id: 'got', focus: goal, text: '冬令营的材料已经列好了。' },
+    monday + 9,
+    async () => ({ date: false, scope: 'current', follow: { kind: 'report', status: 'finished' } }),
+  )
+  expect(result.outcome.kind).toBe('clarify')
+  expect(await finishProjectStep(s, owner, before!, monday + 10)).toBe(false)
+  const view = await reviewProjectReturn(s, owner, goal, monday + 10)
+  const finish = () => finishProjectStep(s, owner, view!, monday + 10)
+  expect((await Promise.all([finish(), finish()])).sort()).toEqual([false, true])
+  const saved = (await s.load(owner)).book
+  expect(saved.projectReturns).toBeUndefined()
+  expect(saved.facts.progress ?? []).toEqual([])
+  expect(saved.facts.matters).toEqual(b.facts.matters)
+  expect(await reviewProjectReturn(s, owner, goal, monday + 11)).toBeUndefined()
+  const restored = memory(JSON.parse(JSON.stringify(saved)))
+  expect(await advance(restored, owner, monday + 11, nextNight)).toEqual([
+    [tonight, expect.stringContaining('做完了吗')],
+  ])
+  await agree(s, owner, monday + 11)
+  expect(await finishProjectStep(s, owner, view!, monday + 13)).toBe(false)
+  const next = await reviewProjectReturn(s, owner, goal, monday + 13)
+  expect(next!.target.invitation).not.toBe(view!.target.invitation)
+  expect(next!.target.step).toBe(view!.target.step)
+})
+
+it.each(['finished', 'submitted'])(
+  '自报整个项目 %s 后不再主动邀，纠正时只恢复仍有效的邀请',
+  async (status) => {
+    const s = await prepared()
+    const say = (text: string, follow: object, now: number) =>
+      receiveByResponsibility(
+        s,
+        { owner, focus: goal, id: String(now), conversation: 'main', text },
+        now,
+        async () => ({ date: false, scope: 'current', follow }),
+      )
+    const claim = await say(
+      status === 'finished' ? '冬令营已经做完了。' : '冬令营已经提交了。',
+      { kind: 'report', status },
+      monday + 9,
+    )
+    expect(claim.outcome.kind).toBe('report')
+    expect((await timingReview(s, owner, goal, monday + 10))?.invitation?.condition).toMatchObject({
+      ready: false,
+      blockedBy: '项目进度',
+    })
+    const ask = vi.fn(choose)
+    expect(await advance(s, owner, monday + 10, tonight, ask)).toEqual([])
+    expect(ask).not.toHaveBeenCalled()
+    const correction = await say(
+      '刚才说错了，冬令营还没做完。',
+      { kind: 'retract', restore: false },
+      tonight + 31,
+    )
+    expect(correction.outcome.kind).toBe('retract')
+    expect(await advance(s, owner, tonight + 32, nextNight)).toEqual([
+      [nextNight, expect.stringContaining(step)],
+    ])
+  },
+)
+
 it('同意前重启，按原提议一次保存。只问原样接受与否，不让模型挑选来源或读留话', async () => {
   const first = await researched()
   const { offer, reply, terms } = await offerStep(first, owner, monday + 7)

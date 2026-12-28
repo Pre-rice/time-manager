@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { answerDiscussion, discuss, describeStep } from './discussion'
 import type { Ask } from './agreements'
-import { fitStep, outstanding, type Exchange, type Invitation } from './commitments'
+import { fitStep, invitationKey, outstanding, type Exchange, type Invitation } from './commitments'
 import { assess } from './availability'
 import type { StepDraft } from './projectSuggestion'
 import { reviseCitation, projectMemory } from './projectMemory'
@@ -355,6 +355,29 @@ export async function answerProjectStep(
 
 export async function reviewProjectReturn(store: Store, owner: string, goal: string, now: number) {
   return returnView(await read(store, owner, now), goal, now)
+}
+
+// 本人明确选了「这一步已完成」。只结束眼前这一次邀请，不替整项报完成或取消其他询问。
+export async function finishProjectStep(
+  store: Store,
+  owner: string,
+  view: ReturnView,
+  now: number,
+) {
+  const edition = await read(store, owner, now)
+  const { book, revision } = edition
+  if (!view?.target || book.inbox.length || book.state.pending) return false
+  const { goal, invitation } = view.target
+  if (!isDeepStrictEqual(returnView(edition, goal, now), view)) return false
+  const key = invitationKey({ matterId: goal, id: invitation })
+  const { facts } = book
+  facts.limits = [
+    ...(facts.limits ?? []).filter((l) => l.key !== key),
+    { key, until: null, original: '这一步已完成' },
+  ]
+  facts.version++
+  schedule(book, now, true)
+  return store.save(owner, revision, book)
 }
 
 export async function editProjectReturn(
