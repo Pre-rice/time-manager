@@ -1,7 +1,8 @@
 import { and, eq, lte, sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
-import { integer, jsonb, pgTable, text, timestamp } from 'drizzle-orm/pg-core'
+import { bigint, integer, jsonb, pgTable, text, timestamp } from 'drizzle-orm/pg-core'
 import pg from 'pg'
+import { optionalInvitation } from '../../src/agent-core/actions'
 import {
   continueDelivery,
   type Continuity,
@@ -34,6 +35,7 @@ export function checkpoint(name: string) {
     seen: jsonb('seen').$type<Record<string, number>>().notNull().default({}),
     outbox: jsonb('outbox').$type<Record<string, number>>().notNull().default({}),
     continuity: jsonb('continuity').$type<Continuity>(),
+    lastReceivedAt: bigint('last_received_at', { mode: 'number' }),
     received: jsonb('received').$type<Record<string, Received[]>>().notNull().default({}),
     confirmed: jsonb('confirmed').$type<Record<string, Received[]>>().notNull().default({}),
     book: jsonb('book').$type<Book>().notNull(),
@@ -60,6 +62,8 @@ export function checkpoint(name: string) {
       if (!prior) return false
       continuity = continueDelivery(book, revision, prior.pending, prior.continuity, batch)
     }
+    const outgoing = batch ? book.state.contacts.filter((c) => c.batch === batch) : []
+    const optional = outgoing.length && outgoing.every(optionalInvitation)
     const rows = await db
       .update(table)
       .set({
@@ -71,7 +75,13 @@ export function checkpoint(name: string) {
           outbox: sql`${table.outbox} || jsonb_build_object(${batch}::text, ${revision + 1}::integer)`,
         }),
       })
-      .where(and(eq(table.owner, owner), eq(table.revision, revision)))
+      .where(
+        and(
+          eq(table.owner, owner),
+          eq(table.revision, revision),
+          optional ? sql`${table.lastReceivedAt} is distinct from ${outgoing[0]!.at}` : undefined,
+        ),
+      )
       .returning({ owner: table.owner })
     return rows.length === 1
   }
@@ -81,7 +91,11 @@ export function checkpoint(name: string) {
         .select({
           revision: table.revision,
           book: table.book,
-          ...(invitationAt !== undefined && { seen: table.seen, confirmed: table.confirmed }),
+          ...(invitationAt !== undefined && {
+            seen: table.seen,
+            confirmed: table.confirmed,
+            lastReceivedAt: table.lastReceivedAt,
+          }),
         })
         .from(table)
         .where(eq(table.owner, owner))
@@ -89,7 +103,12 @@ export function checkpoint(name: string) {
       const { revision, book, confirmed, seen } = row
       if (invitationAt === undefined || !confirmed || !seen) return { revision, book }
       const evidence = invitationEvidence(book.state, invitationAt, confirmed, seen)
-      return { revision, book, ...(evidence && { invitationEvidence: evidence }) }
+      return {
+        revision,
+        book,
+        lastReceivedAt: row.lastReceivedAt ?? null,
+        invitationEvidence: evidence,
+      }
     },
     save: (owner, revision, book) => save(owner, revision, book),
     async due(now, scope, versions) {
@@ -157,6 +176,7 @@ export function checkpoint(name: string) {
             revision: table.revision,
             queuedRevision: sql<number>`${table.outbox} -> ${batch}::text`,
             continuity: table.continuity,
+            lastReceivedAt: table.lastReceivedAt,
             seen: sql<boolean>`${table.seen} ? ${batch}`,
             received: records(batch).mapWith((r: Received[]) => r),
           })
@@ -164,7 +184,7 @@ export function checkpoint(name: string) {
           .where(and(eq(table.owner, owner), sql`${table.outbox} ? ${batch}`))
         return row
       },
-      async accept(packet, revision, minute, previous) {
+      async accept(packet, revision, minute, previous, optional) {
         const { owner, batch } = packet
         const at = clock()
         if (at !== minute) return false
@@ -174,11 +194,15 @@ export function checkpoint(name: string) {
         if (!record.positions.length || positions.length !== new Set(positions).size) return false
         const rows = await db
           .update(table)
-          .set({ received: sql`${table.received} || ${JSON.stringify({ [batch]: all })}::jsonb` })
+          .set({
+            lastReceivedAt: sql`greatest(${table.lastReceivedAt},${at}::bigint)`,
+            received: sql`${table.received} || ${JSON.stringify({ [batch]: all })}::jsonb`,
+          })
           .where(
             and(
               eq(table.owner, owner),
               eq(table.revision, revision),
+              optional ? sql`${table.lastReceivedAt} is distinct from ${at}` : undefined,
               sql`${table.outbox} ? ${batch} and not (${table.seen} ? ${batch})`,
               sql`${records(batch)} = ${JSON.stringify(previous)}::jsonb`,
             ),

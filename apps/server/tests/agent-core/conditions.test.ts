@@ -430,29 +430,43 @@ it('同晚实测核对所有候选、条件和风险提醒，最后一句简称�
   expect(rows.mock.calls.map(([row]) => row.match)).toEqual([true, true, true, false])
 })
 
-it.each([false, true])('刚联系后同分钟重启，只有明确要求首个空档才追加邀请 %s', async (first) => {
-  const store = memory(await project())
-  if (first) {
-    await say(store, '毕业短片等我说期末论文写完了，在第一个空档叫我。', {
-      ...timing('reported'),
-      firstQuote: '第一个空档',
+it.each([
+  [false, false],
+  [true, false],
+  [false, true],
+  [true, true],
+])(
+  '刚联系后同分钟重启，只有明确要求首个空档才追加邀请。首个空档=%s，延迟接收=%s',
+  async (first, delayed) => {
+    const store = memory(await project())
+    if (first) {
+      await say(store, '毕业短片等我说期末论文写完了，在第一个空档叫我。', {
+        ...timing('reported'),
+        firstQuote: '第一个空档',
+      })
+      await say(store, '期末论文写完了。', finished, monday + 2)
+    }
+    const { book } = await store.load(owner)
+    book.state.contacts.push({
+      at: delayed ? evening - 10 : evening,
+      text: '报名时间已提前。',
+      subjects: [{ id: 'signup', due: null }],
     })
-    await say(store, '期末论文写完了。', finished, monday + 2)
-  }
-  const { book } = await store.load(owner)
-  book.state.contacts.push({
-    at: evening,
-    text: '报名时间已提前。',
-    subjects: [{ id: 'signup', due: null }],
-  })
-  book.state.next = evening
-  const restarted = memory(JSON.parse(JSON.stringify(book)))
-  const ask = vi.fn(choose)
-  const text = await wake(restarted, owner, evening, ask)
-  expect(text).toEqual(first ? expect.stringContaining('毕业短片') : undefined)
-  expect(ask).not.toHaveBeenCalled()
-  if (!first) expect(await wake(restarted, owner, late, ask)).toContain('毕业短片')
-})
+    book.state.next = evening
+    const restarted = memory(JSON.parse(JSON.stringify(book)))
+    const ask = vi.fn(choose)
+    const loaded: Store = delayed
+      ? {
+          ...restarted,
+          load: async (id) => ({ ...(await restarted.load(id)), lastReceivedAt: evening }),
+        }
+      : restarted
+    const text = await wake(loaded, owner, evening, ask)
+    expect(text).toEqual(first ? expect.stringContaining('毕业短片') : undefined)
+    expect(ask).not.toHaveBeenCalled()
+    if (!first) expect(await wake(restarted, owner, late, ask)).toContain('毕业短片')
+  },
+)
 
 it('普通邀请保持安静，明确首个空档仍按约定和实际前置条件执行', async () => {
   const store = memory(await project())

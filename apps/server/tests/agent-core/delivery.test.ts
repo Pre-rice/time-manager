@@ -1,10 +1,15 @@
 import { onTestFinished, it, expect, vi, describe } from 'vitest'
-import { invitationEvidence, receiptFor, transfer } from '../../src/agent-core/delivery'
+import {
+  invitationEvidence,
+  receiptFor,
+  transfer,
+  type Delivery,
+} from '../../src/agent-core/delivery'
 import { runWorker } from '../../src/agent-core/scanner'
-import { receiveByResponsibility, wake, schedule, type Book } from '../../src/agent-core/durable'
-import { choose, tomorrow } from './conditions'
+import { receiveByResponsibility, wake, schedule, type Store } from '../../src/agent-core/durable'
+import { advance, choose, late, project, tomorrow } from './conditions'
 import { reviewInitiative, editInitiative } from '../../src/agent-core/timingReview'
-import { sameNight, later } from './invitationContext'
+import { sameNight, later, beforeAlert } from './invitationContext'
 import { confirmContact, openContacts } from '../../src/agent-core/contactInbox'
 import { changeReminders, inboxStatus, stopPreparation } from '../../src/agent-core/handoff'
 import { checkpoint } from './checkpoint'
@@ -17,6 +22,14 @@ import { feed, sample } from './evidence'
 import { ids } from './reminderClarification'
 import { scan as scanSchool } from './schoolList'
 import { at } from './week'
+
+function withQueue(store: Store, channel: Delivery): Store {
+  return {
+    ...store,
+    save: (id, rev, book, batch) =>
+      batch ? channel.enqueue(id, rev, book, batch) : store.save(id, rev, book),
+  }
+}
 
 async function changedCourses() {
   const s = await setup()
@@ -71,10 +84,17 @@ it('同批其他分项已收到，不能算邀请已收到。跨账号、正文�
       { [batch]: [receiptFor({ ...packet, owner: id }, evening)] },
       { [batch]: later + 1 },
     )
-  expect(evidence()).toEqual({ received: false, acknowledged: undefined })
-  expect(evidence('另一人')?.received).toBeUndefined()
+  expect(evidence().get(1)).toEqual({
+    delivery: { status: '接收端未接收' },
+    acknowledged: undefined,
+  })
+  expect(evidence().get(2)?.delivery).toEqual({ status: '接收端已接收', at: evening })
+  expect(evidence('另一人').get(1)?.delivery.status).toBe('未核实')
   state.contacts[1]!.text = '变更过的内容'
-  expect(evidence()?.received).toBeUndefined()
+  expect(evidence().get(1)?.delivery.status).toBe('未核实')
+  for (let i = 0; i < 4; i++)
+    state.contacts.push({ at: evening, text: '其他联系', subjects: [], batch: 'other' + i })
+  expect([...evidence().keys()].sort()).toEqual([1, 3, 4, 5, 6])
 })
 
 describe.skipIf(!local)('隔离库可靠交接', () => {
@@ -358,6 +378,142 @@ describe.skipIf(!local)('隔离库可靠交接', () => {
       ])
     },
   )
+  it.each(['提前收到', '选时前', '接收未对账', '判断中', '交出前'])(
+    '18:25 的询问延迟到达，19 点不在刚接收后追加可选邀请，%s',
+    async (mode) => {
+      const { db, store, name } = await experiment()
+      const other = checkpoint(name)
+      onTestFinished(() => other.pool.end())
+      const owner = 'student'
+      const book = await project(owner)
+      let now = evening - 35
+      const clock = () => now
+      const channel = db.delivery(clock)
+      const delayed = other.delivery(clock)
+      const queue = withQueue(store, channel)
+      book.facts.checkIns = [
+        {
+          id: 'q',
+          matterId: book.facts.matters[0]!.id,
+          original: '问我论文写完没',
+          topic: 'finished',
+          stop: 'finished',
+          start: now,
+          end: evening + 5,
+        },
+      ]
+      book.facts.version++
+      book.state.next = now
+      await db.seed(book)
+      await advance(queue, owner, now, now)
+      const [key] = await channel.pending()
+      now = mode === '提前收到' ? evening - 20 : evening
+      const deliver = () => transfer(delayed, key!, clock)
+      if (mode === '选时前' || mode === '提前收到') await deliver()
+      if (mode === '接收未对账')
+        await expect(
+          transfer(
+            {
+              ...delayed,
+              finish: async () => {
+                throw Error('接收端已收，发送端中断')
+              },
+            },
+            key!,
+            clock,
+          ),
+        ).rejects.toThrow('发送端中断')
+      now = evening
+      const ask = vi.fn(async (_: string, input: string) => {
+        if (mode === '判断中') await deliver()
+        if (mode === '提前收到')
+          expect(JSON.parse(input).之前的联系[0]).toMatchObject({
+            接收距今分钟: 20,
+            用途: '约定询问',
+          })
+        return choose()
+      })
+      const text = await wake(queue, owner, now, ask)
+      expect(ask).toHaveBeenCalledTimes(['选时前', '接收未对账'].includes(mode) ? 0 : 1)
+      if (mode === '提前收到' || mode === '交出前') {
+        expect(text).toContain('毕业短片')
+        const invite = (await channel.pending()).find((k) => k.batch !== key!.batch)!
+        await transfer(
+          {
+            ...channel,
+            accept: async (...args) => {
+              if (mode === '交出前') await deliver()
+              return channel.accept(...args)
+            },
+          },
+          invite,
+          clock,
+        )
+      } else expect(text).toBeUndefined()
+      await deliver()
+      const log = await db.log(owner)
+      expect(log.outbox).toEqual({})
+      expect(
+        Object.values(log.received)
+          .flat()
+          .map((r) => r.at)
+          .sort(),
+      ).toEqual(mode === '提前收到' ? [evening - 20, evening] : [evening])
+      expect(log.received[key!.batch]![0]!.positions).toEqual([1])
+      if (mode === '选时前' || mode === '判断中' || mode === '接收未对账')
+        expect(await wake(queue, owner, late, choose)).toContain('毕业短片')
+    },
+  )
+  it.each([
+    ['正常接收', '接收端已接收', '未见记录'],
+    ['已接收并确认', '接收端已接收', '已确认'],
+    ['站内确认', '接收端未接收', '已确认'],
+    ['关闭', '接收端未接收', '未见记录'],
+    ['未结清', '未核实', '未见记录'],
+  ] as const)(
+    '催交后一分钟，选时看到与站内回看一致的交接和本人确认，%s',
+    async (mode, delivery, seen) => {
+      const { db, store } = await experiment()
+      const owner = 'student'
+      const b = await beforeAlert(owner)
+      let now = evening - 1
+      const clock = () => now
+      const channel = db.delivery(clock)
+      await db.seed(b)
+      const queue = withQueue(store, channel)
+      await advance(queue, owner, now, now)
+      const [key] = await channel.pending()
+      if (mode === '正常接收' || mode === '已接收并确认') await transfer(channel, key!, clock)
+      if (mode === '已接收并确认' || mode === '站内确认') {
+        const page = await openContacts(db.contacts, owner, now)
+        expect(await confirmContact(db.contacts, owner, page.batches[0]!.reference, now)).toBe(now)
+      }
+      now++
+      if (mode === '关闭' || mode === '站内确认') await transfer(channel, key!, clock)
+      const page = await openContacts(db.contacts, owner, now)
+      expect(page.batches[0]!.parts[0]!.delivery.status).toBe(delivery)
+      const prompts: string[] = []
+      await wake(queue, owner, now, async (_, input) => {
+        prompts.push(input)
+        return { picks: [], reason: '暂缓' }
+      })
+      expect(prompts).toHaveLength(1)
+      const input = prompts[0]!
+      const [previous] = JSON.parse(input).之前的联系
+      expect(previous).toMatchObject({ 用途: '临期催交', 交接: delivery, 本人确认: seen })
+      expect(previous.接收距今分钟).toBe(delivery === '接收端已接收' ? 1 : undefined)
+      expect(input).not.toContain(key!.batch)
+      expect(input).not.toContain('内部版本')
+      // 对账或本人确认本身不能触发同一空档再问。
+      if (mode === '未结清') await transfer(channel, key!, clock)
+      await confirmContact(db.contacts, owner, page.batches[0]!.reference, now)
+      await wake(queue, owner, now + 1, async (_, text) => {
+        prompts.push(text)
+        return choose()
+      })
+      expect(prompts).toHaveLength(1)
+    },
+  )
   it.each(['已接收', '已关闭', '已确认', '未结清', '接收后未结清'])(
     '次段空档只报告可核对的交接与本人确认，%s',
     async (mode) => {
@@ -369,11 +525,7 @@ describe.skipIf(!local)('隔离库可靠交接', () => {
       let at = evening
       const clock = () => at
       const channel = db.delivery(clock)
-      const queue = {
-        ...store,
-        save: (id: string, rev: number, b: Book, batch?: string) =>
-          batch ? channel.enqueue(id, rev, b, batch) : store.save(id, rev, b),
-      }
+      const queue = withQueue(store, channel)
       expect(await wake(queue, owner, evening, choose)).toContain('毕业短片')
       const [key] = await channel.pending()
       if (mode === '已确认') {
@@ -838,7 +990,7 @@ describe.skipIf(!local)('隔离库可靠交接', () => {
     const accept = vi.spyOn(channel, 'accept')
     await transfer(channel, { owner, batch }, () => now)
     const recovered = { owner, batch, parts: [{ position: 4, text: book.state.contacts[3]!.text }] }
-    expect(accept).toHaveBeenCalledExactlyOnceWith(recovered, expect.any(Number), now, [])
+    expect(accept).toHaveBeenCalledExactlyOnceWith(recovered, expect.any(Number), now, [], false)
     const receipt = receiptFor(recovered, now)
     expect(await db.log(owner)).toMatchObject({
       received: { [batch]: [receipt] },

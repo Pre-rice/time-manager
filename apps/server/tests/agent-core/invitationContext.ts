@@ -67,7 +67,7 @@ export async function invitationContext(ask: Ask, record: (row: object) => void)
   }
 }
 
-export async function afterAlert(owner: string, change = false, remind = true) {
+export async function beforeAlert(owner: string, change = false, remind = true) {
   const b = await project(owner)
   const item = b.facts.matters[0]!
   const at = evening - 1
@@ -79,7 +79,12 @@ export async function afterAlert(owner: string, change = false, remind = true) {
     ...(remind && { remindAt: at }),
     ...(change && { previous: { due: item.due! + 60, lock: null } }),
   }
-  const s = memory(b)
+  return b
+}
+
+export async function afterAlert(owner: string, change = false, remind = true) {
+  const at = evening - 1
+  const s = memory(await beforeAlert(owner, change, remind))
   await advance(s, owner, at, at)
   const { book } = await s.load(owner)
   if (!book.state.contacts[0]?.alert) throw Error('未生成提交提醒')

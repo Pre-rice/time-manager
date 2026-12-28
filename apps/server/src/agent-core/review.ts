@@ -30,6 +30,7 @@ import {
   personal,
   planningCapacity,
   proposal,
+  recentContacts,
   relayLimit,
   startNotice,
   type Action,
@@ -360,7 +361,7 @@ function availableInvitations(state: State, context: Context) {
 
 // 判断是否需要重新考虑和提供给模型的进度，使用同一份依据。
 export function invitationHistory({ facts, contacts, now }: Context) {
-  const recent = contacts.slice(-4)
+  const recent = recentContacts(contacts)
   const overdue = facts.matters.flatMap((m) => {
     if (
       m.done ||

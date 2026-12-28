@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { createBusinessTimeZone } from '@tm/shared'
 import { check, type Contact } from './actions'
 import { contactBatches } from './contactAudit'
-import { confirmedDelivery, type Received } from './delivery'
+import { confirmedDelivery, contactDelivery, type Received } from './delivery'
 import { waitingFor, type Book, type Edition } from './durable'
 import { sharedExcerpts } from './preparation'
 import { submissionContactAt } from './submission'
@@ -118,15 +118,10 @@ async function history(store: ContactStore, owner: string, now: number) {
       .update(JSON.stringify([owner, batch, at, contents]))
       .digest('hex')
     const sent = confirmedDelivery(entries, { owner, batch }, confirmed, now)
-    const parts = contents.map((part, i) => {
-      const receivedAt = sent?.get(entries[i]!.position)
-      const delivery = !sent
-        ? { status: '未核实' as const }
-        : receivedAt === undefined
-          ? { status: '接收端未接收' as const }
-          : { status: '接收端已接收' as const, at: receivedAt }
-      return { ...part, delivery }
-    })
+    const parts = contents.map((part, i) => ({
+      ...part,
+      delivery: contactDelivery(sent, entries[i]!.position),
+    }))
     const seenAt = Object.hasOwn(seen, batch) ? seen[batch]! : null
     return { reference: { owner, batch, view }, at, parts, seenAt }
   }

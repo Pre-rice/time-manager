@@ -1,5 +1,13 @@
 import { createHash } from 'node:crypto'
-import { check, contactLimit, lastProactiveInvitation, type Contact, type State } from './actions'
+import {
+  check,
+  contactLimit,
+  lastProactiveInvitation,
+  optionalInvitation,
+  recentContacts,
+  type Contact,
+  type State,
+} from './actions'
 import { contactBatches, deliveryBasis } from './contactAudit'
 import { sharedExcerpts } from './preparation'
 import { waitingFor, type Book, type Edition } from './durable'
@@ -24,7 +32,14 @@ export type Delivery = {
   enqueue(owner: string, revision: number, book: Book, batch: string): Promise<boolean>
   pending(): Promise<Address[]>
   load(key: Address): Promise<DeliveryState | undefined>
-  accept(packet: Packet, revision: number, minute: number, previous: Received[]): Promise<boolean>
+  // 接收时原子更新账号最近接收分钟。可选邀请须在同次写入中排除刚收到的其他联系。
+  accept(
+    packet: Packet,
+    revision: number,
+    minute: number,
+    previous: Received[],
+    optional: boolean,
+  ): Promise<boolean>
   finish(key: Address, revision: number, receipts: Received[]): Promise<boolean>
 }
 
@@ -226,25 +241,53 @@ export function confirmedDelivery(
   }
 }
 
+export function contactDelivery(sent: Map<number, number> | undefined, position: number) {
+  const at = sent?.get(position)
+  if (!sent) return { status: '未核实' as const }
+  if (at === undefined) return { status: '接收端未接收' as const }
+  return { status: '接收端已接收' as const, at }
+}
+
+export type ContactEvidence = {
+  delivery: ReturnType<typeof contactDelivery>
+  acknowledged: boolean | undefined
+}
+
+// 近期联系按分项记接收，按整批记本人确认。最后一次主动邀请可能早于这几条联系。
 export function invitationEvidence(
   state: State,
   now: number,
   confirmed: Record<string, Received[]>,
   seen: Record<string, number>,
 ) {
+  const { contacts } = state
   const last = lastProactiveInvitation(state)
-  if (!last?.batch || last.at > now) return
-  const { batch } = last
-  const at = Object.hasOwn(seen, batch) ? seen[batch] : undefined
-  const acknowledged =
-    at === undefined
-      ? false
-      : Number.isSafeInteger(at) && at >= last.at && at <= now
-        ? true
-        : undefined
-  const entries = contactBatches(state).groups.get(batch)
-  const sent = confirmedDelivery(entries, { owner: state.owner, batch }, confirmed, now)
-  return { received: sent?.has(state.contacts.lastIndexOf(last) + 1), acknowledged }
+  const recent = recentContacts(contacts)
+  const start = contacts.length - recent.length
+  const positions = recent.map((_, i) => start + i + 1)
+  if (last && !recent.includes(last)) positions.push(contacts.lastIndexOf(last) + 1)
+  const { groups } = contactBatches(state)
+  const batches = new Map<string, ReturnType<typeof confirmedDelivery>>()
+  const facts = new Map<number, ContactEvidence>()
+  for (const position of positions) {
+    const c = contacts[position - 1]!
+    if (!c.batch || !Number.isSafeInteger(c.at) || c.at > now) continue
+    const { batch } = c
+    if (!batches.has(batch))
+      batches.set(
+        batch,
+        confirmedDelivery(groups.get(batch), { owner: state.owner, batch }, confirmed, now),
+      )
+    const at = Object.hasOwn(seen, batch) ? seen[batch] : undefined
+    const acknowledged =
+      at === undefined
+        ? false
+        : Number.isSafeInteger(at) && at >= c.at && at <= now
+          ? true
+          : undefined
+    facts.set(position, { delivery: contactDelivery(batches.get(batch), position), acknowledged })
+  }
+  return facts
 }
 
 // 先逐份核实接收记录，再考虑其余分项。一次尝试最多成功交出一次，后续只对账。
@@ -274,6 +317,7 @@ export async function transfer(delivery: Delivery, key: Address, clock: () => nu
     let waiting = false
     const parts = entries.filter((entry) => {
       if (state.seen || sent.has(entry.position)) return false
+      if (state.lastReceivedAt === now && optionalInvitation(entry.contact)) return false
       // 两次写入之间可能撤销又重授。缺少逐版记录时，只允许直接相邻的快照。
       const { contact: c, position } = entry
       if (
@@ -296,7 +340,8 @@ export async function transfer(delivery: Delivery, key: Address, clock: () => nu
     if (accepted) return
     if (++sends > 3) break
     const outgoing = packet(parts)
-    if (await delivery.accept(outgoing, revision, now, received))
+    const optional = parts.some(({ contact }) => optionalInvitation(contact))
+    if (await delivery.accept(outgoing, revision, now, received, optional))
       accepted = receiptFor(outgoing, now).digest
   }
   throw Error('交接尚未核实，保留待处理批次')

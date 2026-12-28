@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import type { ContactEvidence } from './delivery'
 import { describeSubmission } from './submission'
 import { conflicts } from './conflicts'
 import type { Ask } from './agreements'
@@ -129,19 +130,27 @@ type InvitationReview = ScheduledReview & {
   hasInvitationReply?(id: string, goal: string, sent: number): boolean
 }
 
+function contactSummary(evidence: ContactEvidence | undefined, now: number) {
+  const { delivery, acknowledged } = evidence ?? {}
+  return {
+    交接: delivery?.status ?? '未核实',
+    ...(delivery?.status === '接收端已接收' && { 接收距今分钟: now - delivery.at }),
+    本人确认: acknowledged === undefined ? '未知' : acknowledged ? '已确认' : '未见记录',
+  }
+}
+
 // 即使中间插入多条提醒，仍保留上次主动邀请的时间。不给模型转发步骤、留言或答复正文。
 function previousInvitation(state: State, now: number, decide: InvitationReview) {
   const last = lastProactiveInvitation(state)
   if (!last?.invitation || last.at > now || last.subjects.length !== 1) return
   const reply = decide.hasInvitationReply?.(last.invitation, last.subjects[0]!.id, last.at)
-  const { received, acknowledged } = decide.invitationEvidence ?? {}
+  const evidence = decide.invitationEvidence?.get(state.contacts.lastIndexOf(last) + 1)
   return {
     repliedTo: reply ? last.invitation : undefined,
     summary: {
       方式: purpose(last),
       距今分钟: now - last.at,
-      交接: received === undefined ? '未核实' : received ? '接收端已接收' : '接收端未接收',
-      本人确认: acknowledged === undefined ? '未知' : acknowledged ? '已确认' : '未见记录',
+      ...contactSummary(evidence, now),
       直接回复: reply === undefined ? '未知' : reply ? '已收到' : '未见记录',
     },
   }
@@ -157,6 +166,9 @@ export type DecideFromOptions = (input: {
     时间: string
     涉及: string[]
     用途?: string
+    交接?: string
+    接收距今分钟?: number
+    本人确认?: string
     催交事项?: { 时限: string; 本人进度: string }
     排期提醒对应的最晚起点?: string
   }[]
@@ -272,6 +284,12 @@ export async function deliberate(
               },
             }),
             ...(invitations && { 用途: purpose(c) }),
+            ...(invitations &&
+              c.batch &&
+              contactSummary(
+                decide.invitationEvidence?.get(state.contacts.length - recent.length + i + 1),
+                now,
+              )),
             ...(c.startBy !== undefined && { 排期提醒对应的最晚起点: time(c.startBy) }),
             涉及: snapshot.matters
               .filter((m) => !m.done && c.subjects.some((s) => s.id === m.id))

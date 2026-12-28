@@ -450,6 +450,15 @@ export function unseenMismatch(state: State, facts: Snapshot, item: Matter) {
   return
 }
 
+// 选时的近期联系与交接证据使用同一窗口。
+export function recentContacts(contacts: Contact[]) {
+  return contacts.slice(-4)
+}
+
+export function optionalInvitation(c: Contact) {
+  return c.basis?.kind === 'invitation' && c.basis.channel === 'optional'
+}
+
 export function lastProactiveInvitation(state: State) {
   return state.contacts.findLast(
     (c) =>

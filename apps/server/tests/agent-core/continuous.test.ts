@@ -92,7 +92,7 @@ it('交接索引卡住不耽误到点询问，接收超时后只在下一分钟�
         revision = expected + 1
         return s.save(id, expected, book)
       },
-      async accept(packet, _revision, minute, _previous, signal) {
+      async accept(packet, _revision, minute, _previous, _optional, signal) {
         received.push(receiptFor(packet, minute))
         response = signal
         return new Promise<boolean>(() => {})
