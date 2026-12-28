@@ -9,11 +9,12 @@ import { candidates } from './references'
 type Source = NonNullable<ReturnType<typeof sharedMaterial>>
 type Link = Pick<Source, 'position' | 'at' | 'confirmation' | 'digest'>
 
-export type ReturnBasis = { at: number; material?: Link | null }
+export type ReturnBasis = { at: number; material?: Link | null; earlierNote?: string }
 export type ProjectReturn = {
   target: NonNullable<ReturnType<typeof target>>
   at: number
   note?: string
+  through?: number
   material?: Link
 }
 
@@ -121,10 +122,13 @@ export function changeReturn(edition: Edition, view: ReturnView, input: ReturnEd
     const { note, position } = edit.data
     const source = current.materials.find((m) => m.position === position)
     if (position && !source) return false
+    // 只换资料时不把原问题重新算成刚刚说过的话。
+    const same =
+      note && current.saved?.note === note ? savedNote(book, current.target, now) : undefined
     rest.push({
       target: current.target,
-      ...(note && { note }),
-      at: now,
+      ...(note && { note, through: same ? same.through : book.receipts.length }),
+      at: same?.at ?? now,
       ...(source && { material: link(source) }),
     })
   } else if (!current.saved) return false
@@ -162,8 +166,22 @@ export function resumeProject(book: Book, contact: Contact) {
   const saved = savedNote(book, current, at)
   if (!saved) return
   const zone = createBusinessTimeZone(current.timeZone)
-  const lines = [`「${current.title}」` + (saved.note ? `你上次写道「${saved.note}」` : '')]
+  const lines = [`「${current.title}」`]
   basis.resumption = { at: saved.at }
+  if (saved.note) {
+    // 只核对发言顺序，不把后来的话当作撤回，也不把正文带进邀请。旧记录同分钟无法分先后。
+    const later = book.receipts.some(
+      (r, i) =>
+        (saved.through === undefined ? r.at >= saved.at : i >= saved.through) &&
+        r.at <= at &&
+        (r.matterId === goal || r.turn.focus === goal),
+    )
+    if (later) {
+      basis.resumption.earlierNote = saved.note
+      const date = zone.format(new Date(saved.at * 60000)).slice(0, 10)
+      lines[0] += `你在 ${date} 留过一句话，后来又聊过这个项目。原话可以在这次邀请里回看。`
+    } else lines[0] += `你上次写道「${saved.note}」`
+  }
   if (saved.material) {
     const source = resolve(book, goal, saved.material, at)
     basis.resumption.material = source ? saved.material : null

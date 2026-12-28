@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest'
-import { schedule, wake, type Book } from '../../src/agent-core/durable'
+import { receiveByResponsibility, schedule, wake, type Book } from '../../src/agent-core/durable'
 import { invitationKey } from '../../src/agent-core/commitments'
 import { inboxStatus, stopPreparation } from '../../src/agent-core/handoff'
 import { review } from '../../src/agent-core/review'
@@ -152,6 +152,67 @@ it('搁置两周后，半小时空档里一次带回卡点、出处和能做的�
   expect(JSON.stringify(ordinary.mock.calls)).not.toContain(note)
   expect(JSON.stringify(ordinary.mock.calls)).not.toContain(proof)
 })
+
+it.each(['后来改口', '同一分钟重新留话', '旧存档', '别的项目', '闲聊', '重选资料'])(
+  '%s，保留原约定和资料，仅把有后文的旧问题收进本人回看',
+  async (mode) => {
+    const book = await left()
+    if (mode === '旧存档') delete book.projectReturns![0]!.through
+    book.facts.matters.push({ id: 'film', title: '短片', due: null, remaining: null, done: false })
+    const s = memory(book)
+    const at = monday + 8
+    const text =
+      mode === '闲聊' ? '谢谢' : mode === '别的项目' ? '换个镜头。' : '学生证已经补好了。'
+    await receiveByResponsibility(
+      s,
+      {
+        owner,
+        id: '补充',
+        focus: mode === '别的项目' ? 'film' : goal,
+        conversation: '新会话',
+        text,
+      },
+      at,
+      async () => ({ date: false, scope: 'current', follow: { kind: 'none' } }),
+    )
+    const revised = '带上新的学生证。'
+    if (mode === '重选资料') {
+      const next = () => reviewProjectReturn(s, owner, goal, at + 1)
+      expect(await editProjectReturn(s, owner, (await next())!, { note }, at + 1)).toBe(true)
+      expect(
+        await editProjectReturn(s, owner, (await next())!, { note, position: 1 }, at + 1),
+      ).toBe(true)
+      expect((await next())?.saved?.at).toBe(at)
+    }
+    if (mode === '同一分钟重新留话') {
+      const view = await reviewProjectReturn(s, owner, goal, at)
+      expect(await editProjectReturn(s, owner, view!, { note: revised, position: 1 }, at)).toBe(
+        true,
+      )
+    }
+    const store = memory(JSON.parse(JSON.stringify((await s.load(owner)).book)))
+    const ask = vi.fn(choose)
+    const message = await wake(store, owner, tonight, ask)
+    expect(message).toContain(step)
+    expect(message).toContain(office)
+    expect(message).not.toContain(text)
+    expect(JSON.stringify(ask.mock.calls)).not.toContain(note)
+    const record = await reviewInvitationContact(store, owner, 2, nextNight)
+    if (mode === '别的项目' || mode === '同一分钟重新留话') {
+      expect(message).toContain(mode === '别的项目' ? note : revised)
+      expect(record?.basis?.resumption?.earlierNote).toBeUndefined()
+    } else {
+      expect(message).not.toContain(note)
+      expect(message).toContain('回看')
+      expect(record?.basis?.resumption?.earlierNote).toBe(note)
+      const after = (await store.load(owner)).book
+      const ordinary = vi.fn(async () => ({ kind: 'quiet', reason: '没有新情况' }))
+      await review({ ...after.state, next: nextNight }, after.facts, nextNight, ordinary)
+      expect(ordinary).toHaveBeenCalledOnce()
+      expect(JSON.stringify(ordinary.mock.calls)).not.toContain(note)
+    }
+  },
+)
 
 it('永久收回邀请后清掉待用的私人留话，不再选择空档', async () => {
   const book = await left()
