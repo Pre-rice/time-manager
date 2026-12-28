@@ -120,6 +120,7 @@ function purpose(c: Contact) {
 
 type InvitationReview = ScheduledReview & {
   invitations: DecideFromOptions
+  invitationEvidence?: import('./durable').Edition['invitationEvidence']
   hasInvitationReply?(id: string, goal: string, sent: number): boolean
 }
 
@@ -128,10 +129,16 @@ function previousInvitation(state: State, now: number, decide: InvitationReview)
   const last = lastProactiveInvitation(state)
   if (!last?.invitation || last.at > now || last.subjects.length !== 1) return
   const reply = decide.hasInvitationReply?.(last.invitation, last.subjects[0]!.id, last.at)
+  const { received, acknowledged } = decide.invitationEvidence ?? {}
   return {
-    方式: purpose(last),
-    距今分钟: now - last.at,
-    直接回复: reply === undefined ? '未知' : reply ? '已收到' : '未见记录',
+    repliedTo: reply ? last.invitation : undefined,
+    summary: {
+      方式: purpose(last),
+      距今分钟: now - last.at,
+      交接: received === undefined ? '未核实' : received ? '接收端已接收' : '接收端未接收',
+      本人确认: acknowledged === undefined ? '未知' : acknowledged ? '已确认' : '未见记录',
+      直接回复: reply === undefined ? '未知' : reply ? '已收到' : '未见记录',
+    },
   }
 }
 
@@ -142,7 +149,7 @@ export type DecideFromOptions = (input: {
   当前工作最晚起点?: string
   最近提醒过的到期事项?: { 事项: string; 到期: string; 进度: string }[]
   之前的联系: { 时间: string; 涉及: string[]; 用途?: string; 排期提醒对应的最晚起点?: string }[]
-  上次主动邀请?: ReturnType<typeof previousInvitation>
+  上次主动邀请?: NonNullable<ReturnType<typeof previousInvitation>>['summary']
   资料: { 编号: number; 来源: string; 原文: string[] | null }[]
   选项: {
     编号: number
@@ -180,6 +187,7 @@ export async function deliberate(
     minute: '2-digit',
   })
   const time = (minute: number) => formatter.format(minute * 60000)
+  const previous = typeof decide === 'function' ? undefined : previousInvitation(state, now, decide)
   let decision: unknown
   let cited = false
   const turn = await review(
@@ -236,7 +244,7 @@ export async function deliberate(
         本人原话: snapshot.wishes,
         ...(context.exchange && { 本人这次说: context.exchange.text }),
         资料: context.exchange || invitations ? [] : structuredClone(documents),
-        ...(invitations && { 上次主动邀请: previousInvitation(state, now, decide) }),
+        ...(previous && { 上次主动邀请: previous.summary }),
         之前的联系: recent.map((c) => ({
           时间: time(c.at),
           ...(invitations && { 用途: purpose(c) }),
@@ -315,7 +323,9 @@ export async function deliberate(
     },
     ask,
     exchange,
-    typeof decide === 'function' ? 'all' : decide,
+    typeof decide === 'function'
+      ? 'all'
+      : { ...decide, ...(previous?.repliedTo && { repliedTo: previous.repliedTo }) },
   )
   if (!turn) return null
   const { context, state: updated } = turn

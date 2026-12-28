@@ -2,7 +2,12 @@ import { and, eq, lte, sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { integer, jsonb, pgTable, text, timestamp } from 'drizzle-orm/pg-core'
 import pg from 'pg'
-import { receiptFor, type Delivery, type Received } from '../../src/agent-core/delivery'
+import {
+  invitationEvidence,
+  receiptFor,
+  type Delivery,
+  type Received,
+} from '../../src/agent-core/delivery'
 import type { ContactStore } from '../../src/agent-core/contactInbox'
 import { wakeAt, type Store, type Book } from '../../src/agent-core/durable'
 import { waitingServices, workAt, type RecoveryStatus } from '../../src/agent-core/worker'
@@ -57,13 +62,20 @@ export function checkpoint(name: string) {
     return rows.length === 1
   }
   const store: Store = {
-    async load(owner) {
+    async load(owner, invitationAt) {
       const [row] = await db
-        .select({ revision: table.revision, book: table.book })
+        .select({
+          revision: table.revision,
+          book: table.book,
+          ...(invitationAt !== undefined && { seen: table.seen, confirmed: table.confirmed }),
+        })
         .from(table)
         .where(eq(table.owner, owner))
       if (!row) throw new Error('未找到账号记录')
-      return row
+      const { revision, book, confirmed, seen } = row
+      if (invitationAt === undefined || !confirmed || !seen) return { revision, book }
+      const evidence = invitationEvidence(book.state, invitationAt, confirmed, seen)
+      return { revision, book, ...(evidence && { invitationEvidence: evidence }) }
     },
     save: (owner, revision, book) => save(owner, revision, book),
     async due(now, scope, versions) {

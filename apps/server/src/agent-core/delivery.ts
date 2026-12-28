@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { check, contactLimit, type Contact } from './actions'
+import { check, contactLimit, lastProactiveInvitation, type Contact, type State } from './actions'
 import { contactBatches } from './contactAudit'
 import { waitingFor, type Book, type Edition } from './durable'
 import { describeAlert, matterId, submissionContactAt } from './submission'
@@ -110,6 +110,75 @@ function eligibility(state: DeliveryState, now: number) {
   }
 }
 
+function verifiedBatch(state: State, key: Address, received: Received[], now: number) {
+  const entries = contactBatches(state).groups.get(key.batch)
+  const at = entries?.[0]?.contact.at
+  if (
+    !entries ||
+    at === undefined ||
+    !Number.isSafeInteger(at) ||
+    at > now ||
+    entries.some((e) => e.contact.at !== at)
+  )
+    throw Error('无法核实待交接批次')
+  const packet = (parts: typeof entries): Packet => ({
+    ...key,
+    parts: parts.map(({ contact, position }) => ({ position, text: contact.text })),
+  })
+  if (!Array.isArray(received)) throw Error('无法确认接收端记录')
+  const sent = new Set<number>()
+  let last = at
+  for (const receipt of received) {
+    if (!receipt || !Array.isArray(receipt.positions)) throw Error('无法确认接收端记录')
+    const original = entries.filter((e) => receipt.positions.includes(e.position))
+    if (
+      !original.length ||
+      receipt.owner !== key.owner ||
+      receipt.batch !== key.batch ||
+      !Number.isSafeInteger(receipt.at) ||
+      receipt.at < last ||
+      receipt.at > now ||
+      receipt.positions.length !== original.length ||
+      receipt.positions.some((p, i) => p !== original[i]!.position || sent.has(p)) ||
+      receiptFor(packet(original), receipt.at).digest !== receipt.digest
+    )
+      throw Error('接收记录与原批次不符')
+    last = receipt.at
+    for (const p of receipt.positions) sent.add(p)
+  }
+  return { entries, packet, sent }
+}
+
+// 仅用已结清的记录解释交接。接收端尚未对账时，即使收件箱为空也不能断言没有接收。
+export function invitationEvidence(
+  state: State,
+  now: number,
+  confirmed: Record<string, Received[]>,
+  seen: Record<string, number>,
+) {
+  const last = lastProactiveInvitation(state)
+  if (!last?.batch || last.at > now) return
+  const { batch } = last
+  const at = Object.hasOwn(seen, batch) ? seen[batch] : undefined
+  const acknowledged =
+    at === undefined
+      ? false
+      : Number.isSafeInteger(at) && at >= last.at && at <= now
+        ? true
+        : undefined
+  let received: boolean | undefined
+  if (Object.hasOwn(confirmed, batch)) {
+    try {
+      const { sent } = verifiedBatch(state, { owner: state.owner, batch }, confirmed[batch]!, now)
+      received = sent.has(state.contacts.lastIndexOf(last) + 1)
+    } catch {
+      // 历史交接无法核实，不能妨碍今天的到点约定。交接入口仍会报告错误。
+      received = undefined
+    }
+  }
+  return { received, acknowledged }
+}
+
 // 先逐份核实接收记录，再考虑其余分项。一次尝试最多成功交出一次，后续只对账。
 export async function transfer(delivery: Delivery, key: Address, clock: () => number) {
   let accepted: string | undefined
@@ -130,40 +199,7 @@ export async function transfer(delivery: Delivery, key: Address, clock: () => nu
     )
       throw Error('交接账号、版本或时间不符')
     check(book.state, book.facts, now)
-    const entries = contactBatches(book.state).groups.get(key.batch)
-    const at = entries?.[0]?.contact.at
-    if (
-      !entries ||
-      at === undefined ||
-      !Number.isSafeInteger(at) ||
-      at > now ||
-      entries.some((e) => e.contact.at !== at)
-    )
-      throw Error('无法核实待交接批次')
-    const packet = (parts: typeof entries): Packet => ({
-      ...key,
-      parts: parts.map(({ contact, position }) => ({ position, text: contact.text })),
-    })
-    if (!Array.isArray(received)) throw Error('无法确认接收端记录')
-    const sent = new Set<number>()
-    let last = at
-    for (const receipt of received) {
-      const original = entries.filter((e) => receipt.positions.includes(e.position))
-      if (
-        !original.length ||
-        receipt.owner !== key.owner ||
-        receipt.batch !== key.batch ||
-        !Number.isSafeInteger(receipt.at) ||
-        receipt.at < last ||
-        receipt.at > now ||
-        receipt.positions.length !== original.length ||
-        receipt.positions.some((p, i) => p !== original[i]!.position || sent.has(p)) ||
-        receiptFor(packet(original), receipt.at).digest !== receipt.digest
-      )
-        throw Error('接收记录与原批次不符')
-      last = receipt.at
-      for (const p of receipt.positions) sent.add(p)
-    }
+    const { entries, packet, sent } = verifiedBatch(book.state, key, received, now)
     if (accepted && !received.some((r) => r.digest === accepted)) throw Error('无法确认接收端记录')
     const decide = eligibility(state, now)
     let waiting = false

@@ -1,13 +1,16 @@
 import { onTestFinished, it, expect, vi, describe } from 'vitest'
-import { receiptFor, transfer } from '../../src/agent-core/delivery'
+import { invitationEvidence, receiptFor, transfer } from '../../src/agent-core/delivery'
 import { runWorker } from '../../src/agent-core/scanner'
-import { receiveByResponsibility, wake } from '../../src/agent-core/durable'
+import { receiveByResponsibility, wake, schedule, type Book } from '../../src/agent-core/durable'
+import { choose, tomorrow } from './conditions'
+import { reviewInitiative, editInitiative } from '../../src/agent-core/timingReview'
+import { sameNight, later } from './invitationContext'
 import { confirmContact, openContacts } from '../../src/agent-core/contactInbox'
 import { changeReminders, inboxStatus } from '../../src/agent-core/handoff'
 import { checkpoint } from './checkpoint'
 import { experiment, local } from './experiment'
 import { move, setup } from './sharedDays'
-import { evening } from './direct'
+import { evening, memory } from './direct'
 import { feed, sample } from './evidence'
 import { ids } from './reminderClarification'
 import { scan as scanSchool } from './schoolList'
@@ -48,7 +51,201 @@ async function pendingBatch() {
   return { ...test, key: key! }
 }
 
+it('同批其他分项已收到，不能算邀请已收到。跨账号、正文变动和未来的确认无法核实', async () => {
+  const owner = 'student'
+  const book = await sameNight(owner)
+  book.state.next = evening
+  const store = memory(book)
+  await wake(store, owner, evening, choose)
+  const { state } = (await store.load(owner)).book
+  const first = state.contacts[0]!
+  const batch = first.batch!
+  state.contacts.push({ batch, at: evening, text: '同批其他消息', subjects: [] })
+  const packet = { owner, batch, parts: [{ position: 2, text: '同批其他消息' }] }
+  const evidence = (id = owner) =>
+    invitationEvidence(
+      state,
+      later,
+      { [batch]: [receiptFor({ ...packet, owner: id }, evening)] },
+      { [batch]: later + 1 },
+    )
+  expect(evidence()).toEqual({ received: false, acknowledged: undefined })
+  expect(evidence('另一人')?.received).toBeUndefined()
+  state.contacts[1]!.text = '变更过的内容'
+  expect(evidence()?.received).toBeUndefined()
+})
+
 describe.skipIf(!local)('隔离库可靠交接', () => {
+  it.each(['未回复', '先回复', '晚回复', '只说谢谢', '今晚安静', '回复也等'])(
+    '日程临时切开，双连接竞争，按接收端记录检查两晚的邀请，%s',
+    async (mode) => {
+      const owner = 'student'
+      const { db, store, name } = await experiment()
+      const other = checkpoint(name)
+      onTestFinished(() => other.pool.end())
+      const book = await sameNight(owner)
+      book.facts.wishes = [
+        mode === '回复也等' ? '今晚回了也明天再说' : '今晚先等我回复，回了可以再叫我',
+      ]
+      book.facts.windows = [
+        { start: evening, end: later + 30 },
+        { start: tomorrow, end: tomorrow + 30 },
+      ]
+      book.state.next = evening
+      await db.seed(book)
+      const calls: number[] = []
+      async function tick(now: number, connection = db) {
+        const clock = () => now
+        const failed = vi.fn()
+        await runWorker(connection.store, {
+          clock,
+          next: async () => false,
+          concurrency: 1,
+          delivery: connection.delivery(clock),
+          failed,
+          result: vi.fn(),
+          services: () => ({
+            ask: async (_, input) => {
+              calls.push(now)
+              const { 上次主动邀请: previous, 本人原话: wishes } = JSON.parse(input)
+              if (previous) expect(previous.交接).toBe('接收端已接收')
+              if (
+                !previous ||
+                now === tomorrow ||
+                (wishes[0] === '今晚先等我回复，回了可以再叫我' && previous.直接回复 === '已收到')
+              )
+                return choose()
+              return { picks: [], reason: '本轮暂缓' }
+            },
+          }),
+        })
+        expect(failed).not.toHaveBeenCalled()
+      }
+      await tick(evening)
+      const { book: b, revision } = await store.load(owner)
+      b.facts.version++
+      b.facts.bookings = [{ start: evening + 30, end: later }]
+      schedule(b, evening + 1, true)
+      expect(await store.save(owner, revision, b)).toBe(true)
+      const respond = async (now: number) =>
+        receiveByResponsibility(
+          store,
+          {
+            owner,
+            id: 'r' + now,
+            text: '谢谢',
+            focus: 'film',
+            ...(mode !== '只说谢谢' && { replyToInvitation: b.state.contacts[0]!.invitation! }),
+          },
+          now,
+          async () => ({ date: false, scope: 'current', follow: { kind: 'none' } }),
+        )
+      if (mode === '先回复') await respond(evening + 1)
+      await tick(evening + 1)
+      await tick(later, other)
+      if (mode === '今晚安静') {
+        const view = await reviewInitiative(store, owner, null, later)
+        expect(
+          await editInitiative(store, owner, view!, { mode: 'quiet', until: tomorrow }, later),
+        ).toBe(true)
+      }
+      if (!['未回复', '先回复'].includes(mode)) await respond(later + 1)
+      await Promise.all([tick(later + 1), tick(later + 1, other)])
+      if (mode === '回复也等') {
+        await respond(later + 2)
+        await tick(later + 2)
+      }
+      await tick(tomorrow, other)
+      const log = await db.log(owner)
+      expect(log.outbox).toEqual({})
+      expect(log.confirmed).toEqual(log.received)
+      const second = mode === '先回复' ? later : mode === '晚回复' ? later + 1 : tomorrow
+      const events = Object.values(log.received)
+        .flat()
+        .sort((a, b) => a.at - b.at)
+      expect(events.map((e) => [e.at, e.positions])).toEqual([
+        [evening, [1]],
+        [second, [2]],
+      ])
+      expect(calls).toEqual([
+        evening,
+        later,
+        ...(['晚回复', '回复也等'].includes(mode) ? [later + 1] : []),
+        ...(second === tomorrow ? [tomorrow] : []),
+      ])
+    },
+  )
+  it.each(['已接收', '已关闭', '已确认', '未结清', '接收后未结清'])(
+    '次段空档只报告可核对的交接与本人确认，%s',
+    async (mode) => {
+      const { db, store, name } = await experiment()
+      const owner = 'student'
+      const book = await sameNight(owner)
+      book.state.next = evening
+      await db.seed(book)
+      let at = evening
+      const clock = () => at
+      const channel = db.delivery(clock)
+      const queue = {
+        ...store,
+        save: (id: string, rev: number, b: Book, batch?: string) =>
+          batch ? channel.enqueue(id, rev, b, batch) : store.save(id, rev, b),
+      }
+      expect(await wake(queue, owner, evening, choose)).toContain('毕业短片')
+      const [key] = await channel.pending()
+      if (mode === '已确认') {
+        const contacts = await openContacts(db.contacts, owner, evening)
+        await confirmContact(db.contacts, owner, contacts.batches[0]!.reference, evening)
+      }
+      if (mode === '已关闭') at++
+      if (mode === '接收后未结清')
+        await expect(
+          transfer(
+            {
+              ...channel,
+              finish: async () => {
+                throw Error('未结清')
+              },
+            },
+            key!,
+            clock,
+          ),
+        ).rejects.toThrow('未结清')
+      else if (mode !== '未结清') await transfer(channel, key!, clock)
+      const other = checkpoint(name)
+      onTestFinished(() => other.pool.end())
+      const ask = vi.fn(async (_: string, input: string) => {
+        const previous = JSON.parse(input).上次主动邀请
+        expect(previous).toMatchObject({
+          直接回复: '未见记录',
+          交接:
+            mode === '已接收'
+              ? '接收端已接收'
+              : mode === '已关闭' || mode === '已确认'
+                ? '接收端未接收'
+                : '未核实',
+          本人确认: mode === '已确认' ? '已确认' : '未见记录',
+        })
+        expect(input).not.toContain(key!.batch)
+        return { picks: [], reason: '先等等' }
+      })
+      if (mode === '已接收' || mode === '已关闭' || mode === '已确认') {
+        at = later
+        const failed = vi.fn()
+        await runWorker(other.store, {
+          clock,
+          next: async () => false,
+          concurrency: 1,
+          services: () => ({ ask }),
+          delivery: other.delivery(clock),
+          result: vi.fn(),
+          failed,
+        })
+        expect(failed).not.toHaveBeenCalled()
+      } else expect(await wake(other.store, owner, later, ask)).toBeUndefined()
+      expect(ask).toHaveBeenCalledOnce()
+    },
+  )
   it.each(['原时段', '时段结束', '本人新交代'])('询问交接中断，%s后恢复', async (mode) => {
     const { db, store, restart } = await experiment()
     const owner = 'student'

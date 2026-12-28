@@ -82,6 +82,7 @@ export type OverviewDecision = (
   context: Context,
 ) => Promise<Extract<Part, { kind: 'contact' | 'progress' }>[] | undefined>
 export type ScheduledReview = {
+  repliedTo?: string
   overview?: OverviewDecision
   claimInvitations?(next: State): Promise<boolean>
 }
@@ -397,6 +398,7 @@ function reserveInvitations(
   updated: State,
   context: Context,
   candidates: ReturnType<typeof availableInvitations>,
+  repliedTo?: string,
 ) {
   const { facts, capacity, now } = context
   const { recent, overdue } = invitationHistory(context)
@@ -408,12 +410,14 @@ function reserveInvitations(
     c.risks,
     c.subjects.map((s) => [s.id, s.due]),
   ])
-  const shared = digest([facts.wishes, jobs, contacts, overdue])
+  // 上次主动邀请第一次有了直接回复，可以重新考虑。重复回复、接收回执和已读不触发追问。
+  const shared = digest([facts.wishes, jobs, contacts, overdue, ...(repliedTo ? [repliedTo] : [])])
   const attempts = updated.invitationAttempts ?? []
   if (updated.lastInvitationAttempt) {
     // 旧记录只有整批摘要，首次换用逐项记录时再移除。
     const all = candidates.map(({ terms, times }) => [...terms, ...times])
     if (
+      !repliedTo &&
       digest([all, facts.wishes, jobs, latest, contacts, overdue]) === updated.lastInvitationAttempt
     )
       return '相同空档已尝试判断'
@@ -709,7 +713,7 @@ export async function review(
   if (inspection.findings) updated.findings = inspection.findings
   let candidates = availableInvitations(state, context)
   if (typeof scope === 'object' && scope.claimInvitations && candidates.length) {
-    const result = reserveInvitations(updated, context, candidates)
+    const result = reserveInvitations(updated, context, candidates, scope.repliedTo)
     if (typeof result === 'string')
       return { context, output: undefined, checks: undefined, state: updated, result }
     candidates = result

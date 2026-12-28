@@ -88,7 +88,7 @@ export async function runWorker(store: Store, runtime: Runtime) {
         const local: Store =
           runtime.ready || delivery
             ? {
-                load: (id) => store.load(id),
+                load: (...args) => store.load(...args),
                 due: (...args) => store.due(...args),
                 pending: () => store.pending(),
                 outages: () => store.outages(),
