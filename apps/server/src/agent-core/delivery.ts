@@ -11,8 +11,8 @@ import {
 import { contactBatches, deliveryBasis } from './contactAudit'
 import { sharedExcerpts } from './preparation'
 import { waitingFor, type Book, type Edition } from './durable'
-import { describeAlert, matterId, submissionContactAt } from './submission'
-import { activeReminders, pendingSubmissions, sameContact } from './submissionContact'
+import { describeAlert, submissionContactAt } from './submission'
+import { alertHistory, pendingSubmissions } from './submissionContact'
 
 export type Address = { owner: string; batch: string }
 export type Packet = Address & { parts: { position: number; text: string }[] }
@@ -57,31 +57,11 @@ function eligibility(book: Book, now: number, unchanged: boolean) {
   if (!prefs.allowed) return () => '关闭' as const
   const quiet = (facts.quietUntil ?? now) > now
   const held = new Set(pendingSubmissions(book, waitingFor(book)))
-  const active = activeReminders(book, now)
-  const list = book.schoolList?.complete
-  const rows = new Map(list?.entries.map((e) => [matterId(e), e]))
-  const items = new Map(facts.matters.map((m) => [m.id, m]))
-  const latest = new Map<string, number>()
-  book.state.contacts.forEach((c, i) => {
-    if (c.alert && c.subjects[0]) latest.set(c.subjects[0].id, i + 1)
-  })
+  const alerts = alertHistory(book, now)
   return ({ contact: c, position }: { contact: Contact; position: number }) => {
     const id = c.subjects[0]?.id
-    const item = id && items.get(id)
-    const s = item && item.submission
-    const row = id && rows.get(id)
-    // 同期或更晚读到的清单只可拦下旧提醒。最早时限相同也不代表应交和关门时间都相同。
-    if (
-      (c.alert || (c.checkIn && !unchanged)) &&
-      row &&
-      s &&
-      (s.checked === null || s.checked <= list!.ended) &&
-      (row.submitted !== false ||
-        row.title !== item.title ||
-        row.due !== s.due ||
-        row.lock !== s.lock)
-    )
-      return '关闭'
+    if (c.alert && alerts.replies.has(position)) return '关闭'
+    if (id && (c.alert || (c.checkIn && !unchanged)) && alerts.conflicts(id)) return '关闭'
     if (unchanged && now === c.at && !quiet) return '交出'
     if (!id || c.subjects.length !== 1) return '关闭'
     // 只恢复有原始依据的独立约定。资料只交原分钟，询问可以用完约好的时段。
@@ -106,25 +86,13 @@ function eligibility(book: Book, now: number, unchanged: boolean) {
           : '关闭'
       return facts.checkIns?.some((q) => q.matterId === id) ? '关闭' : '交出'
     }
-    if (!c.alert || c.basis?.kind !== 'submission' || !item || !s || latest.get(id) !== position)
-      return '关闭'
-    const { target } = c.basis
+    const match = alerts.match(id, position)
     if (
-      target.matterId !== id ||
-      !active?.some((t) => sameContact(t, target)) ||
-      position <= (book.alertResets?.[id] ?? 0)
+      !match?.current ||
+      facts.progress?.some((p) => p.matterId === id && p.status === 'submitted')
     )
       return '关闭'
-    if (
-      s.submitted ||
-      s.unavailable ||
-      s.checked === null ||
-      item.due === null ||
-      facts.progress?.some((p) => p.matterId === id && p.status === 'submitted') ||
-      s.alert?.key !== c.alert ||
-      s.alert.timeZone !== prefs.timeZone
-    )
-      return '关闭'
+    const { item } = match
     // 只恢复仍可完整独立表述的原文，不能让依赖同批排期说明的半句单独送出。
     const prior = book.state.contacts
       .slice(0, position - 1)
@@ -266,6 +234,17 @@ export function invitationEvidence(
   const start = contacts.length - recent.length
   const positions = recent.map((_, i) => start + i + 1)
   if (last && !recent.includes(last)) positions.push(contacts.lastIndexOf(last) + 1)
+  return contactEvidence(state, now, confirmed, seen, positions)
+}
+
+export function contactEvidence(
+  state: State,
+  now: number,
+  confirmed: Record<string, Received[]>,
+  seen: Record<string, number>,
+  positions: Iterable<number>,
+) {
+  const { contacts } = state
   const { groups } = contactBatches(state)
   const batches = new Map<string, ReturnType<typeof confirmedDelivery>>()
   const facts = new Map<number, ContactEvidence>()

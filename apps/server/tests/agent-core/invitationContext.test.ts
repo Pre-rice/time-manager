@@ -159,6 +159,29 @@ it.each([
   expect(ask).toHaveBeenCalledOnce()
 })
 
+it.each([true, false])('选时能区分直接回复催交和在作业上说话，引用=%s', async (direct) => {
+  const b = await afterAlert(owner)
+  const focus = b.state.contacts[0]!.subjects[0]!.id
+  const s = memory(b)
+  await receiveByResponsibility(
+    s,
+    { ...thanks, focus, ...(direct && { replyToAlert: 1 }) },
+    evening - 1,
+    ignore,
+  )
+  const calls: string[] = []
+  await wake(s, owner, evening, async (_, input) => {
+    calls.push(input)
+    return { picks: [], reason: '稍等' }
+  })
+  expect(calls).toHaveLength(1)
+  expect(JSON.parse(calls[0]!).之前的联系[0]).toMatchObject({
+    直接回复: direct ? '已收到' : '未见记录',
+    催交事项: { 本人进度: '未见自报' },
+  })
+  expect(calls[0]).not.toContain(thanks.text)
+})
+
 it('时间排得下，刚催过仍等本人交完。只在自报发生变化时重看，不把写完当作交完', async () => {
   let store = memory(await afterAlert(owner))
   const calls: string[] = []

@@ -1,8 +1,9 @@
 import { createBusinessTimeZone } from '@tm/shared'
-import { read, type Book, type Store } from './durable'
+import { read, type Book, type Edition, type Store } from './durable'
+import { alertHistory } from './submissionContact'
 import { submissionScope } from './evidence'
 import { listCoverage } from './schoolList'
-import { matterId, submissionRecord } from './submission'
+import { matterId, submissionContactAt, submissionRecord } from './submission'
 
 type Local = (minute: number) => string
 
@@ -14,13 +15,14 @@ function interval(time: Local, start: number, end: number) {
 }
 
 // 只在回看时合并。清单不能生成查阅授权、提醒或个人进度。
-export function submissionRows(book: Book, now: number, time: Local) {
+export function submissionRows(
+  book: Book,
+  now: number,
+  time: Local,
+  receipts?: Edition['contactEvidence'],
+) {
   const { facts, state, school } = book
-  const alerts = new Map<string, number>()
-  for (const c of state.contacts) {
-    if (c.alert) for (const s of c.subjects) alerts.set(s.id, c.at)
-  }
-  const reports = new Map(facts.progress?.map((p) => [p.matterId, p]))
+  const alerts = alertHistory(book, now)
   const items = new Map(facts.matters.filter((m) => m.submission).map((m) => [m.id, m]))
   const list = book.schoolList?.complete
   const entries = new Map(list?.entries.map((s) => [matterId(s), s]))
@@ -55,7 +57,8 @@ export function submissionRows(book: Book, now: number, time: Local) {
       ? disputed || changed || entry.submitted === null
       : checked === null || m?.submission?.unavailable
     const platform = unknown ? '未核实' : source.submitted ? '已提交' : '未提交'
-    const report = reports.get(id)
+    // 已交自报之后仍会保留早先的写完，供撤回时恢复。与试排一样取第一条。
+    const report = facts.progress?.find((p) => p.matterId === id && p.at <= now)
     const observed = useList ? period.started : checked
     const mismatch =
       platform === '未提交' &&
@@ -76,9 +79,47 @@ export function submissionRows(book: Book, now: number, time: Local) {
       lock,
       assessment: m?.submission?.assessment ?? null,
     }
+    const title = useList && !changed ? entry.title : (m?.title ?? entry!.title)
+    const position = alerts.latest.get(id)
+    const contact = position ? state.contacts[position - 1] : undefined
+    // 单独改期或核对要求不算催交，过期后只留登记时间。
+    const match =
+      position &&
+      contact?.reminded &&
+      contact.at <= now &&
+      platform === '未提交' &&
+      limit !== null &&
+      limit > now &&
+      book.prefs.allowed
+        ? alerts.match(id, position)
+        : undefined
+    const recorded =
+      match && (match.item.submission?.alert?.remindAt ?? Infinity) <= match.contact.at
+        ? match
+        : undefined
+    const receipt = recorded && receipts?.get(recorded.position)
+    const replied = !!recorded && alerts.replies.has(recorded.position)
+    const reminder = recorded?.current
+      ? {
+          recordedAt: recorded.contact.at,
+          delivery: receipt?.delivery ?? { status: '未核实' as const },
+          acknowledged: receipt?.acknowledged,
+          replied,
+          reference: { owner: facts.owner, focus: id, replyToAlert: recorded.position },
+        }
+      : undefined
+    // 同一时限已登记过，调度器不会再催。旧约定没有交接凭据时也不能许诺恢复后补发。
+    const previousOnly =
+      recorded &&
+      !recorded.current &&
+      (submissionContactAt(facts, id) ?? Infinity) <= now &&
+      !receipt?.acknowledged &&
+      !replied &&
+      receipt?.delivery.status !== '接收端已接收' &&
+      report?.status !== 'submitted'
     return {
       matterId: id,
-      title: useList && !changed ? entry.title : (m?.title ?? entry!.title),
+      title,
       due: limit,
       expired: limit !== null && limit <= now,
       deadline,
@@ -102,7 +143,9 @@ export function submissionRows(book: Book, now: number, time: Local) {
       missingStatus: useList && !changed && entry.submitted === null,
       outsideList: !!list && !entry,
       ...(report && { reported: { at: report.at, status: report.status } }),
-      lastAlertRecordedAt: alerts.get(id),
+      lastAlertRecordedAt: contact?.at,
+      ...(previousOnly && { previousOnly: true }),
+      reminder,
     }
   }).sort(
     (a, b) =>
@@ -136,12 +179,12 @@ function describeCoverage(scan: ReturnType<typeof listCoverage>, time: Local) {
 
 // 本人自报、平台状态和清单范围分别说明。只读同一版存档。
 export async function reviewSubmissions(store: Store, owner: string, now: number) {
-  const { book } = await read(store, owner, now)
+  const { book, contactEvidence } = await read(store, owner, now, 'submissions')
   const zone = createBusinessTimeZone(book.prefs.timeZone)
   const dayEnd =
     zone.businessDayRange(zone.businessDate(new Date(now * 60000))).end.getTime() / 60000
   const time = (minute: number) => zone.format(new Date(minute * 60000)).slice(0, 16)
-  const rows = submissionRows(book, now, time)
+  const rows = submissionRows(book, now, time, contactEvidence)
   const scan = listCoverage(book)
   const scope = submissionScope(book, now)
   const listed = new Set(scan?.complete?.courses.map((c) => c.id))
@@ -164,17 +207,45 @@ export async function reviewSubmissions(store: Store, owner: string, now: number
     matterId: r.matterId,
     reason: reasons.get(r.matterId)!,
   }))
-  const shown = new Set(today.map((r) => r.matterId))
+  // 只在本人回看时提前列出交接有缺口的事项。未回复不是缺口。
+  const deliveryGaps = rows.filter(
+    ({ reminder, reported }) =>
+      reminder &&
+      !reminder.acknowledged &&
+      !reminder.replied &&
+      reminder.delivery.status !== '接收端已接收' &&
+      reported?.status !== 'submitted',
+  )
+  const urgent = new Set([...today, ...deliveryGaps, ...rows.filter((r) => r.previousOnly)])
+  const missing = new Set(deliveryGaps)
   const outside = rows.filter((r) => r.outsideList)
   const checked = rows.length - unknown.length
   const text = [
-    ...today.map((r) => {
+    ...Array.from(urgent, (r) => {
       const state =
         r.platform === '未提交' ? r.range + ' 核实时显示未提交' : reasons.get(r.matterId)
       const old = r.platform === '未核实' && !r.missingStatus ? '上次记录的' : ''
       const due = r.evidence.due
       const later = r.deadline === '入口关闭' && due !== null ? `，早于应交时间 ${time(due)}` : ''
-      return `「${r.title}」${old}${r.deadline}时间为 ${time(r.due!)}${later}（${state}）。`
+      const deadline = `「${r.title}」${old}${r.deadline}时间为 ${time(r.due!)}${later}（${state}）。`
+      if (r.previousOnly)
+        return deadline + '只有原约定下的提醒记录，未能确认送达。按当前安排不会再催交。'
+      if (!missing.has(r)) return deadline
+      const left = r.due! - now
+      const remaining = [
+        Math.floor(left / 60) && Math.floor(left / 60) + ' 小时',
+        left % 60 && (left % 60) + ' 分钟',
+      ]
+        .filter(Boolean)
+        .join(' ')
+      const delivery =
+        r.reminder!.delivery.status === '未核实' ? '无法确认接收端是否收到' : '接收端未收到'
+      const progress = r.reported?.status === 'finished' ? '你说已做完，还没有提交确认。' : ''
+      return (
+        deadline +
+        progress +
+        `还剩 ${remaining}。${time(r.reminder!.recordedAt)} 登记的提醒，${delivery}。`
+      )
     }),
     ...rows
       .filter((r) => r.reported?.status === 'submitted' && r.platform !== '已提交')
@@ -184,10 +255,10 @@ export async function reviewSubmissions(store: Store, owner: string, now: number
           : `「${r.title}」你说已交，还没有更新的平台记录可以确认。`,
       ),
     ...unknown
-      .filter((r) => !shown.has(r.matterId))
+      .filter((r) => !urgent.has(r))
       .map((r) => `「${r.title}」提交状态不明（${reasons.get(r.matterId)}）。`),
     !rows.length && !scan?.complete && '还没有可按名称核对的作业记录。',
-    pending.some((r) => !shown.has(r.matterId)) &&
+    pending.some((r) => !urgent.has(r)) &&
       `上次核对的 ${checked} 份作业中，有 ${pending.length} 份显示未提交。`,
     checked && !pending.length && !unknown.length && `上次核对的 ${checked} 份作业均显示已提交。`,
     ...describeCoverage(scan, time),
@@ -205,5 +276,5 @@ export async function reviewSubmissions(store: Store, owner: string, now: number
   ]
     .filter(Boolean)
     .join('\n')
-  return { text, rows, today, scan, gaps, withoutTasks, unmatched }
+  return { text, rows, today, deliveryGaps, scan, gaps, withoutTasks, unmatched }
 }

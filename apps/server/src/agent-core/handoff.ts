@@ -53,7 +53,7 @@ type Choice = { owner: string; revision: number; id: string; text: string } & (
   | Decision
 )
 
-function describe({ book, revision }: Edition, now: number) {
+function describe({ book, revision, contactEvidence }: Edition, now: number) {
   const { facts, state } = book
   const title = (id: string) => facts.matters.find((m) => m.id === id)?.title
   const zone = createBusinessTimeZone(book.prefs.timeZone)
@@ -291,9 +291,9 @@ function describe({ book, revision }: Edition, now: number) {
     get preparations() {
       return preparationProgress(book, now)
     },
-    // 本人主动回看。即使没有待办收件，也能按现有来源核对作业。只列历史提醒时间，不重放原话。
+    // 本人主动回看。按现有来源核对作业与提醒，不重放原话。
     get submissions() {
-      return submissionRows(book, now, local)
+      return submissionRows(book, now, local, contactEvidence)
     },
     blockedReminders,
     reminders: settings,
@@ -431,7 +431,7 @@ export async function changeReminders(
 }
 
 export async function inboxStatus(store: Store, owner: string, now: number) {
-  return describe(await read(store, owner, now), now)
+  return describe(await read(store, owner, now, 'submissions'), now)
 }
 
 // 只撤回本人看过的那次委托。准备已经结束，也能停用它留下的资料。

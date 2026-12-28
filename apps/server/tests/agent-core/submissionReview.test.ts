@@ -1,13 +1,119 @@
 import { expect, it } from 'vitest'
 import { wake, receive } from '../../src/agent-core/durable'
 import { matterId } from '../../src/agent-core/evidence'
-import { reviewSubmissions } from '../../src/agent-core/handoff'
+import { changeReminders, inboxStatus, reviewSubmissions } from '../../src/agent-core/handoff'
+import { scan } from './schoolList'
 import { blank, coverage, feed, sample, task } from './evidence'
 import { memory, monday } from './direct'
 import { at } from './week'
 
 const owner = 'student'
 const now = monday + 6
+
+const course = { ...coverage, read: null, reminder: { original: '提前两天提醒', lead: 2880 } }
+const start = sample.due - course.reminder.lead
+async function alerted() {
+  const s = memory(blank())
+  await feed(s, course)
+  await feed(s, task)
+  await feed(s, sample)
+  await wake(s, owner, start)
+  return s
+}
+
+it.each(['改期', '换约', '本人重定', '停联', '清单冲突', '平台已交', '缺依据', '仅改期'])(
+  '%s后保留历史登记时间，旧催交不作为这次时限的交接依据',
+  async (mode) => {
+    const s = await alerted()
+    const time = start + 1
+    const before = await reviewSubmissions(s, owner, time)
+    expect(before.deliveryGaps[0]!.reminder).toMatchObject({
+      delivery: { status: '未核实' },
+      acknowledged: undefined,
+    })
+    if (mode === '换约') await feed(s, { ...course, revision: 2 }, time)
+    if (mode === '改期' || mode === '平台已交' || mode === '仅改期') {
+      await feed(
+        s,
+        { ...sample, checked: time, revision: 2, due: at(5, 18), submitted: mode === '平台已交' },
+        time,
+      )
+      if (mode === '仅改期') expect(await wake(s, owner, time)).toContain('有变')
+    }
+    if (mode === '清单冲突') await scan(s, 'unsubmitted', time)
+    if (mode === '停联' || mode === '本人重定') {
+      const form = (await inboxStatus(s, owner, time)).reminders!
+      expect(
+        await changeReminders(
+          s,
+          owner,
+          form,
+          [{ matterId: matterId(task), decision: mode === '停联' ? '停止' : '继续' }],
+          time,
+        ),
+      ).toBe(true)
+    }
+    const { book } = await s.load(owner)
+    if (mode === '缺依据') delete book.state.contacts[0]!.basis
+    const view = await reviewSubmissions(memory(book), owner, time)
+    const row = view.rows.find((r) => r.matterId === matterId(task))!
+    expect(row.lastAlertRecordedAt).toBe(mode === '仅改期' ? time : start)
+    expect(row.reminder).toBeUndefined()
+    expect(view.text.includes('按当前安排不会再催交')).toBe(mode === '换约' || mode === '本人重定')
+    expect(view.deliveryGaps).toEqual([])
+    expect(view.text).not.toContain('接收端')
+  },
+)
+
+it('暂停当天不追问，到期前回看说明旧提醒不会重发，不能拿旧约定当作当前回复入口', async () => {
+  const s = await alerted()
+  const form = (await inboxStatus(s, owner, start + 1)).reminders!
+  await changeReminders(
+    s,
+    owner,
+    form,
+    [{ matterId: matterId(task), decision: '今天暂停' }],
+    start + 1,
+  )
+  expect((await reviewSubmissions(s, owner, start + 2)).text).not.toContain('原约定')
+  const next = at(3, 9)
+  expect(await wake(s, owner, next)).toBeUndefined()
+  const view = await reviewSubmissions(s, owner, next)
+  expect(view.text).toContain('按当前安排不会再催交')
+  expect(view.rows[0]!.reminder).toBeUndefined()
+  expect(view.rows[0]!.previousOnly).toBe(true)
+})
+
+it('普通进度不会冒充直接回复。写完还要交，自报提交后不再把交接缺口提到前面', async () => {
+  const s = await alerted()
+  for (const status of ['finished', 'submitted'] as const) {
+    const t = start + (status === 'finished' ? 1 : 2)
+    const text = status === 'finished' ? '写完了' : '交了'
+    await receive(s, { owner, id: status, focus: matterId(task), text }, t, async () => ({
+      date: false,
+      scope: 'current',
+      follow: { kind: 'report', status },
+    }))
+    const view = await reviewSubmissions(s, owner, t)
+    expect(view.rows[0]!.reminder?.replied).toBe(false)
+    expect(view.rows[0]!.reported?.status).toBe(status)
+    expect(view.deliveryGaps).toHaveLength(status === 'finished' ? 1 : 0)
+    expect(view.text).toContain(status === 'finished' ? '你说已做完' : '你说已交')
+  }
+  await feed(s, { ...sample, revision: 2, checked: start + 3 }, start + 3)
+  const conflict = await reviewSubmissions(s, owner, start + 3)
+  expect(conflict.rows[0]!.mismatch).toBe(true)
+  expect(conflict.text).toContain('请核对提交回执')
+  await receive(
+    s,
+    { owner, id: 'correct', focus: matterId(task), text: '说错了，期末论文还没交。' },
+    start + 4,
+    async () => ({ date: false, scope: 'current', follow: { kind: 'retract', restore: false } }),
+  )
+  const corrected = await reviewSubmissions(s, owner, start + 4)
+  expect(corrected.deliveryGaps[0]!.reported?.status).toBe('finished')
+  expect(corrected.text).not.toContain('你说已交')
+})
 
 it('查阅进行中与已经超时分开显示，失败后不给本人展示服务异常原文', async () => {
   const s = memory(blank())

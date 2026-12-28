@@ -126,7 +126,8 @@ function purpose(c: Contact) {
 
 type InvitationReview = ScheduledReview & {
   invitations: DecideFromOptions
-  invitationEvidence?: import('./durable').Edition['invitationEvidence']
+  invitationEvidence?: import('./durable').Edition['contactEvidence']
+  alertReplies?: ReadonlySet<number>
   hasInvitationReply?(id: string, goal: string, sent: number): boolean
 }
 
@@ -169,6 +170,7 @@ export type DecideFromOptions = (input: {
     交接?: string
     接收距今分钟?: number
     本人确认?: string
+    直接回复?: string
     催交事项?: { 时限: string; 本人进度: string }
     排期提醒对应的最晚起点?: string
   }[]
@@ -270,6 +272,7 @@ export async function deliberate(
         ...(previous && { 上次主动邀请: previous.summary }),
         之前的联系: recent.map((c, i) => {
           const reminder = history?.reminders[i]
+          const position = state.contacts.length - recent.length + i + 1
           return {
             时间: time(c.at),
             ...(reminder && {
@@ -286,10 +289,12 @@ export async function deliberate(
             ...(invitations && { 用途: purpose(c) }),
             ...(invitations &&
               c.batch &&
-              contactSummary(
-                decide.invitationEvidence?.get(state.contacts.length - recent.length + i + 1),
-                now,
-              )),
+              contactSummary(decide.invitationEvidence?.get(position), now)),
+            ...(invitations &&
+              c.alert &&
+              decide.alertReplies && {
+                直接回复: decide.alertReplies.has(position) ? '已收到' : '未见记录',
+              }),
             ...(c.startBy !== undefined && { 排期提醒对应的最晚起点: time(c.startBy) }),
             涉及: snapshot.matters
               .filter((m) => !m.done && c.subjects.some((s) => s.id === m.id))

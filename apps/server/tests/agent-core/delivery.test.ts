@@ -11,15 +11,21 @@ import { advance, choose, late, project, tomorrow } from './conditions'
 import { reviewInitiative, editInitiative } from '../../src/agent-core/timingReview'
 import { sameNight, later, beforeAlert } from './invitationContext'
 import { confirmContact, openContacts } from '../../src/agent-core/contactInbox'
-import { changeReminders, inboxStatus, stopPreparation } from '../../src/agent-core/handoff'
+import {
+  changeReminders,
+  inboxStatus,
+  reviewSubmissions,
+  stopPreparation,
+} from '../../src/agent-core/handoff'
 import { checkpoint } from './checkpoint'
 import { experiment, local } from './experiment'
 import { move, setup } from './sharedDays'
 import { evening, memory, monday } from './direct'
 import { commissioned } from './projectReturn'
 import { advancePreparation, choose as prepareDecision, proof, readGuide } from './preparation'
-import { feed, sample } from './evidence'
+import { blank, coverage, feed, sample, task } from './evidence'
 import { ids } from './reminderClarification'
+import { feedbackModel } from './responsibilityCases'
 import { scan as scanSchool } from './schoolList'
 import { at } from './week'
 
@@ -98,6 +104,177 @@ it('同批其他分项已收到，不能算邀请已收到。跨账号、正文�
 })
 
 describe.skipIf(!local)('隔离库可靠交接', () => {
+  it.each(['正常接收', '站内确认', '已接收未对账', '离线', '静默', '未接收'] as const)(
+    '周二催交，周三回看，周四到期前接手：%s',
+    async (mode) => {
+      const { db, store, name } = await experiment()
+      const other = checkpoint(name)
+      onTestFinished(() => other.pool.end())
+      const owner = 'student'
+      await db.seed(blank())
+      await feed(store, {
+        ...coverage,
+        read: null,
+        reminder: { original: '提前两天提醒', lead: 2880 },
+      })
+      await feed(store, task)
+      await feed(store, sample)
+      const start = sample.due - 2880
+      let now = start
+      const clock = () => now
+      const d = db.delivery(clock)
+      const queue = withQueue(store, d)
+      await wake(queue, owner, now)
+      const [key] = await d.pending()
+      expect(key).toBeDefined()
+      if (mode === '正常接收') await transfer(d, key!, clock)
+      if (mode === '已接收未对账') {
+        const fail = async () => {
+          throw Error('对账中断')
+        }
+        await expect(transfer({ ...d, finish: fail }, key!, clock)).rejects.toThrow('对账中断')
+      }
+      now = at(3, 9)
+      if (mode === '站内确认') {
+        const page = await openContacts(other.contacts, owner, now)
+        await confirmContact(other.contacts, owner, page.batches[0]!.reference, now)
+        await transfer(d, key!, clock)
+      }
+      if (mode === '静默') {
+        const { book, revision } = await other.store.load(owner)
+        book.facts.quietUntil = sample.due
+        book.facts.version++
+        await other.store.save(owner, revision, book)
+        await transfer(d, key!, clock)
+      }
+      if (mode === '未接收') {
+        // 模拟交接入口明确结清为空，同一批没有任何分项交出。
+        const { revision } = await store.load(owner)
+        expect(await d.finish(key!, revision, [])).toBe(true)
+      }
+      const before = await db.log(owner)
+      const original = await store.load(owner)
+      const view = await reviewSubmissions(other.store, owner, now)
+      expect(view.today).toEqual([])
+      expect(view.rows).toEqual((await inboxStatus(store, owner, now)).submissions)
+      expect(view.rows[0]!.reminder).toMatchObject({
+        recordedAt: start,
+        delivery:
+          mode === '正常接收'
+            ? { status: '接收端已接收', at: start }
+            : { status: ['站内确认', '未接收'].includes(mode) ? '接收端未接收' : '未核实' },
+        acknowledged: mode === '站内确认',
+        replied: false,
+      })
+      const gap = !['正常接收', '站内确认'].includes(mode)
+      expect(view.deliveryGaps).toHaveLength(gap ? 1 : 0)
+      if (gap) {
+        expect(view.text).toContain('期末论文')
+        expect(view.text).toContain('还剩 33 小时')
+        expect(view.text).toContain(mode === '未接收' ? '接收端未收到' : '无法确认接收端是否收到')
+      }
+      expect(await store.load(owner)).toEqual(original)
+      expect(await db.log(owner)).toEqual(before)
+      now = sample.due - 30
+      await wake(queue, owner, now)
+      const last = await reviewSubmissions(other.store, owner, now)
+      expect(last.text.match(/期末论文/g)).toHaveLength(1)
+      if (gap) expect(last.text).toContain('还剩 30 分钟')
+      expect((await store.load(owner)).book.state.contacts).toHaveLength(1)
+      await transfer(d, key!, clock)
+      const log = await db.log(owner)
+      const received = Object.values(log.received).flat()
+      expect(received).toHaveLength(['正常接收', '已接收未对账', '离线'].includes(mode) ? 1 : 0)
+      if (received.length) {
+        const after = await reviewSubmissions(other.store, owner, now)
+        expect(after.deliveryGaps).toEqual([])
+        expect(after.today[0]!.reminder!.delivery).toEqual({
+          status: '接收端已接收',
+          at: mode === '离线' ? now : start,
+        })
+      }
+      now = sample.due
+      await transfer(d, key!, clock)
+      expect((await db.log(owner)).outbox).toEqual({})
+      const expired = await reviewSubmissions(other.store, owner, now)
+      expect(expired.rows[0]!.reminder).toBeUndefined()
+      expect(expired.deliveryGaps).toEqual([])
+    },
+  )
+
+  it('交出前一刻收到直接回复，判断中断暂缓，恢复后只交同批另一份', async () => {
+    const { db, store, name } = await experiment()
+    const second = checkpoint(name)
+    onTestFinished(() => second.pool.end())
+    const owner = 'student'
+    await db.seed(blank())
+    await feed(store, {
+      ...coverage,
+      read: null,
+      reminder: { original: '提前两天提醒', lead: 2880 },
+    })
+    for (const [assignmentId, title] of [
+      ['344', '观鸟记录'],
+      ['345', '读书笔记'],
+    ] as const) {
+      await feed(store, {
+        ...task,
+        assignmentId,
+        title,
+        exam: { ...task.exam, examId: assignmentId },
+      })
+      await feed(store, { ...sample, assignmentId })
+    }
+    let now = sample.due - 2880
+    const clock = () => now
+    const d = db.delivery(clock)
+    await wake(withQueue(store, d), owner, now)
+    const [key] = await d.pending()
+    now = at(3, 9)
+    const page = await reviewSubmissions(second.store, owner, now)
+    expect(page.deliveryGaps).toHaveLength(2)
+    const reference = page.deliveryGaps[0]!.reminder!.reference
+    const reply = { ...reference, id: 'r', conversation: 'main', text: '观鸟记录的提醒收到了。' }
+    let first = true
+    const accept: Delivery['accept'] = async (...args) => {
+      if (first) {
+        first = false
+        await expect(
+          receiveByResponsibility(second.store, reply, now, async () => {
+            throw Error('判断中断')
+          }),
+        ).rejects.toThrow('判断中断')
+      }
+      return d.accept(...args)
+    }
+    await transfer({ ...d, accept }, key!, clock)
+    expect(first).toBe(false)
+    expect((await store.load(owner)).book.inbox).toHaveLength(1)
+    expect((await db.log(owner)).received).toEqual({})
+    const interrupted = await reviewSubmissions(second.store, owner, now)
+    expect(interrupted.deliveryGaps.map((r) => r.title)).toEqual(['学术写作 · 读书笔记'])
+    expect(interrupted.rows[0]!.reminder?.replied).toBe(true)
+    now++
+    await receiveByResponsibility(
+      second.store,
+      reply,
+      now,
+      feedbackModel(reply.text, '收到了', true),
+    )
+    expect((await store.load(owner)).book.inbox).toHaveLength(0)
+    await transfer(d, key!, clock)
+    const result = await reviewSubmissions(second.store, owner, now)
+    expect(result.rows.map((r) => r.reminder?.replied)).toEqual([true, false])
+    expect(result.rows.map((r) => r.reminder?.acknowledged)).toEqual([false, false])
+    expect(result.rows.map((r) => r.platform)).toEqual(['未提交', '未提交'])
+    expect((await db.log(owner)).received[key!.batch]?.flatMap((r) => r.positions)).toEqual([2])
+    expect(result.deliveryGaps).toEqual([])
+    expect(result.rows.map((r) => r.reminder?.delivery.status)).toEqual([
+      '接收端未接收',
+      '接收端已接收',
+    ])
+  })
+
   it.each([
     ['无关课程更新', [1, 2]],
     ['资料撤权', [1]],

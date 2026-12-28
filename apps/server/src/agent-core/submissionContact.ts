@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import type { Ask } from './agreements'
 import type { Book, Turn } from './durable'
-import { active } from './actions'
+import { active, type State } from './actions'
 import { boundary, clauseAt, matchingTerms, remainingStatement } from './openMandates'
 import { namesIn, possibleChange, readMessage, simpleControl, type Reading } from './turnReading'
 import { pendingSubmissionScope } from './pendingReadings'
@@ -49,6 +49,87 @@ export function activeReminders(book: Book, at: number, includeStopped = false) 
 
 export function sameContact(a: Target, b: Target) {
   return a.matterId === b.matterId && a.revision === b.revision && a.title === b.title
+}
+
+export function latestAlerts(state: State) {
+  const latest = new Map<string, number>()
+  state.contacts.forEach((c, i) => {
+    if (c.alert) for (const s of c.subjects) latest.set(s.id, i + 1)
+  })
+  return latest
+}
+
+// 延迟交接与本人回看共用同一份核对。改期不换约定，但旧时限的交接不能抵扣新时限。
+export function alertHistory(book: Book, now: number) {
+  const latest = latestAlerts(book.state)
+  const targets = new Map(activeReminders(book, now)?.map((t) => [t.matterId, t]))
+  const list = book.schoolList?.complete
+  const rows = new Map(list?.entries.map((e) => [matterId(e), e]))
+  const items = new Map(book.facts.matters.map((m) => [m.id, m]))
+  // 同期或更晚的清单可拦下旧提醒。最早时限相同不代表应交和关门时间都相同。
+  function conflicts(id: string) {
+    const row = rows.get(id)
+    const item = items.get(id)
+    const s = item?.submission
+    return (
+      row &&
+      s &&
+      (s.checked === null || s.checked <= list!.ended) &&
+      (row.submitted !== false ||
+        row.title !== item.title ||
+        row.due !== s.due ||
+        row.lock !== s.lock)
+    )
+  }
+  function match(id: string, position: number) {
+    if (latest.get(id) !== position) return
+    const c = book.state.contacts[position - 1]!
+    const target = targets.get(id)
+    const item = items.get(id)
+    const s = item?.submission
+    if (
+      !target ||
+      c.subjects.length !== 1 ||
+      c.basis?.kind !== 'submission' ||
+      c.basis.target.matterId !== id ||
+      c.basis.target.title !== target.title ||
+      !item ||
+      !s?.alert ||
+      s.submitted ||
+      s.unavailable ||
+      s.checked === null ||
+      item.due === null ||
+      s.alert.key !== c.alert ||
+      s.alert.timeZone !== book.prefs.timeZone ||
+      conflicts(id)
+    )
+      return
+    const current = position > (book.alertResets?.[id] ?? 0) && sameContact(target, c.basis.target)
+    return { item, current, contact: c, position }
+  }
+  return { latest, conflicts, match, replies: alertReplies(book, now) }
+}
+
+// 本人明确引用了哪一条，与答复是否处理完、是否改约、是否提交无关。
+export function alertReplies(book: Book, now: number) {
+  const replies = new Set<number>()
+  function record({ turn, at }: Book['inbox'][number]) {
+    const position = turn.replyToAlert
+    if (!position || !Number.isSafeInteger(position) || turn.owner !== book.facts.owner) return
+    const c = book.state.contacts[position - 1]
+    if (
+      c?.alert &&
+      c.subjects.length === 1 &&
+      c.subjects[0]!.id === turn.focus &&
+      at >= c.at &&
+      at <= now
+    )
+      replies.add(position)
+  }
+  book.inbox.forEach(record)
+  book.receipts.forEach(record)
+  book.ahead?.forEach(({ receipt }) => record(receipt))
+  return replies
 }
 
 // 引用证明回复的是哪份作业。只有当时的许可也一致，才可以据此改约。

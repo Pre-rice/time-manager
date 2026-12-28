@@ -41,6 +41,7 @@ import { enabled, overviewTurn, type Overview } from './overview'
 import { answerRestriction, openMandates, remainingStatement, type Control } from './openMandates'
 import {
   activeReminders,
+  alertReplies,
   unchangedReminders,
   missingContacts,
   sameContact,
@@ -195,13 +196,16 @@ export type Edition = {
   book: Book
   // 接收端写入时更新，即使发送端还没来得及对账，也只用于避免追加打扰。
   lastReceivedAt?: number | null
-  invitationEvidence?: ReadonlyMap<number, import('./delivery').ContactEvidence>
+  contactEvidence?: ReadonlyMap<number, import('./delivery').ContactEvidence>
 }
 
 // 一次条件写入同时保存交代、唤醒和回执。模型调用期间不持有数据库锁。
 export type Store = {
-  // 仅选时需要随快照核对上一条主动邀请。没有证据的适配器可以不提供。
-  load(owner: string, invitationAt?: number): Promise<Edition>
+  // 只为本次需要的位置随快照核对交接。没有证据的适配器可以不提供。
+  load(
+    owner: string,
+    contacts?: { at: number; scope: 'invitations' | 'submissions' },
+  ): Promise<Edition>
   // 只有产生新主动联系的那次写入才带批次。可靠交接入口用它与业务快照原子登记。
   save(owner: string, revision: number, book: Book, batch?: string): Promise<boolean>
   due(now: number, scope?: 'wake' | 'work', versions?: Map<string, number>): Promise<string[]>
@@ -209,18 +213,23 @@ export type Store = {
   outages(): Promise<{ owner: string; service: string }[]>
 }
 
-export async function read(store: Store, owner: string, now: number, forInvitations = false) {
-  const { revision, book, invitationEvidence, lastReceivedAt } = await store.load(
+export async function read(
+  store: Store,
+  owner: string,
+  now: number,
+  scope?: 'invitations' | 'submissions',
+) {
+  const { revision, book, contactEvidence, lastReceivedAt } = await store.load(
     owner,
-    forInvitations ? now : undefined,
+    scope && { at: now, scope },
   )
   if (book.facts.owner !== owner) throw new Error('账号不符')
   check(book.state, book.facts, now)
   return {
     revision,
     book: structuredClone(book),
-    ...(forInvitations && lastReceivedAt != null && { lastReceivedAt }),
-    ...(forInvitations && invitationEvidence && { invitationEvidence }),
+    ...(scope === 'invitations' && lastReceivedAt != null && { lastReceivedAt }),
+    ...(scope && contactEvidence && { contactEvidence }),
   }
 }
 
@@ -2030,11 +2039,11 @@ async function runWake(
   readPublic?: ReadPublic,
   retries = 1,
 ): Promise<ReturnType<typeof contactBatch>> {
-  const { revision, book, invitationEvidence, lastReceivedAt } = await read(
+  const { revision, book, contactEvidence, lastReceivedAt } = await read(
     store,
     owner,
     now,
-    !!ask,
+    ask ? 'invitations' : undefined,
   )
   // 先履行已到点的承诺。准备有自己的恢复时刻，不推进或顺延原定的回顾。
   const canRead = mode === 'all'
@@ -2093,7 +2102,8 @@ async function runWake(
     ask && invitations && lastReceivedAt !== now && !suspendedService(book, ask.service, now)
       ? await deliberate(ready, facts, now, book.prefs.timeZone, {
           ...(overview && { overview: overview.decide }),
-          invitationEvidence,
+          invitationEvidence: contactEvidence,
+          alertReplies: alertReplies(book, now),
           hasInvitationReply(id, goal, sent) {
             // 仅标明已收到，未办结或提前办结都不推断本人态度。
             const matches = ({ turn, at }: Incoming) =>

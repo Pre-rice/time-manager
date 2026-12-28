@@ -5,6 +5,7 @@ import pg from 'pg'
 import { optionalInvitation } from '../../src/agent-core/actions'
 import {
   continueDelivery,
+  contactEvidence,
   type Continuity,
   invitationEvidence,
   receiptFor,
@@ -12,6 +13,7 @@ import {
   type Received,
 } from '../../src/agent-core/delivery'
 import type { ContactStore } from '../../src/agent-core/contactInbox'
+import { latestAlerts } from '../../src/agent-core/submissionContact'
 import { wakeAt, type Store, type Book } from '../../src/agent-core/durable'
 import { waitingServices, workAt, type RecoveryStatus } from '../../src/agent-core/worker'
 
@@ -86,12 +88,12 @@ export function checkpoint(name: string) {
     return rows.length === 1
   }
   const store: Store = {
-    async load(owner, invitationAt) {
+    async load(owner, query) {
       const [row] = await db
         .select({
           revision: table.revision,
           book: table.book,
-          ...(invitationAt !== undefined && {
+          ...(query && {
             seen: table.seen,
             confirmed: table.confirmed,
             lastReceivedAt: table.lastReceivedAt,
@@ -101,13 +103,17 @@ export function checkpoint(name: string) {
         .where(eq(table.owner, owner))
       if (!row) throw new Error('未找到账号记录')
       const { revision, book, confirmed, seen } = row
-      if (invitationAt === undefined || !confirmed || !seen) return { revision, book }
-      const evidence = invitationEvidence(book.state, invitationAt, confirmed, seen)
+      if (!query || !confirmed || !seen) return { revision, book }
+      const { state } = book
+      const evidence =
+        query.scope === 'invitations'
+          ? invitationEvidence(state, query.at, confirmed, seen)
+          : contactEvidence(state, query.at, confirmed, seen, latestAlerts(state).values())
       return {
         revision,
         book,
         lastReceivedAt: row.lastReceivedAt ?? null,
-        invitationEvidence: evidence,
+        contactEvidence: evidence,
       }
     },
     save: (owner, revision, book) => save(owner, revision, book),
