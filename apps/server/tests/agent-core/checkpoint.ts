@@ -104,7 +104,12 @@ export function checkpoint(name: string) {
   const contacts: ContactStore = {
     async load(owner) {
       const [row] = await db
-        .select({ revision: table.revision, book: table.book, seen: table.seen })
+        .select({
+          revision: table.revision,
+          book: table.book,
+          seen: table.seen,
+          confirmed: table.confirmed,
+        })
         .from(table)
         .where(eq(table.owner, owner))
       if (!row) throw new Error('未找到账号记录')

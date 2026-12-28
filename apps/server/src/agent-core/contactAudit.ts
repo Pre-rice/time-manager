@@ -1,5 +1,42 @@
 import type { Contact, State } from './actions'
-import type { wakeBatch } from './durable'
+import type { Book, wakeBatch } from './durable'
+import { createHash } from 'node:crypto'
+
+// 询问登记后会从日程移除。保留当时的对象、原话和收件进度，避免靠相似的现有约定补发。
+// 资料还要绑定原委托的整份判断，不能只比较摘录。遇到本人在途消息不跨版本恢复。
+export function deliveryBasis(book: Book, c: Contact) {
+  if ((!c.checkIn && !c.share) || book.inbox.length || book.ahead?.length) return
+  const id = c.subjects[0]?.id
+  const item = book.facts.matters.find((m) => m.id === id)
+  if (!item || c.subjects.length !== 1) return
+  const share = c.share
+  const job = share && book.preparations?.find((p) => p.grant === share.grant)
+  if (share && (!share.confirmation || !job?.reading || !job.scope)) return
+  return createHash('sha256')
+    .update(
+      JSON.stringify([
+        book.facts.owner,
+        book.prefs.timeZone,
+        book.receipts.length,
+        c.batch,
+        c.at,
+        c.text,
+        id,
+        item.title,
+        item.due,
+        c.checkIn,
+        c.checkInTopic,
+        c.checkInEnd,
+        share?.grant,
+        share?.confirmation,
+        job?.reading?.digest,
+        job?.scope?.sources,
+        job?.scope?.reads,
+        job?.scope?.until,
+      ]),
+    )
+    .digest('hex')
+}
 
 export type Observation = NonNullable<Awaited<ReturnType<typeof wakeBatch>>> & { at: number }
 

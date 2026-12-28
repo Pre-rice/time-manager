@@ -10,7 +10,9 @@ import { changeReminders, inboxStatus } from '../../src/agent-core/handoff'
 import { checkpoint } from './checkpoint'
 import { experiment, local } from './experiment'
 import { move, setup } from './sharedDays'
-import { evening, memory } from './direct'
+import { evening, memory, monday } from './direct'
+import { commissioned } from './projectReturn'
+import { advancePreparation, choose as prepareDecision, proof, readGuide } from './preparation'
 import { feed, sample } from './evidence'
 import { ids } from './reminderClarification'
 import { scan as scanSchool } from './schoolList'
@@ -76,6 +78,131 @@ it('同批其他分项已收到，不能算邀请已收到。跨账号、正文�
 })
 
 describe.skipIf(!local)('隔离库可靠交接', () => {
+  it.each([
+    ['无关课程更新', [1, 2]],
+    ['资料撤权', [1]],
+    ['撤回转达', [1]],
+    ['改动未引用的原文', [1]],
+    ['实验报告完成', [2]],
+    ['实验报告改名', [2]],
+    ['新增进度', [2]],
+    ['改约询问', [2]],
+    ['静默', []],
+    ['本人发来新话', []],
+    ['跨分钟', [1]],
+    ['旧存档', []],
+    ['撤权后原样恢复', []],
+  ] as const)('询问和资料同批，接收前%s，只交出仍可核实的分项', async (mode, expected) => {
+    const owner = 'student'
+    const { db, store, name } = await experiment()
+    const other = checkpoint(name)
+    onTestFinished(() => other.pool.end())
+    const start = monday + 5
+    let now = start
+    const clock = () => now
+    const channel = db.delivery(clock)
+    const prepared = await commissioned(owner)
+    await advancePreparation(prepared, owner, prepareDecision, readGuide, start - 1)
+    const { book } = await prepared.load(owner)
+    book.facts.matters.push({
+      id: 'lab',
+      title: '实验报告',
+      due: start + 120,
+      remaining: [],
+      done: false,
+    })
+    book.facts.checkIns = [
+      {
+        id: 'q',
+        matterId: 'lab',
+        original: '问实验报告',
+        topic: 'finished',
+        stop: 'finished',
+        start,
+        end: start + 30,
+      },
+    ]
+    book.facts.version++
+    schedule(book, start, true)
+    await db.seed(book)
+    const message = await wake({ ...store, save: channel.enqueue }, owner, start)
+    expect(message).toContain('实验报告')
+    expect(message).toContain(proof)
+    const [key] = await channel.pending()
+    const pending = (await openContacts(db.contacts, owner, now)).batches[0]!
+    expect(pending.parts.map((p) => p.delivery.status)).toEqual(['未核实', '未核实'])
+    let changed = false
+    const accept: typeof channel.accept = async (...args) => {
+      if (changed) return channel.accept(...args)
+      changed = true
+      const { book: b, revision } = await other.store.load(owner)
+      const lab = b.facts.matters.find((m) => m.id === 'lab')!
+      if (mode === '无关课程更新')
+        b.facts.matters.push({
+          id: 'other',
+          title: '体育',
+          due: null,
+          remaining: null,
+          done: false,
+        })
+      if (mode === '资料撤权') b.facts.grants = []
+      if (mode === '撤回转达') b.preparations![0]!.notify = false
+      if (mode === '改动未引用的原文') b.preparations![0]!.evidence[0]!.text = '今年流程有变'
+      if (mode === '实验报告完成') lab.done = true
+      if (mode === '实验报告改名') lab.title = '实习报告'
+      if (mode === '新增进度')
+        b.facts.progress = [
+          { matterId: 'lab', turn: '报告', at: now, status: 'finished', blocks: [] },
+        ]
+      if (mode === '改约询问')
+        b.facts.checkIns = [{ ...book.facts.checkIns![0]!, id: 'later', start: start + 8 }]
+      if (mode === '静默') b.facts.quietUntil = now + 5
+      if (mode === '跨分钟') now++
+      if (mode === '旧存档') for (const c of b.state.contacts) delete c.deliveryBasis
+      if (mode === '撤权后原样恢复') {
+        const grants = b.facts.grants
+        b.facts.grants = []
+        b.facts.version++
+        expect(await other.store.save(owner, revision, b)).toBe(true)
+        b.facts.grants = grants
+        b.facts.version++
+        expect(await other.store.save(owner, revision + 1, b)).toBe(true)
+      } else if (mode === '本人发来新话') {
+        await receiveByResponsibility(
+          other.store,
+          { owner, id: 'new', text: '都先别发了。' },
+          now,
+          async () => null,
+        )
+      } else {
+        b.facts.version++
+        expect(await other.store.save(owner, revision, b)).toBe(true)
+      }
+      return channel.accept(...args)
+    }
+    await transfer({ ...channel, accept }, key!, clock)
+    await transfer(other.delivery(clock), key!, clock)
+    const log = await db.log(owner)
+    expect(changed).toBe(true)
+    expect(log.outbox).toEqual({})
+    expect(log.confirmed[key!.batch]!.flatMap((r) => r.positions)).toEqual(expected)
+    expect(log.received[key!.batch] ?? []).toEqual(log.confirmed[key!.batch])
+    const closed = (await openContacts(other.contacts, owner, now)).batches[0]!
+    expect(closed.parts.map((p) => p.delivery)).toEqual(
+      [1, 2].map((n) =>
+        expected.some((p) => p === n)
+          ? { status: '接收端已接收', at: now }
+          : { status: '接收端未接收' },
+      ),
+    )
+    expect(closed.seenAt).toBeNull()
+    if (mode === '无关课程更新')
+      expect(await confirmContact(other.contacts, owner, pending.reference, now)).toBe(now)
+    if (mode === '资料撤权' || mode === '撤回转达' || mode === '改动未引用的原文') {
+      expect(closed.parts[1]!.text).not.toContain(proof)
+      expect(await confirmContact(other.contacts, owner, pending.reference, now)).toBeUndefined()
+    }
+  })
   it.each(['未回复', '先回复', '晚回复', '只说谢谢', '今晚安静', '回复也等'])(
     '日程临时切开，双连接竞争，按接收端记录检查两晚的邀请，%s',
     async (mode) => {
@@ -406,8 +533,13 @@ describe.skipIf(!local)('隔离库可靠交接', () => {
       expect(before.received[batch]).toMatchObject([{ at: now, positions: [2, 4] }])
       expect(before.confirmed).toEqual({})
       expect(await channel.pending()).toEqual([key])
+      const page = await openContacts(db.contacts, owner, now)
+      expect(page.batches[0]!.parts.map((p) => p.delivery.status)).toEqual([
+        '未核实',
+        '未核实',
+        '未核实',
+      ])
       if (mode === '已读') {
-        const page = await openContacts(db.contacts, owner, now)
         expect(await confirmContact(db.contacts, owner, page.batches[0]!.reference, now)).toBe(now)
       } else if (mode === '已停') {
         const { reminders } = await inboxStatus(store, owner, now)
@@ -423,6 +555,15 @@ describe.skipIf(!local)('隔离库可靠交接', () => {
       ])
       expect(after.confirmed[batch]).toEqual(after.received[batch])
       expect(after.outbox).toEqual({})
+      const closed = (await openContacts(db.contacts, owner, until)).batches.find(
+        (b) => b.reference.batch === batch,
+      )!
+      const early = { status: '接收端已接收', at: now }
+      expect(closed.parts.map((p) => p.delivery)).toEqual([
+        early,
+        mode === '继续' ? { status: '接收端已接收', at: until } : { status: '接收端未接收' },
+        early,
+      ])
     },
   )
 

@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { deliveryBasis } from './contactAudit'
 import { isDeepStrictEqual } from 'node:util'
 import { pruneProjectReturns, resumeProject, type ProjectReturn } from './projectReturn'
 import type { StepDraft } from './projectSuggestion'
@@ -1990,10 +1991,15 @@ export async function deliverDue(store: Store, owner: string, clock: () => numbe
 }
 
 // 编号随联系原子写入。仅竞争成功的一方能把它交给观察端，落库本身不代表已送达。
-function contactBatch(owner: string, parts: State['contacts']) {
+function contactBatch(book: Book, parts: State['contacts']) {
+  const { owner } = book.facts
   if (!parts.length) return
   const batch: string = randomUUID()
-  for (const part of parts) part.batch = batch
+  for (const part of parts) {
+    part.batch = batch
+    const basis = deliveryBasis(book, part)
+    if (basis) part.deliveryBasis = basis
+  }
   return { kind: 'contact' as const, owner, batch, text: parts.map((p) => p.text).join('\n\n') }
 }
 
@@ -2034,7 +2040,7 @@ async function runWake(
     const at = clock()
     if (!Number.isSafeInteger(at) || at < now) throw Error('准备时间无效')
     const { state } = deliver(book, { ...book.state, version: book.facts.version }, book.facts, at)
-    const message = contactBatch(owner, state.contacts.slice(book.state.contacts.length))
+    const message = contactBatch(book, state.contacts.slice(book.state.contacts.length))
     book.state.contacts = state.contacts
     return (await store.save(owner, revision, book, message?.batch)) ? message : undefined
   }
@@ -2131,7 +2137,7 @@ async function runWake(
   const contacts = state.contacts.slice(book.state.contacts.length)
   if (mode === 'due' && !contacts.length) return
   for (const contact of contacts) if (contact.invitation) resumeProject(book, contact)
-  const message = contactBatch(owner, contacts)
+  const message = contactBatch(book, contacts)
   // 只在联系落库时记录当时的约定。学校换日期不换约，不能靠提醒正文或日期还原。
   const alerts = contacts.filter((c) => c.alert)
   if (alerts.length) {

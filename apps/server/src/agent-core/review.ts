@@ -783,6 +783,7 @@ export async function review(
       if (contact.share || (contact.basis?.kind === 'invitation' && contact.basis.resumption))
         contact.text = ''
       delete contact.basis
+      delete contact.deliveryBasis
     }
     return decide(input)
   }

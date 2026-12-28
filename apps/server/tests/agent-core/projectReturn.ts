@@ -46,7 +46,7 @@ export async function agree(
   if (result !== 'accept') throw Error('没有保存下一步')
 }
 
-export async function researched(owner = 'student', read: ReadPublic = readGuide, notify = true) {
+export async function commissioned(owner: string, notify = true) {
   const b = project(owner)
   delete b.preparations
   b.facts.wishes = []
@@ -80,6 +80,11 @@ export async function researched(owner = 'student', read: ReadPublic = readGuide
     ))
   )
     throw Error('没有确认委托')
+  return store
+}
+
+export async function researched(owner = 'student', read: ReadPublic = readGuide, notify = true) {
+  const store = await commissioned(owner, notify)
   await advancePreparation(store, owner, choose, read, monday + 6)
   const { book, revision } = await store.load(owner)
   book.facts.windows = [tonight, nextNight].map((start) => ({ start, end: start + 30 }))

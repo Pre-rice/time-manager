@@ -126,7 +126,9 @@ it.each(['撤权', '到期', '停止转达'])(
     const when = reason === '到期' ? nextNight : monday + 8
     expect(await confirmContact(contacts, owner, old.reference, when)).toBeUndefined()
     const page = await openContacts(contacts, owner, when)
-    expect(page.batches[0]!.parts).toEqual([{ kind: '资料转达', text: '这份资料已不可查看。' }])
+    expect(page.batches[0]!.parts).toEqual([
+      { delivery: { status: '未核实' }, kind: '资料转达', text: '这份资料已不可查看。' },
+    ])
     expect(JSON.stringify(page)).not.toContain(office)
     expect(read).not.toHaveBeenCalled()
   },

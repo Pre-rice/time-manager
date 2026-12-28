@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { createBusinessTimeZone } from '@tm/shared'
 import { check, type Contact } from './actions'
 import { contactBatches } from './contactAudit'
+import { confirmedDelivery, type Received } from './delivery'
 import { waitingFor, type Book, type Edition } from './durable'
 import { sharedExcerpts } from './preparation'
 import { submissionContactAt } from './submission'
@@ -10,7 +11,9 @@ import { submissionRows } from './submissionReview'
 
 // 已读单独保存。按业务版本写入首次确认时间，不能推进业务版本或覆盖其他批次。
 export type ContactStore = {
-  load(owner: string): Promise<Edition & { seen: Record<string, number> }>
+  load(
+    owner: string,
+  ): Promise<Edition & { seen: Record<string, number>; confirmed?: Record<string, Received[]> }>
   mark(owner: string, revision: number, batch: string, now: number): Promise<number | undefined>
 }
 
@@ -98,7 +101,7 @@ function describe(book: Book, now: number) {
 }
 
 async function history(store: ContactStore, owner: string, now: number) {
-  const { book, revision, seen } = await store.load(owner)
+  const { book, revision, seen, confirmed } = await store.load(owner)
   if (book.facts.owner !== owner) throw new Error('账号不符')
   if (!Number.isSafeInteger(now)) throw new Error('无效的回看时间')
   check(book.state, book.facts, now)
@@ -109,10 +112,21 @@ async function history(store: ContactStore, owner: string, now: number) {
     const at = entries[0]!.contact.at
     if (!Number.isSafeInteger(at) || at > now || entries.some((e) => e.contact.at !== at))
       throw new Error('联系批次时间不符')
-    const parts = entries.map(render)
+    const contents = entries.map(render)
+    // 本人确认的是所见内容。接收端事后完成对账，不应作废手里的确认凭据。
     const view = createHash('sha256')
-      .update(JSON.stringify([owner, batch, at, parts]))
+      .update(JSON.stringify([owner, batch, at, contents]))
       .digest('hex')
+    const sent = confirmedDelivery(entries, { owner, batch }, confirmed, now)
+    const parts = contents.map((part, i) => {
+      const receivedAt = sent?.get(entries[i]!.position)
+      const delivery = !sent
+        ? { status: '未核实' as const }
+        : receivedAt === undefined
+          ? { status: '接收端未接收' as const }
+          : { status: '接收端已接收' as const, at: receivedAt }
+      return { ...part, delivery }
+    })
     const seenAt = Object.hasOwn(seen, batch) ? seen[batch]! : null
     return { reference: { owner, batch, view }, at, parts, seenAt }
   }

@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { check, contactLimit, lastProactiveInvitation, type Contact, type State } from './actions'
-import { contactBatches } from './contactAudit'
+import { contactBatches, deliveryBasis } from './contactAudit'
+import { sharedExcerpts } from './preparation'
 import { waitingFor, type Book, type Edition } from './durable'
 import { describeAlert, matterId, submissionContactAt } from './submission'
 import { activeReminders, pendingSubmissions, sameContact } from './submissionContact'
@@ -56,7 +57,7 @@ function eligibility(state: DeliveryState, now: number) {
     const row = id && rows.get(id)
     // 同期或更晚读到的清单只可拦下旧提醒。最早时限相同也不代表应交和关门时间都相同。
     if (
-      c.alert &&
+      (c.alert || (c.checkIn && !unchanged)) &&
       row &&
       s &&
       (s.checked === null || s.checked <= list!.ended) &&
@@ -67,12 +68,31 @@ function eligibility(state: DeliveryState, now: number) {
     )
       return '关闭'
     if (unchanged && now === c.at && !quiet) return '交出'
-    // 跨时段不重放邀请、通知或资料。询问还须在原窗口内，且其间没有新交代。
     if (!id || c.subjects.length !== 1) return '关闭'
-    if (c.checkIn)
-      return unchanged && now < (c.checkInEnd ?? c.at) && !contactLimit(facts, [id], now)
-        ? '交出'
-        : '关闭'
+    // 只恢复有原始依据的独立约定。资料只交原分钟，询问可以用完约好的时段。
+    if (c.checkIn || c.share) {
+      if (contactLimit(facts, [id], now)) return '关闭'
+      if (c.checkIn && now >= (c.checkInEnd ?? c.at)) return '关闭'
+      if (unchanged) return c.checkIn ? '交出' : '关闭'
+      if (
+        // 只有紧邻的一次写入能排除中途撤销再原样恢复。没有连续授权记录时不跨过两次变化。
+        revision !== queuedRevision + 1 ||
+        !c.deliveryBasis ||
+        c.deliveryBasis !== deliveryBasis(book, c) ||
+        facts.progress?.some((p) => p.matterId === id) ||
+        book.state.contacts
+          .slice(position)
+          .some((p) => p.batch !== c.batch && p.subjects.some((s) => s.id === id))
+      )
+        return '关闭'
+      if (c.share)
+        return now === c.at &&
+          !facts.watches?.some((w) => w.matterId === id) &&
+          sharedExcerpts(book, id, position, now)
+          ? '交出'
+          : '关闭'
+      return facts.checkIns?.some((q) => q.matterId === id) ? '关闭' : '交出'
+    }
     if (!c.alert || c.basis?.kind !== 'submission' || !item || !s || latest.get(id) !== position)
       return '关闭'
     const { target } = c.basis
@@ -110,8 +130,13 @@ function eligibility(state: DeliveryState, now: number) {
   }
 }
 
-function verifiedBatch(state: State, key: Address, received: Received[], now: number) {
-  const entries = contactBatches(state).groups.get(key.batch)
+type Entries = { contact: Contact; position: number }[]
+function verifiedBatch(
+  entries: Entries | undefined,
+  key: Address,
+  received: Received[],
+  now: number,
+) {
   const at = entries?.[0]?.contact.at
   if (
     !entries ||
@@ -126,7 +151,7 @@ function verifiedBatch(state: State, key: Address, received: Received[], now: nu
     parts: parts.map(({ contact, position }) => ({ position, text: contact.text })),
   })
   if (!Array.isArray(received)) throw Error('无法确认接收端记录')
-  const sent = new Set<number>()
+  const sent = new Map<number, number>()
   let last = at
   for (const receipt of received) {
     if (!receipt || !Array.isArray(receipt.positions)) throw Error('无法确认接收端记录')
@@ -144,12 +169,27 @@ function verifiedBatch(state: State, key: Address, received: Received[], now: nu
     )
       throw Error('接收记录与原批次不符')
     last = receipt.at
-    for (const p of receipt.positions) sent.add(p)
+    for (const p of receipt.positions) sent.set(p, receipt.at)
   }
   return { entries, packet, sent }
 }
 
 // 仅用已结清的记录解释交接。接收端尚未对账时，即使收件箱为空也不能断言没有接收。
+export function confirmedDelivery(
+  entries: Entries | undefined,
+  key: Address,
+  confirmed: Record<string, Received[]> | undefined,
+  now: number,
+) {
+  if (!confirmed || !Object.hasOwn(confirmed, key.batch)) return
+  try {
+    return verifiedBatch(entries, key, confirmed[key.batch]!, now).sent
+  } catch {
+    // 历史交接无法核实，不能妨碍今天的到点约定。交接入口仍会报告错误。
+    return
+  }
+}
+
 export function invitationEvidence(
   state: State,
   now: number,
@@ -166,17 +206,9 @@ export function invitationEvidence(
       : Number.isSafeInteger(at) && at >= last.at && at <= now
         ? true
         : undefined
-  let received: boolean | undefined
-  if (Object.hasOwn(confirmed, batch)) {
-    try {
-      const { sent } = verifiedBatch(state, { owner: state.owner, batch }, confirmed[batch]!, now)
-      received = sent.has(state.contacts.lastIndexOf(last) + 1)
-    } catch {
-      // 历史交接无法核实，不能妨碍今天的到点约定。交接入口仍会报告错误。
-      received = undefined
-    }
-  }
-  return { received, acknowledged }
+  const entries = contactBatches(state).groups.get(batch)
+  const sent = confirmedDelivery(entries, { owner: state.owner, batch }, confirmed, now)
+  return { received: sent?.has(state.contacts.lastIndexOf(last) + 1), acknowledged }
 }
 
 // 先逐份核实接收记录，再考虑其余分项。一次尝试最多成功交出一次，后续只对账。
@@ -199,7 +231,8 @@ export async function transfer(delivery: Delivery, key: Address, clock: () => nu
     )
       throw Error('交接账号、版本或时间不符')
     check(book.state, book.facts, now)
-    const { entries, packet, sent } = verifiedBatch(book.state, key, received, now)
+    const group = contactBatches(book.state).groups.get(key.batch)
+    const { entries, packet, sent } = verifiedBatch(group, key, received, now)
     if (accepted && !received.some((r) => r.digest === accepted)) throw Error('无法确认接收端记录')
     const decide = eligibility(state, now)
     let waiting = false

@@ -119,7 +119,11 @@ describe.skipIf(!local)('隔离库的约定、唤醒与回执', () => {
       ids.map((matterId) => ({ kind: '提交时间变更', matterId, due: at(3, 22) })),
     )
     expect(question!.parts).toEqual([
-      { kind: '进度询问', text: '当时询问了「生态学 · 观鸟记录」是否完成。' },
+      {
+        delivery: { status: '未核实' },
+        kind: '进度询问',
+        text: '当时询问了「生态学 · 观鸟记录」是否完成。',
+      },
     ])
     const other = checkpoint(name)
     onTestFinished(() => other.pool.end())
