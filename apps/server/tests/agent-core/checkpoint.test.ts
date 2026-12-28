@@ -38,7 +38,12 @@ import {
   reviewProjectOffer,
 } from '../../src/agent-core/projectDiscussion'
 import { suggestProjectStep } from '../../src/agent-core/projectSuggestion'
-import { editProjectMemory, reviewProjectMemory } from '../../src/agent-core/projectMemory'
+import {
+  editProjectMemory,
+  expandProjectMemory,
+  reviewProjectMemory,
+  projectMemory,
+} from '../../src/agent-core/projectMemory'
 import { interrupt, keep, now as interruptedAt } from './interruption'
 import { lab } from './campus'
 import { earlier, initial, later, twoCourses } from './recovery'
@@ -189,6 +194,60 @@ describe.skipIf(!local)('隔离库的约定、唤醒与回执', () => {
     expect(current.batches[0]!.parts).toContainEqual(expect.objectContaining({ due: at(3, 17) }))
     expect(await confirmContact(db.contacts, owner, current.batches[0]!.reference, now)).toBe(now)
     expect((await openContacts(other.contacts, 'another', now)).unconfirmed).toBe(2)
+  })
+
+  it('四周改口可一次核对，读完前不写入。另一连接补话后不能拿旧视图办结', async () => {
+    const { db, store, name } = await experiment()
+    const other = checkpoint(name)
+    onTestFinished(() => other.pool.end())
+    const owner = '甲'
+    const focus = 'film'
+    const conversation = '短片'
+    const now = at(31, 16)
+    await db.seed(await project(owner))
+    const say = (i: number, text: string) =>
+      receiveByResponsibility(
+        store,
+        { owner, focus, conversation, id: String(i), text },
+        at(i + 1, 12),
+        async () => ({ date: false, scope: 'current', follow: { kind: 'none' } }),
+      )
+    await say(0, '素材只用自己拍的。')
+    const first = (await reviewProjectMemory(store, owner, focus, conversation, at(1, 13)))!
+    expect(await editProjectMemory(store, owner, first, { selected: ['0'] }, at(1, 13))).toBe(true)
+    for (let i = 1; i <= 28; i++)
+      await say(i, i === 1 ? '上天台拍。' : i === 14 ? '不能去天台了。' : '记录' + i)
+    const open = async () => {
+      const view = (await reviewProjectMemory(other.store, owner, focus, conversation, now))!
+      const next = (await expandProjectMemory(store, owner, view, 'later', now))!
+      const all = (await expandProjectMemory(other.store, owner, next, 'later', now))!
+      expect([view, next, all].map((v) => v.lines.length)).toEqual([13, 25, all.pending.length + 1])
+      expect(all).toMatchObject({ more: false, resume: null, revision: view.revision })
+      expect(all.lines[14]?.text).toBe('不能去天台了。')
+      return all
+    }
+    const before = await open()
+    expect(before.pending).toHaveLength(28)
+    expect(projectMemory((await store.load(owner)).book, focus, now)).toBeUndefined()
+    await say(29, '去公交站拍。')
+    expect(
+      await editProjectMemory(other.store, owner, before, { selected: ['0', '14'] }, now),
+    ).toBe(false)
+    const current = await open()
+    expect(current.pending).toHaveLength(29)
+    expect(await editProjectMemory(store, owner, current, { selected: current.pending }, now)).toBe(
+      false,
+    )
+    expect(
+      await editProjectMemory(store, owner, current, { selected: ['0', '14', '29'] }, now),
+    ).toBe(true)
+    const final = await other.store.load(owner)
+    expect(final.revision).toBe(current.revision + 1)
+    expect(projectMemory(final.book, focus, now)?.replies.map((r) => r.text)).toEqual([
+      '素材只用自己拍的。',
+      '不能去天台了。',
+      '去公交站拍。',
+    ])
   })
 
   it('两个数据库连接并发改选只有一份生效。相同项目编号不串号，清除重选不会复活旧提议', async () => {

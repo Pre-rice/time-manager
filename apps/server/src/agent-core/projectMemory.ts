@@ -144,7 +144,14 @@ export function projectMemory(book: Book, goal: string, now: number) {
   return { ref: data.ref, replies, step: replies.at(-1)?.step }
 }
 
-function preview({ book, revision }: Edition, goal: string, conversation: string, now: number) {
+function preview(
+  { book, revision }: Edition,
+  goal: string,
+  conversation: string,
+  now: number,
+  earlier?: number,
+  pendingLimit = limit,
+) {
   if (!conversation.trim() || !Number.isSafeInteger(now)) return
   const saved = book.projectMemories?.find((m) => m.goal === goal)
   if (saved && saved.conversation !== conversation) return
@@ -155,21 +162,39 @@ function preview({ book, revision }: Edition, goal: string, conversation: string
   let through = book.receipts.length
   const pending: string[] = []
   let outside = false
+  let lastOutside = 0
   for (const [i, r] of book.receipts.entries()) {
+    if (r.turn.focus !== goal && r.matterId !== goal) continue
     const line = selected.get(r.turn.id) ?? excerpt(book, goal, conversation, r, now)
-    if (data?.paused && i >= data.from && (r.turn.focus === goal || r.matterId === goal)) {
-      if (!line) outside = true
-      else if (pending.length === limit) {
+    const waiting = data?.paused && i >= data.from
+    if (!line) {
+      if (waiting) outside = true
+      if (r.at <= now) lastOutside = lines.length
+      continue
+    }
+    if (waiting) {
+      if (pending.length === pendingLimit) {
         through = i
         break
-      } else pending.push(line.id)
+      }
+      pending.push(line.id)
     }
-    if (line) lines.push(line)
+    lines.push(line)
   }
+  // 默认只核对新话和已选依据。第一次建立或来源失效时，从最近一批开始。
+  const visible = new Set([...selected.keys(), ...pending])
+  const history = lines.filter((l) => !visible.has(l.id))
+  const batches = Math.min(earlier ?? (data ? 0 : 1), Math.ceil(history.length / limit))
+  const remaining = Math.max(0, history.length - batches * limit)
+  const first = history[remaining]
+  const start = first ? lines.indexOf(first) : lines.length
   const view = {
+    earlier: batches,
+    remaining,
     owner: book.facts.owner,
     more: through < book.receipts.length,
-    outside,
+    // 找回旧话时，后面若有看不到的同项目发言，需要本人明确跳过。
+    outside: outside || lastOutside > start,
     pending,
     revision,
     goal,
@@ -179,7 +204,7 @@ function preview({ book, revision }: Edition, goal: string, conversation: string
     paused: saved && !data ? 'source' : (data?.paused ?? null),
     resume: canUse(book, goal) ? (data?.ref ?? null) : null,
     lines: lines
-      .filter((l, i) => i >= lines.length - limit || selected.has(l.id))
+      .filter((l, i) => i >= start || visible.has(l.id))
       .map((l) => ({ ...l, selected: selected.has(l.id) })),
   }
   return { view, through }
@@ -197,6 +222,33 @@ export async function reviewProjectMemory(
 
 type View = NonNullable<ReturnType<typeof preview>>['view']
 
+function checkedPage(edition: Edition, view: View, now: number) {
+  if (!Number.isSafeInteger(view.earlier) || view.earlier < 0 || !Array.isArray(view.pending))
+    return
+  const count = Math.max(1, Math.ceil(view.pending.length / limit)) * limit
+  const page = preview(edition, view.goal, view.conversation, now, view.earlier, count)
+  return page && isDeepStrictEqual(page.view, view) ? page : undefined
+}
+
+// 向前找旧话或向后读完改口，保留中间的原文。翻阅不推进复核，也不把旧话交给模型。
+export async function expandProjectMemory(
+  store: Store,
+  owner: string,
+  view: View,
+  direction: 'earlier' | 'later',
+  now: number,
+) {
+  const edition = await read(store, owner, now)
+  if (!checkedPage(edition, view, now)) return
+  const { goal, conversation, earlier, pending } = view
+  if (direction === 'earlier' && view.remaining)
+    return preview(edition, goal, conversation, now, earlier + 1, Math.max(limit, pending.length))
+      ?.view
+  if (direction === 'later' && view.more)
+    return preview(edition, goal, conversation, now, earlier, pending.length + limit)?.view
+  return
+}
+
 // 修改和清除只影响接下来的讨论，不撤销已经答应的约定。关闭助理后仍能清掉引用。
 export async function editProjectMemory(
   store: Store,
@@ -208,8 +260,8 @@ export async function editProjectMemory(
   const edition = await read(store, owner, now)
   const { book, revision } = edition
   const { goal, conversation } = view
-  const page = preview(edition, goal, conversation, now)
-  if (!page || !isDeepStrictEqual(page.view, view)) return false
+  const page = checkedPage(edition, view, now)
+  if (!page) return false
   const current = page.view
   let lines: Line[] = []
   if (choice === null) {

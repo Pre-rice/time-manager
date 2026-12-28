@@ -1,5 +1,9 @@
 import { expect, it, vi } from 'vitest'
-import { editProjectMemory, reviewProjectMemory } from '../../src/agent-core/projectMemory'
+import {
+  expandProjectMemory,
+  editProjectMemory,
+  reviewProjectMemory,
+} from '../../src/agent-core/projectMemory'
 import {
   answerProjectStep,
   reviseProjectBasis,
@@ -572,6 +576,73 @@ it('一句里有两个要求时，能从提议只留仍有效的连续原话，�
   expect((await review(memory(book)))!.paused).toBe('source')
 })
 
+it('月底才开始记，能往前找回月初的限制，不丢中途的改口，只确认一次', async () => {
+  const s = memory(await twoProjects(owner))
+  const now = at(31, 15)
+  const old = '第三个用夜景。'
+  for (let i = 1; i <= 29; i++) {
+    const text = i === 1 ? rule : i === 2 ? old : i === 15 ? update : '随手记' + i
+    await say(s, owner, goal, String(i), text, at(i, 12), false)
+  }
+  await say(s, owner, 'reading', '30', '读书笔记', now, false)
+  await say(s, owner, goal, '31', '另一段会话', now, false, '私聊')
+  const before = await s.load(owner)
+  const first = (await reviewProjectMemory(s, owner, goal, conversation, now))!
+  expect(first.lines).toHaveLength(12)
+  expect(first.remaining).toBe(17)
+  const middle = (await expandProjectMemory(s, owner, first, 'earlier', now))!
+  expect(middle.remaining).toBe(5)
+  expect(middle.lines.find((l) => l.id === '15')?.text).toBe(update)
+  const all = (await expandProjectMemory(s, owner, middle, 'earlier', now))!
+  expect(all.remaining).toBe(0)
+  expect(all.lines.map((l) => l.id)).toEqual(Array.from({ length: 29 }, (_, i) => String(i + 1)))
+  expect(await expandProjectMemory(s, owner, all, 'earlier', now)).toBeUndefined()
+  expect(await s.load(owner)).toEqual(before)
+  expect(all.outside).toBe(true)
+  const choice = { selected: ['15', '1'], skipOutside: true }
+  const cropped = { ...all, lines: all.lines.filter((l) => l.text !== update) }
+  expect(await editProjectMemory(s, owner, cropped, { ...choice, selected: ['2'] }, now)).toBe(
+    false,
+  )
+  expect(await editProjectMemory(s, owner, all, { selected: choice.selected }, now)).toBe(false)
+  expect(await editProjectMemory(s, owner, middle, choice, now)).toBe(false)
+  expect(await editProjectMemory(s, owner, all, choice, now)).toBe(true)
+  const { book } = await s.load(owner)
+  book.facts.windows = [{ start: now, end: now + 30 }]
+  const fresh = memory(book)
+  const saved = (await reviewProjectMemory(fresh, owner, goal, conversation, now))!
+  expect(saved.lines.map((l) => l.text)).toEqual([rule, update])
+  const model = vi.fn(async (_: string, input: string) => {
+    expect(JSON.parse(input).本人原话).toEqual([rule, update, request.text])
+    return { kind: 'quiet' }
+  })
+  await suggestProjectStep(
+    fresh,
+    { ...request, until: now + 120, resume: saved.resume! },
+    now,
+    model,
+  )
+  expect(model).toHaveBeenCalledOnce()
+})
+
+it('本人可主动找回曾经没选的话，翻阅不解暂停，后到的改口令旧页面失效', async () => {
+  const { s } = await setup()
+  await say(s, owner, goal, '3', update, tomorrow, false)
+  const view = (await review(s))!
+  expect(view.lines.map((l) => l.id)).toEqual(['1', '3'])
+  expect(await editProjectMemory(s, owner, view, { selected: ['2'] }, tomorrow)).toBe(false)
+  const expanded = (await expandProjectMemory(s, owner, view, 'earlier', tomorrow))!
+  expect(expanded).toMatchObject({ pending: ['3'], resume: null, remaining: 0 })
+  expect(expanded.lines.map((l) => l.id)).toEqual(['1', '2', '3'])
+  await say(s, owner, goal, '4', '日出换成日落。', tomorrow, false)
+  expect(await expandProjectMemory(s, owner, view, 'earlier', tomorrow)).toBeUndefined()
+  expect(await editProjectMemory(s, owner, expanded, { selected: ['2'] }, tomorrow)).toBe(false)
+  const current = (await expandProjectMemory(s, owner, (await review(s))!, 'earlier', tomorrow))!
+  expect(current.pending).toEqual(['3', '4'])
+  expect(await editProjectMemory(s, owner, current, { selected: ['2', '4'] }, tomorrow)).toBe(true)
+  expect((await review(s))!.lines.map((l) => l.id)).toEqual(['2', '4'])
+})
+
 it('超出容量先暂停，不截掉最早的约束，也不跳过最新的纠正', async () => {
   const { s, resume } = await setup(true)
   await say(s, owner, goal, '3', '新'.repeat(2400), tomorrow)
@@ -591,7 +662,11 @@ it('其他会话的发言、来源变化、整项结束都不能续用旧依据�
   await say(other, owner, goal, '3', '另一段私聊。', tomorrow, true, '另一个会话')
   const view = (await review(other))!
   expect(view.resume).toBeNull()
-  expect(view.lines.map((l) => l.id)).toEqual(['1', '2'])
+  expect(view.lines.map((l) => l.id)).toEqual(['1'])
+  const expanded = (await expandProjectMemory(other, owner, view, 'earlier', tomorrow))!
+  expect(expanded.lines.map((l) => l.id)).toEqual(['1', '2'])
+  expect(expanded.outside).toBe(true)
+  expect(JSON.stringify(expanded)).not.toContain('另一段私聊')
   expect(view.outside).toBe(true)
   expect(JSON.stringify(view)).not.toContain('另一段私聊')
   expect(await editProjectMemory(other, owner, view, { selected: ['1'] }, tomorrow)).toBe(false)
