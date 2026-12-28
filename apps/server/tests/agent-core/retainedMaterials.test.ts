@@ -15,7 +15,7 @@ import { commissioned, goal, researched, tonight } from './projectReturn'
 const owner = 'student'
 const now = monday + 7
 const request = { owner, goal, id: 'start', text: '先从哪里开始？', until: tonight + 30 }
-const pick = { kind: 'offer', step: '列出办证明前要问的问题', minutes: 10, cite: 4 }
+const pick = { kind: 'offer', preparation: '问题', minutes: 10, cite: 4 }
 const book = async (s: Store) => (await s.load(owner)).book
 const view = (s: Store, at = now) => reviewPreparedMaterials(s, owner, goal, at)
 
@@ -136,6 +136,18 @@ it('本人打开查好的整份资料，不耗次数、不触发联系。只把�
   const restart = memory(JSON.parse(JSON.stringify(await book(s))))
   expect(await reviewProjectQuestion(restart, owner, goal, now + 1)).toMatchObject({ question })
   const reply = { ...request, id: 'reply', replyTo: request.id, text: '本校的。' }
+  const replay = memory(await book(restart))
+  expect(
+    (
+      await suggestProjectStep(replay, reply, now + 1, async () => ({
+        kind: 'offer',
+        step: '不用到场，直接下载',
+        minutes: 10,
+        cite: 4,
+      }))
+    ).kind,
+  ).toBe('invalid')
+  expect(await reviewProjectOffer(replay, owner, now + 1)).toBeUndefined()
   expect((await suggestProjectStep(restart, { ...reply, retained }, now + 1, quiet)).kind).toBe(
     'stale',
   )
@@ -167,6 +179,58 @@ it('本人打开查好的整份资料，不耗次数、不触发联系。只把�
   expect((await book(restart)).state.readings).toEqual(before.state.readings)
   expect((await book(restart)).state.contacts).toEqual([])
   expect(JSON.stringify((await book(restart)).facts.invitations)).not.toContain(proof)
+})
+
+it('选课通知的限定和更正都须呈现。即便所选动作不适用，也不能截掉后文答应', async () => {
+  const restriction = '以下要求仅适用于本届新生。'
+  const rule = '选课须带学生证到场。'
+  const correction = '更正：选课统一网上办理，原到场要求作废。'
+  const s = await researched(
+    owner,
+    async (q) => ({
+      ...q,
+      kind: 'published',
+      paragraphs: q.source === guide ? [restriction, rule] : [correction, '线上办理说明'],
+    }),
+    false,
+  )
+  const file = (await view(s))[0]!
+  const result = await suggestProjectStep(
+    s,
+    { ...request, retained: file.reference.retained },
+    now,
+    async () => ({ ...pick, preparation: '随身物品', cite: 2 }),
+  )
+  if (result.kind !== 'offer') throw Error('没有复现错误选择')
+  const { offer } = result
+  expect(offer.basis).toMatchObject({
+    before: [{ text: restriction }],
+    text: rule,
+    after: [{ text: correction }, { text: '线上办理说明' }],
+  })
+  const saved = await book(s)
+  expect(JSON.stringify(saved.stepDrafts)).not.toContain(correction)
+  const restart = memory(JSON.parse(JSON.stringify(saved)))
+  expect(await reviewProjectOffer(restart, owner, now + 1)).toEqual(offer)
+  const agree = vi.fn(async () => ({ answer: 'accept' }))
+  const respond = (shown: typeof offer) =>
+    answerProjectStep(
+      restart,
+      shown,
+      { owner, id: 'yes', replyTo: offer.discussion.terms.id, text: '好' },
+      offer.discussion.terms,
+      null,
+      now + 1,
+      agree,
+    )
+  const cropped = structuredClone(offer)
+  if (cropped.basis?.kind !== '本人选用的留存') throw Error('没有取得留存')
+  cropped.basis.after = []
+  expect(await respond(cropped)).toBe('stale')
+  expect(agree).not.toHaveBeenCalled()
+  expect(await respond(offer)).toBe('accept')
+  const calls = JSON.stringify(agree.mock.calls)
+  for (const line of [restriction, rule, correction]) expect(calls).not.toContain(line)
 })
 
 it('撤权、换确认、改动未摘录的更正或旧存档缺校验，不能再打开或答应旧建议', async () => {

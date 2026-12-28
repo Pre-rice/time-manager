@@ -984,7 +984,7 @@ describe.skipIf(!local)('隔离库的约定、唤醒与回执', () => {
     }
     const ask = vi.fn(async () => ({
       kind: 'offer',
-      step: '列出办理证明的材料',
+      preparation: '清单',
       minutes: 10,
       cite: 4,
     }))
@@ -1026,7 +1026,7 @@ describe.skipIf(!local)('隔离库的约定、唤醒与回执', () => {
   it('建议和追问可从数据库接续。两个进程只邀请明确答应的一人，不再重查', async () => {
     const { db, store, restart } = await experiment()
     const now = monday + 7
-    const step = '列出办证明前要确认的问题'
+    const step = '写下还需要向对方确认的问题'
     for (const owner of ['接受', '未回复']) {
       await db.seed((await (await researched(owner)).load(owner)).book)
       const request = {
@@ -1056,7 +1056,7 @@ describe.skipIf(!local)('隔离库的约定、唤醒与回执', () => {
         (
           await suggestProjectStep(store, reply, now + 1, async () => ({
             kind: 'offer',
-            step,
+            preparation: '问题',
             minutes: 10,
             cite: 1,
           }))

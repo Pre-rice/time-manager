@@ -17,6 +17,17 @@ import {
   type ReturnEdit,
 } from './projectReturn'
 
+// 资料原文可以支持准备工作，不能直接变成对外办理指令。只有下列动作会写入这类邀请。
+export const preparationSteps = Object.freeze({
+  清单: '对照要求，列出已有和还缺的材料',
+  随身物品: '列一张出门前要带的物品清单',
+  问题: '写下还需要向对方确认的问题',
+  草稿: '起草一段询问文字，先不发送',
+  时间: '把关键日期和需要预留的时间列出来',
+  对照: '列出几个备选方案的差异',
+  适用范围: '对照自己的情况，标出适用和还不确定的条件',
+})
+
 // 仅供本人在项目里选择。把同一邀请下的连续补充一起展示，不能让最后一句「谢谢」盖过进度。
 export function projectReply(book: Book, goal: string, now: number) {
   const { facts, state } = book
@@ -97,10 +108,27 @@ export function resolveResume(book: Book, goal: string, ref: string, now: number
   }
 }
 
+// 同一分钟本人也可能另说「已经拿到了」。只检查顺序，不读取后来那句话的内容。
+export function draftEvidence(book: Book, draft: StepDraft, now: number) {
+  const { source, goal, through } = draft
+  if (
+    !source ||
+    through === undefined ||
+    !Number.isSafeInteger(through) ||
+    through < 0 ||
+    through > book.receipts.length ||
+    book.receipts.slice(through).some((r) => r.matterId === goal || r.turn.focus === goal)
+  )
+    return
+  const saved = projectEvidence(book, goal, source, now)
+  return saved && isDeepStrictEqual(saved.reference, source) ? saved : undefined
+}
+
 // 重新打开或答应时不能拿新材料顶替。
 function support(book: Book, draft: StepDraft, now: number) {
   const { source, goal, result } = draft
   if (result.kind !== 'offer') return
+  if (!source && (draft.through !== undefined || result.preparation !== undefined)) return
   if (draft.resume !== undefined) {
     const reply = resolveResume(book, goal, draft.resume, now)
     if (!reply) return
@@ -119,14 +147,29 @@ function support(book: Book, draft: StepDraft, now: number) {
     }
   }
   if (!source) return result.quote ? { kind: '本人原话' as const, text: result.quote } : undefined
-  const saved = projectEvidence(book, goal, source, now)
-  if (!saved || !isDeepStrictEqual(saved.reference, source)) return
+  const { preparation, discussion } = result
+  if (
+    !preparation ||
+    !Object.hasOwn(preparationSteps, preparation) ||
+    preparationSteps[preparation] !== discussion.terms.step
+  )
+    return
+  const saved = draftEvidence(book, draft, now)
+  if (!saved) return
   const quote = saved.quotes[result.cite - 1]
   if (!quote) return
-  if ('retained' in source) return { kind: '本人选用的留存' as const, ...quote, ...source }
+  // 引文前后都可能有限定。只展开本次讨论已获准使用的范围，不扩大转达权限。
+  const context = {
+    preparation,
+    before: saved.quotes.slice(0, result.cite - 1),
+    after: saved.quotes.slice(result.cite),
+  }
+  if ('retained' in source)
+    return { kind: '本人选用的留存' as const, ...quote, ...source, ...context }
   return {
     kind: '已转达' as const,
     ...quote,
+    ...context,
     edition: source.edition,
     position: source.position,
     at: source.at,

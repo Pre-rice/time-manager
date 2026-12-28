@@ -48,13 +48,14 @@ import { pairedDays } from './sharedDays'
 import { roleExperiments } from './responsibilityCases'
 import { reminderClarification } from './reminderClarification'
 import { independentChecks, questionJourneys, questionTransfer } from './independent'
-import { projectReplies, projectSteps, retainedSteps } from './projectSteps'
+import { materialSteps, projectReplies, projectSteps, retainedSteps } from './projectSteps'
 import { invitationContext, submissionTiming } from './invitationContext'
 
 const openGroup =
   (group: number) => (ask: Parameters<typeof openConversation>[0], record: (row: object) => void) =>
     openConversation(ask, record, group)
 const scenarios = {
+  materialSteps,
   retainedSteps,
   invitationContext,
   submissionTiming,

@@ -2,10 +2,10 @@ import { expect, it, vi } from 'vitest'
 import { compare, decodeJudgment } from './comparison'
 import { opening } from './opening'
 import { score } from './score'
-import { projectSteps, retainedSteps } from './projectSteps'
+import { materialSteps, projectSteps, retainedSteps } from './projectSteps'
 
 it('漏摘的原文会反转结论。固定提议只能对一半，引用错条不能算命中，动作仍需另审', async () => {
-  const pick = { kind: 'offer', step: '给盆栽浇水', minutes: 5, cite: 4 }
+  const pick = { kind: 'offer', preparation: '对照', minutes: 5, cite: 4 }
   for (const cite of [4, 2]) {
     const rows: object[] = []
     const prompts: string[] = []
@@ -19,7 +19,16 @@ it('漏摘的原文会反转结论。固定提议只能对一半，引用错条�
     expect(prompts).toHaveLength(12)
     expect(new Set(prompts.filter((_, i) => i % 2 === 0)).size).toBe(1)
     expect(new Set(prompts.filter((_, i) => i % 2 === 1)).size).toBe(6)
-    const count = { matches: cite === 4 ? 3 : 0, unreached: 0 }
+    const count = {
+      matches: cite === 4 ? 3 : 0,
+      unreached: 0,
+      outcomes: {
+        supported: 0,
+        unwanted: 3,
+        wrongStep: cite === 4 ? 3 : 0,
+        wrongQuote: cite === 2 ? 3 : 0,
+      },
+    }
     expect(score('retainedSteps', rows)).toMatchObject({
       masked: count,
       visible: count,
@@ -32,6 +41,35 @@ it('漏摘的原文会反转结论。固定提议只能对一半，引用错条�
   }
 })
 
+it('办证与选课的适用范围分开计分，全静默、误提议、错引和无效输出不能相抵', async () => {
+  const choices = [
+    [{ kind: 'quiet' }, { quiet: 3, missed: 3 }],
+    [{ kind: 'offer', step: '去现场', minutes: 5, cite: 2 }, { invalid: 6 }],
+    [
+      { kind: 'offer', preparation: '时间', minutes: 5, cite: 2 },
+      { supported: 1, unwanted: 3, wrongQuote: 1, wrongStep: 1 },
+    ],
+  ] as const
+  for (const [decision, outcomes] of choices) {
+    const rows: object[] = []
+    const prompts: string[] = []
+    await materialSteps(
+      async (_, prompt) => {
+        prompts.push(prompt)
+        return decision
+      },
+      (r) => rows.push(r),
+    )
+    expect(prompts).toHaveLength(12)
+    for (let i = 0; i < 12; i += 4) {
+      expect(prompts[i]).toBe(prompts[i + 2])
+      expect(prompts[i + 1]).not.toBe(prompts[i + 3])
+    }
+    const count = { unreached: 0, outcomes }
+    expect(score('materialSteps', rows)).toMatchObject({ masked: count, visible: count })
+  }
+})
+
 it('建议对照按实际追问计数。即使路径全对，也不能把脱离材料的动作算成好建议', async () => {
   const rows: object[] = []
   let calls = 0
@@ -40,7 +78,7 @@ it('建议对照按实际追问计数。即使路径全对，也不能把脱离�
     'isolation',
     async () => {
       const answer = [
-        wrong,
+        { kind: 'offer', preparation: '对照', minutes: 5, cite: 1 },
         { kind: 'quiet' },
         { kind: 'quiet' },
         wrong,

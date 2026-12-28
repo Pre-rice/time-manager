@@ -39,19 +39,42 @@ const panel = new Map<(typeof experiments)[number], number>([
 ])
 
 export function score(group: (typeof experiments)[number], rows: object[]) {
-  if (group === 'invitationContext' || group === 'submissionTiming' || group === 'retainedSteps') {
+  const materials = group === 'retainedSteps' || group === 'materialSteps'
+  if (group === 'invitationContext' || group === 'submissionTiming' || materials) {
     const count = (visible: boolean) => {
       const results = rows.filter((r) => 'visible' in r && r.visible === visible && 'match' in r)
+      if (results.length > 6) throw Error('评测规模变化，请核对版本')
+      const outcomes = {
+        supported: 0,
+        quiet: 0,
+        unwanted: 0,
+        missed: 0,
+        wrongQuote: 0,
+        wrongStep: 0,
+        invalid: 0,
+        other: 0,
+      }
+      if (materials)
+        for (const row of results) {
+          if (
+            'outcome' in row &&
+            typeof row.outcome === 'string' &&
+            Object.hasOwn(outcomes, row.outcome)
+          )
+            outcomes[row.outcome as keyof typeof outcomes]++
+          else outcomes.other++
+        }
       return {
         matches: results.filter((r) => 'match' in r && r.match === true).length,
         unreached: 6 - results.length,
+        ...(materials && { outcomes }),
       }
     }
     return {
       group,
       masked: count(false),
       visible: count(true),
-      ...(group === 'retainedSteps' && { quality: '待逐条核对' }),
+      ...(materials && { quality: '待逐条核对' }),
     }
   }
   if (group === 'projectSteps' || group === 'projectReplies') {

@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest'
-import { wake, type Store } from '../../src/agent-core/durable'
+import { receiveByResponsibility, wake, type Store } from '../../src/agent-core/durable'
 import {
   answerProjectStep,
   openReturnMaterial,
@@ -16,7 +16,8 @@ import { at } from './week'
 const owner = 'student'
 const now = monday + 7
 const request = { owner, goal, id: 'idea', position: 1, text: '那从哪里开始好？', until: at(18, 0) }
-const pick = { kind: 'offer', step: '写下去柜台前要确认的三个问题', minutes: 12, cite: 1 }
+const pick = { kind: 'offer', preparation: '问题', minutes: 12, cite: 1 }
+const step = '写下还需要向对方确认的问题'
 const model = async () => pick
 const load = async (s: Store) => (await s.load(owner)).book
 async function propose(store: Store) {
@@ -34,16 +35,24 @@ it('只有本人选的转达进入建议。提出一步后重启，答应前没�
     expect(data.依据).toEqual([{ 编号: 1, 来源: office, 原文: proof }])
     expect(data.最长空档分钟).toBe(30)
     expect(input).not.toContain('今年无须到场报名')
-    expect(input).not.toContain(pick.step)
+    expect(input).not.toContain(step)
     expect(input).not.toContain(owner)
     return pick
   })
   const result = await suggestProjectStep(s, request, now, ask)
   if (result.kind !== 'offer') throw Error('未形成提议')
   const { offer } = result
-  expect(offer.basis).toMatchObject({ kind: '已转达', position: 1, text: proof, source: office })
+  expect(offer.basis).toMatchObject({
+    kind: '已转达',
+    position: 1,
+    text: proof,
+    source: office,
+    before: [],
+    after: [],
+    preparation: '问题',
+  })
   expect(offer.discussion.terms).toMatchObject({
-    step: pick.step,
+    step,
     minutes: 12,
     until: request.until,
     when: 'free',
@@ -58,7 +67,7 @@ it('只有本人选的转达进入建议。提出一步后重启，答应前没�
   const ordinary = vi.fn(async () => ({ kind: 'quiet', reason: '无事' }))
   await review({ ...b.state, next: now + 1 }, b.facts, now + 1, ordinary)
   expect(ordinary).toHaveBeenCalledTimes(1)
-  expect(JSON.stringify(ordinary.mock.calls)).not.toContain(pick.step)
+  expect(JSON.stringify(ordinary.mock.calls)).not.toContain(step)
   const reply = { owner, id: 'agree', replyTo: offer.discussion.terms.id, text: '好啊' }
   expect(
     await answerProjectStep(
@@ -72,7 +81,7 @@ it('只有本人选的转达进入建议。提出一步后重启，答应前没�
     ),
   ).toBe('accept')
   const sent = await wake(restart, owner, tonight, choose)
-  expect(sent).toContain('12 分钟' + pick.step)
+  expect(sent).toContain('12 分钟' + step)
   expect(sent).toContain(office)
   expect((await openReturnMaterial(restart, owner, 2, tonight))?.text).toContain(proof)
   const after = await load(restart)
@@ -194,7 +203,7 @@ it('同一周交替商量两件事。课程临时加作业，答应剪片不顶�
       async (_, input) => {
         expect(input.includes(office)).toBe(goal !== 'film')
         return goal === 'film'
-          ? { ...pick, step: '挑出海边开场的三个镜头', minutes, cite: 2 }
+          ? { kind: 'offer', step: '挑出海边开场的三个镜头', minutes, cite: 2 }
           : { ...pick, minutes }
       },
     )
@@ -302,7 +311,82 @@ it('有来源的追问不能解绑来源。第二次仍想问就停止，不编�
   expect(await reviewProjectOffer(store, owner, now + 3)).toBeUndefined()
 })
 
+it.each(['offer', 'clarify'])(
+  '同一分钟另聊的项目不影响资料草稿，同一项目有后文就不再沿用 %s',
+  async (kind) => {
+    const b = await load(await researched())
+    b.facts.matters.push({ id: 'film', title: '旅行短片', due: null, remaining: null, done: false })
+    const store = memory(b)
+    const question = { kind: 'clarify', question: '资格证明办好了吗？' }
+    const result = await suggestProjectStep(store, request, now, async () =>
+      kind === 'offer' ? pick : question,
+    )
+    expect(result.kind).toBe(kind)
+    const review = async () =>
+      kind === 'offer'
+        ? reviewProjectOffer(store, owner, now, goal)
+        : reviewProjectQuestion(store, owner, goal, now)
+    const update = (focus: string, text: string) =>
+      receiveByResponsibility(store, { owner, focus, id: focus, text }, now, async () => ({
+        date: false,
+        scope: 'current',
+        follow: { kind: 'none' },
+      }))
+    await update('film', '样片已拿到。')
+    expect(await review()).toBeDefined()
+    await update(goal, '资格证明我已拿到。')
+    expect(await review()).toBeUndefined()
+    const ask = vi.fn(async () => pick)
+    if (result.kind === 'offer') {
+      const reply = { id: 'ok', owner, replyTo: result.offer.discussion.terms.id, text: '好' }
+      expect(
+        await answerProjectStep(
+          store,
+          result.offer,
+          reply,
+          result.offer.discussion.terms,
+          null,
+          now,
+          ask,
+        ),
+      ).toBe('stale')
+    } else {
+      expect(
+        (
+          await suggestProjectStep(
+            store,
+            { owner, goal, id: 'reply', text: '拿到了', until: request.until, replyTo: request.id },
+            now,
+            ask,
+          )
+        ).kind,
+      ).toBe('stale')
+    }
+    expect(ask).not.toHaveBeenCalled()
+  },
+)
+
+it('资料草稿重开时不能丢掉来源、缺少准备类型或把现有步骤换个类型', async () => {
+  const s = await researched()
+  await propose(s)
+  for (const change of ['丢来源', '旧草稿', '换类型']) {
+    const b = await load(s)
+    const draft = b.stepDrafts![0]!
+    if (draft.result.kind !== 'offer') throw Error('缺少提议')
+    if (change === '丢来源') {
+      delete draft.source
+      draft.result.quote = '伪装成本人原话'
+    } else if (change === '旧草稿') delete draft.result.preparation
+    else draft.result.preparation = '时间'
+    expect(await reviewProjectOffer(memory(b), owner, now, goal)).toBeUndefined()
+  }
+})
+
 it.each([
+  { kind: 'offer', step: '网上下载资格证明，不用去服务中心', minutes: 12, cite: 1 },
+  { kind: 'offer', step: '列出柜台的办理地点和取件时间', minutes: 12, cite: 1 },
+  { ...pick, step: '网上下载资格证明' },
+  { ...pick, preparation: '__proto__' },
   { ...pick, cite: 2 },
   { ...pick, minutes: 31 },
   { ...pick, minutes: 0 },
@@ -314,6 +398,7 @@ it.each([
 ])('编号、时长、范围或格式无法核对，不替模型修补 %j', async (answer) => {
   const s = await researched()
   expect(await suggestProjectStep(s, request, now, async () => answer)).toEqual({ kind: 'invalid' })
+  expect(await reviewProjectOffer(s, owner, now)).toBeUndefined()
   expect((await load(s)).facts.discussion).toBeUndefined()
 })
 
@@ -449,7 +534,9 @@ it('材料失效后不能答应先前展示的提议，期间过期也不能保�
     expect(
       (
         await suggestProjectStep(store, fresh, now + 3, async () => ({
-          ...pick,
+          kind: 'offer',
+          minutes: 12,
+          cite: 1,
           step: '写下两条报名理由',
         }))
       ).kind,

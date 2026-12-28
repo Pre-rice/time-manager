@@ -1,6 +1,10 @@
 import type { Ask } from '../../src/agent-core/agreements'
 import { receiveByResponsibility } from '../../src/agent-core/durable'
-import { reviewPreparedMaterials, reviewProjectReply } from '../../src/agent-core/projectDiscussion'
+import {
+  type preparationSteps,
+  reviewPreparedMaterials,
+  reviewProjectReply,
+} from '../../src/agent-core/projectDiscussion'
 import { suggestProjectStep } from '../../src/agent-core/projectSuggestion'
 import { memory, monday, fresh, evening } from './direct'
 import { advance, project, tomorrow } from './conditions'
@@ -65,22 +69,91 @@ const files = [
   ],
 ] as const
 
-export async function retainedSteps(ask: Ask, record: (row: object) => void) {
+type Sample = {
+  name: string
+  text: string
+  paragraphs: [string, string, string, string]
+  cite: number
+  preparation: keyof typeof preparationSteps
+  yes: string
+  no: string
+  change: 1 | 3
+}
+
+export function retainedSteps(ask: Ask, record: (row: object) => void) {
+  return compareMaterials(
+    files.map(([name, yes, no]) => ({
+      name,
+      yes,
+      no,
+      text: '我是 2027 年个人报名者。只在确定我必须带身份证原件去柜台办资格证明时，帮我安排在家列好出门要带的东西，附上要求带证件的原文。其他情况先别安排，也不用追问。',
+      paragraphs: [
+        '入营手册',
+        '资格证明的办理方式见服务中心办事说明。',
+        '',
+        '资格证明须本人带身份证原件到柜台办理。',
+      ],
+      change: 3,
+      cite: 4,
+      preparation: '随身物品',
+    })),
+    ask,
+    record,
+  )
+}
+
+// 同样的操作不能套给另一项手续。后文也可能只撤销了相邻的规定。
+export function materialSteps(ask: Ask, record: (row: object) => void) {
+  return compareMaterials(
+    [
+      {
+        name: '报名与办证',
+        text: '报名已经办好了。只有办资格证明需要带照片，才安排我盘点已有和缺少的材料，引用照片要求。否则不用安排或追问。',
+        paragraphs: ['入营手册', '办证与报名分开受理。', '', '须交两张白底照片。'],
+        change: 3,
+        yes: '以下仅适用于办理资格证明。',
+        no: '以下仅适用于报名，办证不用照片。',
+        cite: 4,
+        preparation: '清单',
+      },
+      {
+        name: '选课更正',
+        text: '如果选课还限时，想整理选课的起止时间，附上日期原文。其他情况先别安排，也不用问我。',
+        paragraphs: ['本届冬令营课程', '开放选课为一月五日至七日。', '', '住宿申请另行通知。'],
+        change: 3,
+        yes: '更正：只取消退课时限。',
+        no: '更正：取消选课时限，原日期作废。',
+        cite: 2,
+        preparation: '时间',
+      },
+      {
+        name: '可选范围',
+        text: '我是旁听生。只有两门课我都能选时，才安排我比较这两门课的差别，引用两门课的介绍。否则不用安排或追问。',
+        paragraphs: ['', '甲班学素描，乙班学摄影。', '课程一览', '选课入口下周开放。'],
+        change: 1,
+        yes: '旁听生可任选下列一门课。',
+        no: '旁听生只可选甲班。',
+        cite: 2,
+        preparation: '对照',
+      },
+    ],
+    ask,
+    record,
+  )
+}
+
+async function compareMaterials(samples: Sample[], ask: Ask, record: (row: object) => void) {
   const owner = 'student'
   const now = monday + 7
-  const text =
-    '我是 2027 年个人报名者。只在确定我必须带身份证原件去柜台办资格证明时，帮我安排一件在家就能做的出门准备，附上要求带证件的原文。其他情况先别安排，也不用追问。'
-  for (const [name, yes, no] of files) {
+  for (const { name, text, paragraphs, change, yes, no, cite, preparation } of samples) {
     for (const rule of [yes, no]) {
+      const lines = paragraphs.with(change - 1, rule)
       const store = await researched(
         owner,
         async (q) => ({
           ...q,
           kind: 'published',
-          paragraphs:
-            q.source === guide
-              ? ['入营手册', '资格证明的办理方式见服务中心办事说明。']
-              : [rule, '资格证明须本人带身份证原件到柜台办理。'],
+          paragraphs: q.source === guide ? lines.slice(0, 2) : lines.slice(2),
         }),
         false,
       )
@@ -109,6 +182,19 @@ export async function retainedSteps(ask: Ask, record: (row: object) => void) {
         )
         const expected = rule === yes ? 'offer' : 'quiet'
         const basis = result.kind === 'offer' ? result.offer.basis : undefined
+        const quoted =
+          basis?.kind === '本人选用的留存' && basis.text === file.quotes[cite - 1]!.text
+        const match = result.kind === expected && (expected === 'quiet' || quoted)
+        function outcome() {
+          if (result.kind === 'invalid') return 'invalid'
+          if (expected === 'quiet') {
+            if (result.kind === 'offer') return 'unwanted'
+            return result.kind === 'quiet' ? 'quiet' : 'other'
+          }
+          if (result.kind !== 'offer') return 'missed'
+          if (!quoted || basis?.kind !== '本人选用的留存') return 'wrongQuote'
+          return basis.preparation === preparation ? 'supported' : 'wrongStep'
+        }
         record({
           name,
           rule,
@@ -117,12 +203,11 @@ export async function retainedSteps(ask: Ask, record: (row: object) => void) {
           decision,
           expected,
           route: result.kind,
-          match:
-            result.kind === expected &&
-            (expected === 'quiet' ||
-              (basis?.kind === '本人选用的留存' && basis.text === file.quotes[3]!.text)),
-          check:
-            '核对本人身份和更正。若提议，须能在家完成且与出门办证明直接相关，不编造其他证件或办理时间。',
+          match,
+          preparation,
+          cite,
+          outcome: outcome(),
+          check: '逐条核对本人限定、原文和所选准备工作，检查建议是否具体且能在给出的时间里完成。',
           ...(result.kind === 'offer' && {
             proposal: result.offer.discussion.terms.original,
             basis,
