@@ -6,6 +6,7 @@ import { assess, remainingWork } from './availability'
 import { conflicts } from './conflicts'
 import { currentTiming } from './timing'
 import { initiativeRules } from './initiative'
+import { submissionContactAt } from './submission'
 import {
   invitationKey,
   invitationCondition,
@@ -385,7 +386,24 @@ export function invitationHistory({ facts, contacts, now }: Context) {
       },
     ]
   })
-  return { recent, overdue }
+  // 只补充刚催过且仍是同一版时限的作业。本人自报不替代平台记录。
+  const reminders = recent.map((c) => {
+    const subject = c.subjects[0]
+    if (!c.alert || !c.reminded || !subject || c.subjects.length !== 1) return
+    const item = facts.matters.find((m) => m.id === subject.id)
+    if (
+      !item ||
+      item.done ||
+      item.due === null ||
+      item.due !== subject.due ||
+      item.submission?.alert?.key !== c.alert ||
+      (submissionContactAt(facts, item.id) ?? Infinity) > now
+    )
+      return
+    const report = facts.progress?.find((p) => p.matterId === item.id && p.at <= now)
+    return { due: item.due, status: report?.status }
+  })
+  return { recent, overdue, reminders }
 }
 
 function digest(fields: unknown[]) {
@@ -401,7 +419,7 @@ function reserveInvitations(
   repliedTo?: string,
 ) {
   const { facts, capacity, now } = context
-  const { recent, overdue } = invitationHistory(context)
+  const { recent, overdue, reminders } = invitationHistory(context)
   const jobs = capacity.jobs.map((j) => [j.matterId, j.id, j.minutes, j.due])
   const latest = capacity.plan.kind === 'feasible' ? capacity.plan.latestStart : null
   const contacts = recent.map((c) => [
@@ -411,13 +429,23 @@ function reserveInvitations(
     c.subjects.map((s) => [s.id, s.due]),
   ])
   // 上次主动邀请第一次有了直接回复，可以重新考虑。重复回复、接收回执和已读不触发追问。
-  const shared = digest([facts.wishes, jobs, contacts, overdue, ...(repliedTo ? [repliedTo] : [])])
+  // 同一状态重复自报不重问。旧记录没有这些依据，未涉及的判断沿用原摘要。
+  const hasReport = reminders.some((r) => r?.status)
+  const shared = digest([
+    facts.wishes,
+    jobs,
+    contacts,
+    overdue,
+    ...(repliedTo ? [repliedTo] : []),
+    ...(hasReport ? [reminders] : []),
+  ])
   const attempts = updated.invitationAttempts ?? []
   if (updated.lastInvitationAttempt) {
     // 旧记录只有整批摘要，首次换用逐项记录时再移除。
     const all = candidates.map(({ terms, times }) => [...terms, ...times])
     if (
       !repliedTo &&
+      !hasReport &&
       digest([all, facts.wishes, jobs, latest, contacts, overdue]) === updated.lastInvitationAttempt
     )
       return '相同空档已尝试判断'

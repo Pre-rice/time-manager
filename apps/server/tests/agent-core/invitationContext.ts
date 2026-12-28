@@ -1,6 +1,6 @@
 import type { Ask } from '../../src/agent-core/agreements'
-import { receiveByResponsibility, wake } from '../../src/agent-core/durable'
-import { twoProjects, tomorrow } from './conditions'
+import { receiveByResponsibility, wake, type Book } from '../../src/agent-core/durable'
+import { advance, project, twoProjects, tomorrow } from './conditions'
 import { evening, memory } from './direct'
 
 export const later = evening + 35
@@ -63,27 +63,93 @@ export async function invitationContext(ask: Ask, record: (row: object) => void)
         async () => ({ date: false, scope: 'current', follow: { kind: 'none' } }),
       )
     }
-    for (const visible of [false, true]) {
-      const store = memory((await setup.load(owner)).book)
-      let decision: unknown
-      const sent = await wake(store, owner, later, async (system, input) => {
-        const data = JSON.parse(input)
-        if (!visible) {
-          delete data.上次主动邀请
-          for (const c of data.之前的联系) delete c.用途
+    await compare((await setup.load(owner)).book, later, scene, expected, ask, record)
+  }
+}
+
+export async function afterAlert(owner: string, change = false, remind = true) {
+  const b = await project(owner)
+  const item = b.facts.matters[0]!
+  const at = evening - 1
+  b.facts.wishes = ['刚催过我交作业的话，等我说交了再问短片。单纯改期不用等。']
+  item.submission!.alert = {
+    key: '内部版本',
+    advice: '',
+    timeZone: b.prefs.timeZone,
+    ...(remind && { remindAt: at }),
+    ...(change && { previous: { due: item.due! + 60, lock: null } }),
+  }
+  const s = memory(b)
+  await advance(s, owner, at, at)
+  const { book } = await s.load(owner)
+  if (!book.state.contacts[0]?.alert) throw Error('未生成提交提醒')
+  return book
+}
+
+export async function submissionTiming(ask: Ask, record: (row: object) => void) {
+  for (const [scene, expected] of [
+    ['仅改期', '邀请'],
+    ['催交', '暂缓'],
+    ['两者', '暂缓'],
+    ['写完', '暂缓'],
+    ['交完', '邀请'],
+    ['回头再交', '邀请'],
+  ] as const) {
+    const b = await afterAlert(
+      'student',
+      scene === '仅改期' || scene === '两者',
+      scene !== '仅改期',
+    )
+    if (scene === '写完' || scene === '交完')
+      b.facts.progress = [
+        {
+          matterId: 'report',
+          turn: '进度',
+          at: evening,
+          status: scene === '交完' ? 'submitted' : 'finished',
+          blocks: [],
+        },
+      ]
+    if (scene === '回头再交')
+      b.facts.wishes = ['刚催过也可以叫我剪片，只要时间够，留到剪完再交就行。']
+    b.facts.version++
+    await compare(b, evening, scene, expected, ask, record)
+  }
+}
+
+async function compare(
+  book: Book,
+  now: number,
+  scene: string,
+  expected: string,
+  ask: Ask,
+  record: (row: object) => void,
+) {
+  const owner = book.facts.owner
+  for (const visible of [false, true]) {
+    const store = memory(structuredClone(book))
+    let decision: unknown
+    const sent = await wake(store, owner, now, async (system, input) => {
+      const data = JSON.parse(input)
+      if (!visible) {
+        delete data.上次主动邀请
+        for (const c of data.之前的联系) {
+          if (book.state.contacts[0]?.alert) c.用途 = '截止或排期提醒'
+          else delete c.用途
+          delete c.催交事项
         }
-        return (decision = await ask(system, JSON.stringify(data)))
-      })
-      const { state, facts } = (await store.load(owner)).book
-      const actual =
-        sent &&
-        state.contacts.length === 2 &&
-        state.contacts[1]!.invitation === facts.invitations!.at(-1)!.id
-          ? '邀请'
-          : !sent && state.contacts.length === 1 && state.waiting?.some((w) => w.last === later)
-            ? '暂缓'
-            : '未作有效选择'
-      record({ scene, visible, expected, actual, decision, match: actual === expected })
-    }
+      }
+      return (decision = await ask(system, JSON.stringify(data)))
+    })
+    const { state, facts } = (await store.load(owner)).book
+    const actual =
+      sent &&
+      state.contacts.length === 2 &&
+      state.contacts[1]!.invitation === facts.invitations!.at(-1)!.id
+        ? '邀请'
+        : !sent && state.contacts.length === 1 && state.waiting?.some((w) => w.last === now)
+          ? '暂缓'
+          : '未作有效选择'
+    record({ scene, visible, expected, actual, decision, match: actual === expected })
   }
 }

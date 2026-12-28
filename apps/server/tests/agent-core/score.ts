@@ -39,7 +39,7 @@ const panel = new Map<(typeof experiments)[number], number>([
 ])
 
 export function score(group: (typeof experiments)[number], rows: object[]) {
-  if (group === 'invitationContext' || group === 'retainedSteps') {
+  if (group === 'invitationContext' || group === 'submissionTiming' || group === 'retainedSteps') {
     const count = (visible: boolean) => {
       const results = rows.filter((r) => 'visible' in r && r.visible === visible && 'match' in r)
       return {

@@ -112,7 +112,12 @@ function purpose(c: Contact) {
   }
   if (c.invitation) return '项目邀请，方式未记录'
   if (c.share) return '资料转达'
-  if (c.alert || c.startBy !== undefined || c.risks?.length) return '截止或排期提醒'
+  if (c.alert) {
+    if (c.reminded === undefined) return '提交提醒，催交情况未知'
+    if (c.reminded) return c.rescheduled ? '改期并催交' : '临期催交'
+    return c.rescheduled ? '改期通知' : '提交要求提示'
+  }
+  if (c.startBy !== undefined || c.risks?.length) return '截止或排期提醒'
   if (c.checkIn) return '约定询问'
   if (c.notice) return '通知转达'
   return '其他联系'
@@ -148,7 +153,13 @@ export type DecideFromOptions = (input: {
   本人这次说?: string
   当前工作最晚起点?: string
   最近提醒过的到期事项?: { 事项: string; 到期: string; 进度: string }[]
-  之前的联系: { 时间: string; 涉及: string[]; 用途?: string; 排期提醒对应的最晚起点?: string }[]
+  之前的联系: {
+    时间: string
+    涉及: string[]
+    用途?: string
+    催交事项?: { 时限: string; 本人进度: string }
+    排期提醒对应的最晚起点?: string
+  }[]
   上次主动邀请?: NonNullable<ReturnType<typeof previousInvitation>>['summary']
   资料: { 编号: number; 来源: string; 原文: string[] | null }[]
   选项: {
@@ -245,14 +256,28 @@ export async function deliberate(
         ...(context.exchange && { 本人这次说: context.exchange.text }),
         资料: context.exchange || invitations ? [] : structuredClone(documents),
         ...(previous && { 上次主动邀请: previous.summary }),
-        之前的联系: recent.map((c) => ({
-          时间: time(c.at),
-          ...(invitations && { 用途: purpose(c) }),
-          ...(c.startBy !== undefined && { 排期提醒对应的最晚起点: time(c.startBy) }),
-          涉及: snapshot.matters
-            .filter((m) => !m.done && c.subjects.some((s) => s.id === m.id))
-            .map((m) => m.title),
-        })),
+        之前的联系: recent.map((c, i) => {
+          const reminder = history?.reminders[i]
+          return {
+            时间: time(c.at),
+            ...(reminder && {
+              催交事项: {
+                时限: time(reminder.due),
+                本人进度:
+                  reminder.status === 'submitted'
+                    ? '本人说已提交'
+                    : reminder.status === 'finished'
+                      ? '本人说已做完'
+                      : '未见自报',
+              },
+            }),
+            ...(invitations && { 用途: purpose(c) }),
+            ...(c.startBy !== undefined && { 排期提醒对应的最晚起点: time(c.startBy) }),
+            涉及: snapshot.matters
+              .filter((m) => !m.done && c.subjects.some((s) => s.id === m.id))
+              .map((m) => m.title),
+          }
+        }),
         选项: available.map(({ action, wait, evidence }, index) => {
           if (action.kind === 'offer') {
             const item = context.offers[action.index]!

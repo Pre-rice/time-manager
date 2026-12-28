@@ -4,7 +4,13 @@ import { review } from '../../src/agent-core/review'
 import { receive, receiveByResponsibility, schedule, wake } from '../../src/agent-core/durable'
 import { advance, choose, tomorrow } from './conditions'
 import { evening, memory, monday } from './direct'
-import { invitationContext, later, sameNight } from './invitationContext'
+import {
+  afterAlert,
+  invitationContext,
+  submissionTiming,
+  later,
+  sameNight,
+} from './invitationContext'
 import { score } from './score'
 
 const owner = '甲'
@@ -110,6 +116,99 @@ it('执行前仍检查同一空档，批量提议也不能绕过', async () => {
   b.state.pending.rest = [film!]
   expect(settle(b.state, b.facts, evening + 1, new Map()).state.contacts).toEqual([])
 })
+
+it('仅改期、催交、两者、写完和交完不再给相同的选时输入。固定选第一项仍只对一半', async () => {
+  const inputs: string[] = [],
+    rows: object[] = []
+  await submissionTiming(
+    async (_, input) => {
+      inputs.push(input)
+      return choose()
+    },
+    (row) => rows.push(row),
+  )
+  expect(inputs).toHaveLength(12)
+  const first = inputs.slice(0, 10)
+  expect(new Set(first.filter((_, i) => i % 2 === 0)).size).toBe(1)
+  expect(new Set(first.filter((_, i) => i % 2 !== 0)).size).toBe(5)
+  expect(score('submissionTiming', rows)).toMatchObject({
+    masked: { matches: 3, unreached: 0 },
+    visible: { matches: 3, unreached: 0 },
+  })
+})
+
+it.each([
+  ['仅改期', '改期通知'],
+  ['催交', '临期催交'],
+  ['两者', '改期并催交'],
+  ['旧记录', '提交提醒，催交情况未知'],
+] as const)('选时核对上一分钟的%s，不从正文或截止时间猜用途', async (scene, kind) => {
+  const b = await afterAlert(owner, scene === '仅改期' || scene === '两者', scene !== '仅改期')
+  b.state.contacts[0]!.text = '原提醒正文'
+  if (scene === '旧记录') delete b.state.contacts[0]!.reminded
+  const ask = vi.fn(async (_: string, input: string) => {
+    const last = JSON.parse(input).之前的联系[0]
+    expect(last.用途).toBe(kind)
+    expect(last.催交事项?.本人进度).toBe(
+      scene === '催交' || scene === '两者' ? '未见自报' : undefined,
+    )
+    expect(input).not.toMatch(/内部版本|原提醒正文/)
+    return { picks: [], reason: '先等' }
+  })
+  await advance(memory(b), owner, evening, evening, ask)
+  expect(ask).toHaveBeenCalledOnce()
+})
+
+it('时间排得下，刚催过仍等本人交完。只在自报发生变化时重看，不把写完当作交完', async () => {
+  let store = memory(await afterAlert(owner))
+  const calls: string[] = []
+  const ask = async (_: string, input: string) => {
+    expect(input).not.toContain('自报编号')
+    const status = JSON.parse(input).之前的联系[0].催交事项.本人进度
+    calls.push(status)
+    return status === '本人说已提交' ? choose() : { picks: [], reason: '先等等' }
+  }
+  expect(await wake(store, owner, evening, ask)).toBeUndefined()
+  for (const [index, status] of (['finished', 'finished', 'submitted'] as const).entries()) {
+    const now = evening + 1 + index
+    const text = status === 'finished' ? '期末论文写完了。' : '期末论文交了。'
+    await receive(
+      store,
+      { owner, id: '自报编号' + index, conversation: 'main', text },
+      now,
+      async () => ({ ...(await ignore()), follow: { kind: 'report', status } }),
+    )
+    store = memory((await store.load(owner)).book)
+    const message = await wake(store, owner, now, ask)
+    if (status === 'submitted') expect(message).toContain('毕业短片')
+    else expect(message).toBeUndefined()
+  }
+  expect(calls).toEqual(['未见自报', '本人说已做完', '本人说已提交'])
+})
+
+it.each(['停联', '换版', '改期', '事项结束'] as const)(
+  '%s后不再把进度关联到旧催交',
+  async (change) => {
+    const b = await afterAlert(owner)
+    const item = b.facts.matters[0]!
+    b.facts.progress = [
+      { matterId: item.id, at: evening, status: 'submitted', turn: '隐私', blocks: [] },
+    ]
+    if (change === '停联') b.facts.stoppedSubmissions = [{ matterId: item.id, chosenAt: evening }]
+    if (change === '换版') item.submission!.alert!.key = '新版'
+    if (change === '改期') item.due = item.submission!.due = item.due! + 30
+    if (change === '事项结束') item.done = true
+    b.facts.version++
+    const seen: string[] = []
+    await wake(memory(b), owner, evening, async (_, input) => {
+      seen.push(input)
+      return choose()
+    })
+    expect(seen).toHaveLength(1)
+    expect(JSON.parse(seen[0]!).之前的联系[0]).toMatchObject({ 用途: '临期催交' })
+    expect(seen[0]).not.toMatch(/催交事项|本人说已提交|隐私/)
+  },
+)
 
 it('同一空档的论文催交仍准时发出，无需再问模型', async () => {
   const b = await sameNight(owner)
