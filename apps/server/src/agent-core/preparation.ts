@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
 import { active, blocked, followUp } from './actions'
@@ -387,6 +388,41 @@ type Progress = { reason: string } & (
   | { status: 'available'; availableUntil: number }
 )
 
+export function preparationStop(book: Book, job: Preparation) {
+  if (
+    !job.confirmation ||
+    !job.scope ||
+    (job.step.kind === 'end' && !job.step.retained && !(job.notify && job.reading))
+  )
+    return
+  // 进度中不带委托原话或来源。固定确认时的范围，不绑定此后查到了哪一步。
+  const { id, matterId, sources, until, reads, preparationOnly } = job.scope
+  const basis = createHash('sha256')
+    .update(
+      JSON.stringify([
+        id,
+        matterId,
+        sources,
+        until,
+        reads,
+        preparationOnly,
+        job.original,
+        job.mandate,
+        job.limit,
+      ]),
+    )
+    .digest('hex')
+  return {
+    owner: book.facts.owner,
+    matterId: job.matterId,
+    grant: job.grant,
+    confirmation: job.confirmation,
+    edition: job.edition,
+    title: book.facts.matters.find((m) => m.id === job.matterId)?.title ?? null,
+    basis,
+  }
+}
+
 // 本人查看进度时沿用调度与取用检查。下次检查不等于届时一定能读到或获准转达。
 export function preparationProgress(book: Book, now: number) {
   const held = pendingReadings(book)
@@ -438,6 +474,7 @@ export function preparationProgress(book: Book, now: number) {
     decisions: job.decisions,
     reads: book.state.readings.filter((r) => r.grant === job.grant && r.purpose === 'preparation')
       .length,
+    stop: preparationStop(book, job),
     ...progress(job),
   }))
 }

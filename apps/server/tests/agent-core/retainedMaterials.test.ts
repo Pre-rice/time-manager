@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest'
 import { receive, wake, type Book, type Store } from '../../src/agent-core/durable'
-import { inboxStatus } from '../../src/agent-core/handoff'
+import { inboxStatus, stopPreparation } from '../../src/agent-core/handoff'
 import {
   answerProjectStep,
   reviewPreparedMaterials,
@@ -9,8 +9,8 @@ import {
 import { reviewProjectQuestion, suggestProjectStep } from '../../src/agent-core/projectSuggestion'
 import { memory, monday } from './direct'
 import { pair } from './openConversation'
-import { advancePreparation, guide, office, proof, readGuide, release } from './preparation'
-import { goal, researched, tonight } from './projectReturn'
+import { advancePreparation, choose, guide, office, proof, readGuide, release } from './preparation'
+import { commissioned, goal, researched, tonight } from './projectReturn'
 
 const owner = 'student'
 const now = monday + 7
@@ -18,6 +18,91 @@ const request = { owner, goal, id: 'start', text: '先从哪里开始？', until
 const pick = { kind: 'offer', step: '列出办证明前要问的问题', minutes: 10, cite: 4 }
 const book = async (s: Store) => (await s.load(owner)).book
 const view = (s: Store, at = now) => reviewPreparedMaterials(s, owner, goal, at)
+
+it.each([false, true])(
+  '直接叫停已结束的委托后，刷新原授权也不能继续用旧资料。允许转达=%s',
+  async (notify) => {
+    const store = await researched(owner, readGuide, notify)
+    const saved = await book(store)
+    const form = (await inboxStatus(store, owner, now)).preparations[0]!.stop!
+    expect(form).toMatchObject({ owner, matterId: goal, edition: '2027年', title: '冬令营' })
+    const ref = notify ? { position: 1 } : { retained: (await view(store))[0]!.reference.retained }
+    const result = await suggestProjectStep(store, { ...request, ...ref }, now, async () => ({
+      ...pick,
+      cite: notify ? 1 : 4,
+    }))
+    expect(result.kind).toBe('offer')
+    expect(await stopPreparation(store, owner, { ...form, owner: '乙' }, now)).toBe(false)
+    expect(await stopPreparation(store, owner, { ...form, confirmation: '更早' }, now)).toBe(false)
+    expect(await stopPreparation(store, owner, form, now)).toBe(true)
+    expect(await stopPreparation(store, owner, form, now)).toBe(false)
+    const b = await book(store)
+    b.facts.grants = structuredClone(saved.facts.grants)
+    b.facts.version++
+    const restart = memory(b)
+    const status = (await inboxStatus(restart, owner, now + 1)).preparations[0]!
+    expect(status).toMatchObject({ status: 'ended', reason: '本人已叫停' })
+    expect(status.stop).toBeUndefined()
+    expect(await view(restart, now + 1)).toEqual([])
+    expect(await reviewProjectOffer(restart, owner, now + 1)).toBeUndefined()
+    const ask = vi.fn(async () => pick)
+    expect(
+      (await suggestProjectStep(restart, { ...request, ...ref, id: 'again' }, now + 1, ask)).kind,
+    ).toBe('stale')
+    expect(ask).not.toHaveBeenCalled()
+    expect(b.state.readings).toEqual(saved.state.readings)
+    expect(b.state.contacts).toEqual(saved.state.contacts)
+  },
+)
+
+it.each(['查完', '换确认', '换范围', '换原话'])(
+  '叫停写入前%s，重读后只停同一次委托',
+  async (change) => {
+    const s = await commissioned(owner, false)
+    const form = (await inboxStatus(s, owner, monday)).preparations[0]!.stop!
+    const saved = await book(s)
+    expect(JSON.stringify(form)).not.toContain(saved.preparations![0]!.original)
+    expect(JSON.stringify(form)).not.toContain(guide)
+    const save = vi.fn(s.save).mockImplementationOnce(async (...args) => {
+      await advancePreparation(s, owner, choose, readGuide, monday + 6)
+      const { book: b, revision } = await s.load(owner)
+      const job = b.preparations![0]!
+      if (change === '换确认') job.confirmation = '第二次'
+      if (change === '换范围') job.scope!.until++
+      if (change === '换原话') job.mandate = ['只看提前报名']
+      if (change !== '查完') expect(await s.save(owner, revision, b)).toBe(true)
+      return s.save(...args)
+    })
+    const stopped = await stopPreparation(
+      { ...s, save },
+      owner,
+      JSON.parse(JSON.stringify(form)),
+      now,
+    )
+    expect(stopped).toBe(change === '查完')
+    expect(save).toHaveBeenCalledTimes(stopped ? 2 : 1)
+    expect((await book(s)).preparations![0]!.step).toMatchObject(
+      stopped ? { reason: '本人已叫停' } : { retained: true },
+    )
+  },
+)
+
+it('停查与读取交错，只记已经开始的一次，不采用返回的资料', async () => {
+  const s = await commissioned(owner)
+  const stop = (await inboxStatus(s, owner, monday)).preparations[0]!.stop!
+  const read = vi.fn<typeof readGuide>(async (q) => {
+    expect(await stopPreparation(s, owner, stop, monday + 1)).toBe(true)
+    return readGuide(q)
+  })
+  expect(await advancePreparation(s, owner, choose, read)).toEqual([])
+  expect(read).toHaveBeenCalledOnce()
+  const b = await book(s)
+  expect(b.state.readings).toHaveLength(1)
+  expect(b.preparations![0]).toMatchObject({
+    step: { kind: 'end', reason: '本人已叫停' },
+    evidence: [],
+  })
+})
 
 it('本人打开查好的整份资料，不耗次数、不触发联系。只把指定的一份用于讨论，不能带回主动邀请', async () => {
   const s = await researched(owner, readGuide, false)

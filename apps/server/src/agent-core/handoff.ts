@@ -17,7 +17,8 @@ import {
 import { recoveryFor, completeTurn, requestLimit, restoredAt } from './responsibilities'
 import { pausedTitles, pauseNotice, readingStop } from './pendingReadings'
 import { pendingDecision, type Decision } from './pendingDecision'
-import { preparationProgress } from './preparation'
+import { preparationProgress, preparationStop } from './preparation'
+import { restrict } from './mandate'
 import { submissionRows } from './submissionReview'
 import {
   activeReminders,
@@ -431,6 +432,30 @@ export async function changeReminders(
 
 export async function inboxStatus(store: Store, owner: string, now: number) {
   return describe(await read(store, owner, now), now)
+}
+
+// 只撤回本人看过的那次委托。准备已经结束，也能停用它留下的资料。
+// 查阅可能在本人按下停止前刚好结束，不能因此把这次操作变成空操作。
+export async function stopPreparation(
+  store: Store,
+  owner: string,
+  selected: NonNullable<ReturnType<typeof preparationStop>>,
+  now: number,
+) {
+  if (selected?.owner !== owner || !Number.isSafeInteger(now)) return false
+  const form = structuredClone(selected)
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const { book, revision } = await read(store, owner, now)
+    const matches = book.preparations?.filter((p) =>
+      isDeepStrictEqual(preparationStop(book, p), form),
+    )
+    if (matches?.length !== 1 || book.state.pending) return false
+    restrict(matches[0]!, '停止准备')
+    book.facts.version++
+    schedule(book, now, true)
+    if (await store.save(owner, revision, book)) return true
+  }
+  return false
 }
 
 export { reviewSubmissions } from './submissionReview'

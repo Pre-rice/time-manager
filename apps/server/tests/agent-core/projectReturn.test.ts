@@ -1,6 +1,7 @@
 import { expect, it, vi } from 'vitest'
 import { schedule, wake, type Book } from '../../src/agent-core/durable'
 import { invitationKey } from '../../src/agent-core/commitments'
+import { inboxStatus, stopPreparation } from '../../src/agent-core/handoff'
 import { review } from '../../src/agent-core/review'
 import {
   editInitiative,
@@ -238,6 +239,19 @@ it.each([
   const message = await wake(store, owner, tonight, choose)
   expect(message).toContain(note)
   expect(message).toContain('无法核实')
+  expect(message).not.toContain(office)
+  expect(message).not.toContain(proof)
+  expect(await openReturnMaterial(store, owner, 2, tonight)).toBeUndefined()
+})
+
+it('本人叫停资料，已经单独约好的邀请和留话仍在，无法再打开旧资料', async () => {
+  const store = memory(await left())
+  const now = monday + 9
+  const form = (await inboxStatus(store, owner, now)).preparations[0]!.stop!
+  expect(await stopPreparation(store, owner, form, now)).toBe(true)
+  const message = await wake(store, owner, tonight, choose)
+  expect(message).toContain(note)
+  expect(message).toContain(step)
   expect(message).not.toContain(office)
   expect(message).not.toContain(proof)
   expect(await openReturnMaterial(store, owner, 2, tonight)).toBeUndefined()

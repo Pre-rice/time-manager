@@ -6,7 +6,7 @@ import { choose, tomorrow } from './conditions'
 import { reviewInitiative, editInitiative } from '../../src/agent-core/timingReview'
 import { sameNight, later } from './invitationContext'
 import { confirmContact, openContacts } from '../../src/agent-core/contactInbox'
-import { changeReminders, inboxStatus } from '../../src/agent-core/handoff'
+import { changeReminders, inboxStatus, stopPreparation } from '../../src/agent-core/handoff'
 import { checkpoint } from './checkpoint'
 import { experiment, local } from './experiment'
 import { move, setup } from './sharedDays'
@@ -82,6 +82,7 @@ describe.skipIf(!local)('隔离库可靠交接', () => {
     ['无关课程更新', [1, 2]],
     ['资料撤权', [1]],
     ['撤回转达', [1]],
+    ['本人叫停准备', [1]],
     ['改动未引用的原文', [1]],
     ['实验报告完成', [2]],
     ['实验报告改名', [2]],
@@ -167,6 +168,9 @@ describe.skipIf(!local)('隔离库可靠交接', () => {
         b.facts.grants = grants
         b.facts.version++
         expect(await other.store.save(owner, revision + 1, b)).toBe(true)
+      } else if (mode === '本人叫停准备') {
+        const form = (await inboxStatus(other.store, owner, now)).preparations[0]!.stop!
+        expect(await stopPreparation(other.store, owner, form, now)).toBe(true)
       } else if (mode === '本人发来新话') {
         await receiveByResponsibility(
           other.store,
@@ -198,7 +202,7 @@ describe.skipIf(!local)('隔离库可靠交接', () => {
     expect(closed.seenAt).toBeNull()
     if (mode === '无关课程更新')
       expect(await confirmContact(other.contacts, owner, pending.reference, now)).toBe(now)
-    if (mode === '资料撤权' || mode === '撤回转达' || mode === '改动未引用的原文') {
+    if (['资料撤权', '撤回转达', '改动未引用的原文', '本人叫停准备'].includes(mode)) {
       expect(closed.parts[1]!.text).not.toContain(proof)
       expect(await confirmContact(other.contacts, owner, pending.reference, now)).toBeUndefined()
     }
