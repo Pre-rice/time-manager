@@ -4,7 +4,7 @@ import {
   contactLimit,
   lastProactiveInvitation,
   optionalInvitation,
-  recentContacts,
+  recentContactPositions,
   type Contact,
   type State,
 } from './actions'
@@ -230,10 +230,12 @@ export function invitationEvidence(
 ) {
   const { contacts } = state
   const last = lastProactiveInvitation(state)
-  const recent = recentContacts(contacts)
-  const start = contacts.length - recent.length
-  const positions = recent.map((_, i) => start + i + 1)
-  if (last && !recent.includes(last)) positions.push(contacts.lastIndexOf(last) + 1)
+  const { recent, earlier } = recentContactPositions(contacts, now)
+  const positions = [...earlier, ...recent]
+  if (last) {
+    const position = contacts.lastIndexOf(last) + 1
+    if (!positions.includes(position)) positions.push(position)
+  }
   return contactEvidence(state, now, confirmed, seen, positions)
 }
 

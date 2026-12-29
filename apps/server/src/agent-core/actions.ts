@@ -459,9 +459,22 @@ export function unseenMismatch(state: State, facts: Snapshot, item: Matter) {
   return
 }
 
-// 选时的近期联系与交接证据使用同一窗口。
-export function recentContacts(contacts: Contact[]) {
-  return contacts.slice(-4)
+// 选时保留最近四项明细。仍在时限内的催交按作业单独找，不能由同一时段的改期数量决定去留。
+export function recentContactPositions(contacts: Contact[], now: number) {
+  const start = Math.max(0, contacts.length - 4)
+  const recent = Array.from({ length: contacts.length - start }, (_, i) => start + i + 1)
+  const earlier: number[] = []
+  const seen = new Set<string>()
+  for (let i = contacts.length - 1; i >= 0; i--) {
+    const c = contacts[i]!
+    if (!c.alert || c.subjects.length !== 1) continue
+    const { id, due } = c.subjects[0]!
+    if (seen.has(id)) continue
+    seen.add(id)
+    if (i < start && c.batch && c.reminded && c.at <= now && due !== null && due > now)
+      earlier.push(i + 1)
+  }
+  return { recent, earlier }
 }
 
 export function optionalInvitation(c: Contact) {

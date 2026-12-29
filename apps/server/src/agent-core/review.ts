@@ -30,7 +30,7 @@ import {
   personal,
   planningCapacity,
   proposal,
-  recentContacts,
+  recentContactPositions,
   relayLimit,
   startNotice,
   type Action,
@@ -84,6 +84,7 @@ export type OverviewDecision = (
   context: Context,
 ) => Promise<Extract<Part, { kind: 'contact' | 'progress' }>[] | undefined>
 export type ScheduledReview = {
+  currentReminder?(id: string, position: number): boolean
   repliedTo?: string
   overview?: OverviewDecision
   claimInvitations?(next: State): Promise<boolean>
@@ -362,18 +363,23 @@ function availableInvitations(state: State, context: Context) {
 }
 
 // 判断是否需要重新考虑和提供给模型的进度，使用同一份依据。
-export function invitationHistory({ facts, contacts, now }: Context) {
-  const recent = recentContacts(contacts)
+export function invitationHistory(
+  { facts, contacts, now }: Context,
+  currentReminder?: ScheduledReview['currentReminder'],
+) {
+  const { recent: positions, earlier } = recentContactPositions(contacts, now)
   const overdue = facts.matters.flatMap((m) => {
     if (
       m.done ||
       m.due === null ||
       m.due > now ||
-      !recent.some(
-        (c) =>
+      !positions.some((p) => {
+        const c = contacts[p - 1]!
+        return (
           (c.startBy !== undefined || c.risks?.length) &&
-          c.subjects.some((s) => s.id === m.id && s.due === m.due),
-      )
+          c.subjects.some((s) => s.id === m.id && s.due === m.due)
+        )
+      })
     )
       return []
     const report = facts.progress?.find((p) => p.matterId === m.id && p.at <= now)
@@ -390,23 +396,50 @@ export function invitationHistory({ facts, contacts, now }: Context) {
     ]
   })
   // 只补充刚催过且仍是同一版时限的作业。本人自报不替代平台记录。
-  const reminders = recent.map((c) => {
+  const items = new Map(facts.matters.map((m) => [m.id, m]))
+  function reminder(c: Contact, position: number) {
     const subject = c.subjects[0]
     if (!c.alert || !c.reminded || !subject || c.subjects.length !== 1) return
-    const item = facts.matters.find((m) => m.id === subject.id)
+    if (currentReminder && !currentReminder(subject.id, position)) return
+    const item = items.get(subject.id)
     if (
       !item ||
       item.done ||
       item.due === null ||
+      item.due <= now ||
       item.due !== subject.due ||
       item.submission?.alert?.key !== c.alert ||
+      item.submission.unavailable ||
+      item.submission.submitted ||
       (submissionContactAt(facts, item.id) ?? Infinity) > now
     )
       return
     const report = facts.progress?.find((p) => p.matterId === item.id && p.at <= now)
     return { due: item.due, status: report?.status }
-  })
-  return { recent, overdue, reminders }
+  }
+  const entry = (position: number) => {
+    const contact = contacts[position - 1]!
+    return { position, contact, reminder: reminder(contact, position), omitted: 0 }
+  }
+  // 按自报进度各取最近一批里时限最早的一项。接收和回复只属于选中的这一项。
+  const examples = new Map<string, ReturnType<typeof entry>>()
+  for (const position of earlier) {
+    const row = entry(position)
+    if (!row.reminder) continue
+    const key = row.reminder.status ?? 'unknown'
+    const previous = examples.get(key)
+    if (
+      previous &&
+      (previous.contact.batch !== row.contact.batch || previous.reminder!.due <= row.reminder.due)
+    )
+      previous.omitted++
+    else {
+      if (previous) row.omitted = previous.omitted + 1
+      examples.set(key, row)
+    }
+  }
+  const extra = [...examples.values()].sort((a, b) => a.position - b.position)
+  return { entries: [...extra, ...positions.map(entry)], overdue }
 }
 
 function digest(fields: unknown[]) {
@@ -419,28 +452,30 @@ function reserveInvitations(
   updated: State,
   context: Context,
   candidates: ReturnType<typeof availableInvitations>,
-  repliedTo?: string,
+  { repliedTo, currentReminder }: ScheduledReview,
 ) {
   const { facts, capacity, now } = context
-  const { recent, overdue, reminders } = invitationHistory(context)
+  const { entries, overdue } = invitationHistory(context, currentReminder)
+  const reminders = entries.map((e) => e.reminder)
   const jobs = capacity.jobs.map((j) => [j.matterId, j.id, j.minutes, j.due])
   const latest = capacity.plan.kind === 'feasible' ? capacity.plan.latestStart : null
-  const contacts = recent.map((c) => [
+  const contacts = entries.map(({ contact: c, omitted }) => [
     c.at,
     c.startBy,
     c.risks,
     c.subjects.map((s) => [s.id, s.due]),
+    ...(omitted ? [omitted] : []),
   ])
   // 上次主动邀请第一次有了直接回复，可以重新考虑。重复回复、接收回执和已读不触发追问。
-  // 同一状态重复自报不重问。旧记录没有这些依据，未涉及的判断沿用原摘要。
-  const hasReport = reminders.some((r) => r?.status)
+  // 本人没自报时，平台确认提交也会使原催交失效。同一状态重复自报不重问。
+  const hasReminder = reminders.some(Boolean)
   const shared = digest([
     facts.wishes,
     jobs,
     contacts,
     overdue,
     ...(repliedTo ? [repliedTo] : []),
-    ...(hasReport ? [reminders] : []),
+    ...(hasReminder ? [reminders] : []),
   ])
   const attempts = updated.invitationAttempts ?? []
   if (updated.lastInvitationAttempt) {
@@ -448,7 +483,7 @@ function reserveInvitations(
     const all = candidates.map(({ terms, times }) => [...terms, ...times])
     if (
       !repliedTo &&
-      !hasReport &&
+      !hasReminder &&
       digest([all, facts.wishes, jobs, latest, contacts, overdue]) === updated.lastInvitationAttempt
     )
       return '相同空档已尝试判断'
@@ -744,7 +779,7 @@ export async function review(
   if (inspection.findings) updated.findings = inspection.findings
   let candidates = availableInvitations(state, context)
   if (typeof scope === 'object' && scope.claimInvitations && candidates.length) {
-    const result = reserveInvitations(updated, context, candidates, scope.repliedTo)
+    const result = reserveInvitations(updated, context, candidates, scope)
     if (typeof result === 'string')
       return { context, output: undefined, checks: undefined, state: updated, result }
     candidates = result

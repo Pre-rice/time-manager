@@ -172,6 +172,7 @@ export type DecideFromOptions = (input: {
     本人确认?: string
     直接回复?: string
     催交事项?: { 时限: string; 本人进度: string }
+    同进度另有几份催交未展开?: number
     排期提醒对应的最晚起点?: string
   }[]
   上次主动邀请?: NonNullable<ReturnType<typeof previousInvitation>>['summary']
@@ -243,9 +244,16 @@ export async function deliberate(
       const plan = context.capacity.plan
       // 普通回顾已移除联系依据。选时只从原记录提取用途，不复制任何历史正文。
       const history = invitations
-        ? invitationHistory({ ...context, contacts: state.contacts })
+        ? invitationHistory({ ...context, contacts: state.contacts }, decide.currentReminder)
         : undefined
-      const recent = history?.recent ?? context.contacts
+      const recent =
+        history?.entries ??
+        context.contacts.map((contact, i) => ({
+          position: i + 1,
+          contact,
+          reminder: undefined,
+          omitted: 0,
+        }))
       decision = await choose({
         ...(history && {
           最近提醒过的到期事项: history.overdue.map((m) => {
@@ -270,11 +278,10 @@ export async function deliberate(
         ...(context.exchange && { 本人这次说: context.exchange.text }),
         资料: context.exchange || invitations ? [] : structuredClone(documents),
         ...(previous && { 上次主动邀请: previous.summary }),
-        之前的联系: recent.map((c, i) => {
-          const reminder = history?.reminders[i]
-          const position = state.contacts.length - recent.length + i + 1
+        之前的联系: recent.map(({ contact: c, position, reminder, omitted }) => {
           return {
             时间: time(c.at),
+            ...(omitted && { 同进度另有几份催交未展开: omitted }),
             ...(reminder && {
               催交事项: {
                 时限: time(reminder.due),
