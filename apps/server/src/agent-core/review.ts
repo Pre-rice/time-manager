@@ -120,6 +120,7 @@ function nextReview(
     if (!q.awaiting && !q.needsTime) consider(q.start, '约定询问')
   for (const i of facts.invitations ?? []) {
     if (
+      i.completed ||
       i.when !== 'free' ||
       restriction(facts, invitationKey(i), now) ||
       state.contacts.some(

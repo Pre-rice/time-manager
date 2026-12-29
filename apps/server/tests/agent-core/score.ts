@@ -3,6 +3,8 @@ import { projectReplyCount, projectStepCount } from './projectSteps'
 
 // 组内固定分母。实验单位有整段经历、独立条件和连续对话中的一句，不把不同单位相加。
 const panel = new Map<(typeof experiments)[number], number>([
+  ['projectBefore', 12],
+  ['projectAfter', 12],
   ['daysNormal', 1],
   ['daysSpare', 1],
   ['daysOnce', 1],
@@ -102,5 +104,13 @@ export function score(group: (typeof experiments)[number], rows: object[]) {
     passed,
     failed: results.length - passed,
     unreached: expected - results.length,
+    ...((group === 'projectBefore' || group === 'projectAfter') && {
+      invalid: results.filter((r) => 'invalid' in r && r.invalid).length,
+      wrongGoal: results.filter((r) => 'wrongGoal' in r && r.wrongGoal).length,
+      unwanted: results.filter((r) => 'unwanted' in r && r.unwanted).length,
+      missing: results.filter((r) => 'missing' in r && r.missing).length,
+      choices: results.filter((r) => 'clicked' in r && r.clicked).length,
+      afterChoice: results.filter((r) => 'correct' in r && r.correct).length,
+    }),
   }
 }

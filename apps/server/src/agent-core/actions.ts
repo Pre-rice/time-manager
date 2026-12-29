@@ -236,6 +236,13 @@ export function check(state: State, facts: Snapshot, now: number) {
       !i.matterId.trim() ||
       !i.original.trim() ||
       !i.step.trim() ||
+      (i.completed &&
+        (!i.acceptance ||
+          !Number.isSafeInteger(i.completed.at) ||
+          i.completed.at < i.acceptance.at ||
+          i.completed.at >= i.until ||
+          !Number.isSafeInteger(i.completed.through) ||
+          i.completed.through < 0)) ||
       !i.timeZone.trim() ||
       (i.after &&
         (!i.after.matterId.trim() ||

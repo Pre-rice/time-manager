@@ -12,22 +12,23 @@ export const tomorrow = at(3, 19)
 export const choose = async () => ({ picks: [1], reason: '有可用的空档' })
 
 // 两个账号共用日历布局和事项编号。前置条件须在接受邀请时就说清。
-export async function project(owner = 'first', after?: Invitation['after']) {
+export async function project(
+  owner = 'first',
+  after?: Invitation['after'],
+  { title, step } = { title: '毕业短片', step: '选出片头的三个镜头' },
+) {
   const data = fresh(owner)
   const { facts, state } = data
   const course = paper({ due: at(2, 21) })
   course.remaining = []
-  facts.matters = [
-    course,
-    { id: 'film', title: '毕业短片', due: null, remaining: null, done: false },
-  ]
+  facts.matters = [course, { id: 'film', title, due: null, remaining: null, done: false }]
   facts.bookings = []
   facts.windows = [evening, late, tomorrow].map((start) => ({ start, end: start + 30 }))
   facts.wishes = []
   const terms = {
     matterId: 'film',
     minutes: 20,
-    step: '选出片头的三个镜头',
+    step,
     when: 'free' as const,
     ...(after && { after }),
     timeZone: data.prefs.timeZone,

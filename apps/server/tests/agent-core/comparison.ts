@@ -50,11 +50,14 @@ import { reminderClarification } from './reminderClarification'
 import { independentChecks, questionJourneys, questionTransfer } from './independent'
 import { materialSteps, projectReplies, projectSteps, retainedSteps } from './projectSteps'
 import { invitationContext, submissionTiming } from './invitationContext'
+import { progressCases } from './projectProgress'
 
 const openGroup =
   (group: number) => (ask: Parameters<typeof openConversation>[0], record: (row: object) => void) =>
     openConversation(ask, record, group)
 const scenarios = {
+  projectBefore: progressCases(false),
+  projectAfter: progressCases(true),
   materialSteps,
   retainedSteps,
   invitationContext,

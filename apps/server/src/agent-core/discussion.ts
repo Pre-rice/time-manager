@@ -7,7 +7,7 @@ import { outstanding, type Exchange, type Invitation } from './commitments'
 import { applicableTimings } from './timing'
 import { initiativeRules } from './initiative'
 
-type Terms = Omit<Invitation, 'id' | 'original' | 'acceptance' | 'names'>
+type Terms = Omit<Invitation, 'id' | 'original' | 'acceptance' | 'names' | 'completed'>
 
 // 用同一份数据生成展示文本和可接受的提议。只有实际展示后，调用方才保存这份快照。
 export function discuss(state: State, current: Snapshot, now: number, terms: Terms): Snapshot {

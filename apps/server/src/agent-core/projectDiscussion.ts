@@ -2,7 +2,8 @@ import { createHash } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { answerDiscussion, discuss, describeStep } from './discussion'
 import type { Ask } from './agreements'
-import { fitStep, invitationKey, outstanding, type Exchange, type Invitation } from './commitments'
+import { fitStep, outstanding, type Exchange, type Invitation } from './commitments'
+import { completedStep, endStep } from './projectProgress'
 import { assess } from './availability'
 import type { StepDraft } from './projectSuggestion'
 import { reviseCitation, projectMemory } from './projectMemory'
@@ -94,6 +95,11 @@ export async function reviewProjectReply(store: Store, owner: string, goal: stri
 // 同一处核对提问、追问、重开和接受时的依据。不能在两种选择之间自动回退。
 export function resolveResume(book: Book, goal: string, ref: string, now: number) {
   if (typeof ref !== 'string') return
+  if (ref.startsWith('completed:')) {
+    const done = completedStep(book, goal, now)
+    if (done?.ref !== ref) return
+    return { ref, step: done.step, completed: done.at, replies: [] }
+  }
   if (ref.startsWith('project:')) {
     const memory = projectMemory(book, goal, now)
     if (memory?.ref !== ref) return
@@ -197,7 +203,8 @@ function suggested(book: Book, draft: StepDraft, now: number) {
     return
   const basis = support(book, draft, now)
   if (!basis) return
-  return { discussion, basis }
+  const completed = draft.resume?.startsWith('completed:') && completedStep(book, goal, now)
+  return { discussion, basis, ...(completed && { completed }) }
 }
 
 function manual(book: Book, now: number) {
@@ -226,6 +233,7 @@ export function previewProject(book: Book, now: number, goal?: string) {
     discussion,
     materials: materialsFor(book, discussion.terms.matterId, now),
     ...(basis && { basis }),
+    ...(saved?.completed && { completed: saved.completed }),
   }
 }
 
@@ -311,6 +319,7 @@ export async function answerProjectStep(
     !current ||
     !offer ||
     owner !== offer.owner ||
+    !isDeepStrictEqual(offer.completed, current.completed) ||
     !isDeepStrictEqual(offer.basis, current.basis) ||
     !isDeepStrictEqual(offer.discussion, current.discussion)
   )
@@ -369,13 +378,7 @@ export async function finishProjectStep(
   if (!view?.target || book.inbox.length || book.state.pending) return false
   const { goal, invitation } = view.target
   if (!isDeepStrictEqual(returnView(edition, goal, now), view)) return false
-  const key = invitationKey({ matterId: goal, id: invitation })
-  const { facts } = book
-  facts.limits = [
-    ...(facts.limits ?? []).filter((l) => l.key !== key),
-    { key, until: null, original: '这一步已完成' },
-  ]
-  facts.version++
+  endStep(book, goal, invitation, now)
   schedule(book, now, true)
   return store.save(owner, revision, book)
 }

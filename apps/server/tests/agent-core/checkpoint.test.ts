@@ -40,6 +40,7 @@ import {
   reviewProjectOffer,
 } from '../../src/agent-core/projectDiscussion'
 import { suggestProjectStep } from '../../src/agent-core/projectSuggestion'
+import { confirmProjectProgress, reviewProjectProgress } from '../../src/agent-core/projectProgress'
 import {
   editProjectMemory,
   expandProjectMemory,
@@ -64,6 +65,37 @@ import { matterId } from '../../src/agent-core/evidence'
 import { scene, stalled, tape, stopped, stop } from './independent'
 
 describe.skipIf(!local)('隔离库的约定、唤醒与回执', () => {
+  it('两端同时按同一句纠正进度，只能选中一种。新进程不会再邀', async () => {
+    const { db, store, name, restart } = await experiment()
+    const other = checkpoint(name)
+    onTestFinished(() => other.pool.end())
+    const owner = '甲'
+    await db.seed(await project(owner))
+    await receiveByResponsibility(
+      store,
+      { owner, id: 'p', focus: 'film', text: '弄好了。' },
+      monday + 1,
+      async () => ({
+        scope: 'current',
+        date: false,
+        follow: { kind: 'project', unit: 'unclear', status: 'finished' },
+      }),
+    )
+    const view = (await reviewProjectProgress(other.store, owner, 'p', monday + 2))!
+    const [step, goal] = await Promise.all([
+      confirmProjectProgress(store, owner, view, 'step', monday + 3),
+      confirmProjectProgress(other.store, owner, view, 'finished', monday + 3),
+    ])
+    expect(step).not.toBe(goal)
+    expect(await restart(evening, 'overview')).toEqual([])
+    const { book } = await other.store.load(owner)
+    expect(book.receipts.at(-1)?.projectChoice?.choice).toBe(step ? 'step' : 'finished')
+    expect(!!book.facts.invitations?.[0]?.completed).toBe(step)
+    expect(book.facts.progress?.length ?? 0).toBe(Number(goal))
+    expect(book.state.contacts).toEqual([])
+    expect(await confirmProjectProgress(store, owner, view, 'submitted', evening)).toBe(false)
+  }, 20000)
+
   it('清单落库时另一连接先记下重开和提前，重试与重启不冲掉期限，也不安排联系', async () => {
     const { db, store, name, restart } = await experiment()
     const other = checkpoint(name)

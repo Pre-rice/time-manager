@@ -20,6 +20,8 @@ export type Invitation = {
   // 只记录本人在同一会话里为这一次邀请确认过的称呼。
   names?: { conversation: string; name: string; turn: string }[]
   acceptance?: { turn: string; text: string; at: number }
+  // 只由本人确认。完成这一步既不结清目标，也不等于撤销主动联系许可。
+  completed?: { at: number; through: number }
 }
 
 // 仅由服务端持有。展示的原文和对应条件一起保留，后续回复只能整体接受或另议。
@@ -133,6 +135,7 @@ export function outstanding(state: State, facts: Snapshot, now: number) {
   }
   for (const i of facts.invitations ?? []) {
     if (
+      i.completed ||
       i.until <= now ||
       state.contacts.some(
         (c) => c.invitation === i.id && c.subjects.some((s) => s.id === i.matterId),
@@ -151,10 +154,11 @@ export function invitationCondition(
   now: number,
 ): {
   ready: boolean
-  blockedBy?: '待澄清' | '原邀请' | '时机偏好' | '项目进度'
+  blockedBy?: '待澄清' | '原邀请' | '时机偏好' | '项目进度' | '步骤完成'
   next?: number
   evidence?: string
 } {
+  if (i.completed) return { ready: false, blockedBy: '步骤完成' }
   // 本人自报整项已完成或已交，暂时不再提这一步。保留原约定，纠正进度后再按有效期判断。
   if (
     facts.progress?.some((p) => p.matterId === i.matterId) &&

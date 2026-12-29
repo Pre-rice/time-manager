@@ -23,6 +23,7 @@ import { active, check, contactLimit, alertAt, type Snapshot, type State } from 
 import {
   askProgress,
   confirmsProgress,
+  projectResult,
   interpret,
   progressOptions,
   selectedProgress,
@@ -156,6 +157,7 @@ type Incoming = {
   quoted?: { matterId: string; text: string; choice?: ProgressChoice }
 }
 export type Receipt = Incoming & {
+  projectChoice?: { at: number; choice: 'step' | 'finished' | 'submitted' | 'none' }
   progressQuestion?: {
     at: number
     subject: NonNullable<Incoming['progressAtArrival']>
@@ -319,9 +321,15 @@ function quotedQuestion(
 }
 
 function statement(turn: Turn, quoted?: Incoming['quoted']) {
-  const { id, text, focus, conversation } = turn
+  const { id, text, focus, conversation, replyToInvitation } = turn
   if (quoted) return { id, text, focus: quoted.matterId, quoted: quoted.text }
-  return { id, text, ...(conversation && { conversation }), ...(focus && { focus }) }
+  return {
+    id,
+    text,
+    ...(conversation && { conversation }),
+    ...(focus && { focus }),
+    ...(replyToInvitation && { replyToInvitation }),
+  }
 }
 
 // 收件之后发生的其他事项变化不能使撤回失效。旧消息也不能用来修改后来确认的新委托。
@@ -616,7 +624,7 @@ export function applyConfirmed(
   book: Book,
   first: Incoming,
   now: number,
-  outcome: Extract<Outcome, { kind: 'report' | 'timing' }>,
+  outcome: Extract<Outcome, { kind: 'report' | 'timing' }> | ReturnType<typeof projectResult>,
   matterId: string,
 ) {
   return apply(book, outcome, first, now, matterId)
@@ -1686,6 +1694,37 @@ function applicable(
   outcome: Outcome,
   matterId?: string,
 ): Outcome {
+  if (outcome.kind === 'clarify' && outcome.project) {
+    const { unit, status, invitation } = outcome.project
+    const { facts } = book
+    const item = facts.matters.find(
+      (m) => m.id === matterId && !m.done && m.due === null && !m.submission,
+    )
+    const agreed = facts.invitations?.find((i) => i.id === invitation && i.matterId === matterId)
+    if (
+      !item ||
+      !agreed?.acceptance ||
+      first.version !== facts.version ||
+      agreed.acceptance.at > first.at
+    )
+      return { kind: 'clarify', reply: '项目约定有变化，未记录这次进度。' }
+    // 以收件原文核对整项，不能只看拆去其他交代后的分句。模型也不能冲掉已有的自报。
+    const text = first.turn.text.trim()
+    const previous = facts.progress?.find((p) => p.matterId === matterId)
+    if (
+      first.turn.replyToInvitation ||
+      (unit && unit !== 'goal') ||
+      (previous && (previous.status === 'submitted' || status === 'finished')) ||
+      !text.startsWith(item.title) ||
+      !confirmsProgress(text, item.title, status)
+    )
+      return outcome
+    outcome = projectResult(
+      item.title,
+      status,
+      facts.checkIns?.find((q) => q.matterId === matterId),
+    )
+  }
   // 邀请指向项目里的一步。即使模型把「选好了」读成完成，也不能结清整个项目或代答另一项询问。
   if (
     first.turn.replyToInvitation &&
@@ -1729,28 +1768,6 @@ function applicable(
       ))
   )
     return { kind: 'clarify', reply: '这期间记录变了，还没记下进度。现在做到哪一步了？' }
-  // 约好的步骤还在等空档。「做完了」可能只指这一步，不能顺带结清整个项目或另一项询问。
-  if (
-    'basis' in outcome &&
-    (outcome.basis === 'finished' || outcome.basis === 'submitted') &&
-    candidates(book, now).some((i) => i.matterId === matterId)
-  ) {
-    const project = book.facts.matters.find(
-      (m) => m.id === matterId && m.due === null && !m.submission,
-    )
-    const text = first.turn.text.trim()
-    if (
-      project &&
-      (!text.startsWith(project.title) || !confirmsProgress(text, project.title, outcome.basis))
-    )
-      return {
-        kind: 'clarify',
-        reply:
-          '我还不确定你说的是哪一步，先保留原约定。只做完这一步可以单独结束邀请。整项都完成了，请带上项目名「' +
-          project.title +
-          '」告诉我。',
-      }
-  }
   // 只撤回紧邻的自报。收件时已办完的须逐项相同，两句都在排队时只允许多出第一句自报。
   if (outcome.kind === 'retract' && !outcome.restore && first.progressAtArrival) {
     const prior = book.receipts.at(-1)
