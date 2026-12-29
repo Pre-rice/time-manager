@@ -1,6 +1,11 @@
 import { expect, it, vi } from 'vitest'
 import { receiveTogether, resume, resumeContacts, wake } from '../../src/agent-core/durable'
-import { changeReminders, inboxStatus, inboxSummary } from '../../src/agent-core/handoff'
+import {
+  changeReminders,
+  inboxStatus,
+  inboxSummary,
+  reviewSubmissions,
+} from '../../src/agent-core/handoff'
 import { ModelUnavailable } from '../../src/agent-core/responsibilities'
 import { serviceReady, work, workAt } from '../../src/agent-core/worker'
 import { evening, memory } from './direct'
@@ -153,6 +158,17 @@ it.each(['另一个服务', undefined])('停服不连坐其他服务和不明来
   expect((await saved(store)).inbox.at(-1)?.outage).toBeUndefined()
 })
 
+it('长时间断服时本人查作业，只把提前的两份列到前面，不重复或披露排队的原话', async () => {
+  const { store } = await outage(10)
+  const before = await store.load(owner)
+  const view = await reviewSubmissions(store, owner, review)
+  expect(view.heldReminders.map((r) => r.matterId)).toEqual([ids[0], ids[2], ids[1]])
+  expect(view.text.match(/消息待处理，提醒暂缓/g)).toHaveLength(2)
+  expect(view.text.match(/12-16 22:00/g)).toHaveLength(2)
+  expect(view.text).not.toMatch(/待你确认|写完了|刚把海报|今晚先别提/)
+  expect(await store.load(owner)).toEqual(before)
+})
+
 it('从受阻事项里只重定动物学。先前的撤回仍待处理，后来一句也能重新挡住联系', async () => {
   const { store } = await outage(10)
   const form = (await inboxStatus(store, owner, review)).reminders!
@@ -170,6 +186,7 @@ it('从受阻事项里只重定动物学。先前的撤回仍待处理，后来�
   const summary = await inboxSummary(store, owner, review)
   expect(summary.items.map((s) => s.matterId)).toEqual([ids[0], ids[1]])
   expect(summary.text).not.toContain('动物学')
+  expect((await reviewSubmissions(store, owner, review)).text).not.toContain('动物学')
   const restarted = memory(JSON.parse(JSON.stringify(await saved(store))))
   expect(await wake(store, owner, review)).toContain('动物学')
   expect(await wake(store, owner, review + 1)).toBeUndefined()

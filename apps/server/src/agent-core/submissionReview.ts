@@ -1,11 +1,27 @@
 import { createBusinessTimeZone } from '@tm/shared'
-import { read, type Book, type Edition, type Store } from './durable'
-import { alertHistory } from './submissionContact'
+import { read, waitingFor, type Book, type Edition, type Store } from './durable'
+import { activeReminders, alertHistory, pendingSubmissions, sameContact } from './submissionContact'
 import { submissionScope } from './evidence'
 import { listCoverage } from './schoolList'
 import { matterId, submissionContactAt, submissionRecord } from './submission'
 
 type Local = (minute: number) => string
+
+// 普通回执办完后，仍可能有一项提醒没说清。与履约共用在途范围，不把主动停联列作故障。
+function reminderHolds(book: Book, now: number) {
+  const { facts } = book
+  const holds = new Map<string, '待澄清' | '消息待处理'>()
+  if (!book.prefs.allowed || (!book.inbox.length && !facts.reminderQuestions?.length)) return holds
+  const pending = new Set(pendingSubmissions(book, waitingFor(book)))
+  for (const target of activeReminders(book, now) ?? []) {
+    const id = target.matterId
+    if (facts.stoppedSubmissions?.some((s) => s.matterId === id && (s.until ?? Infinity) > now))
+      continue
+    if (facts.reminderQuestions?.some((q) => sameContact(q, target))) holds.set(id, '待澄清')
+    else if (pending.has(id)) holds.set(id, '消息待处理')
+  }
+  return holds
+}
 
 function interval(time: Local, start: number, end: number) {
   const from = time(start)
@@ -23,6 +39,7 @@ export function submissionRows(
 ) {
   const { facts, state, school } = book
   const alerts = alertHistory(book, now)
+  const holds = reminderHolds(book, now)
   const items = new Map(facts.matters.filter((m) => m.submission).map((m) => [m.id, m]))
   const list = book.schoolList?.complete
   const entries = new Map(list?.entries.map((s) => [matterId(s), s]))
@@ -117,8 +134,14 @@ export function submissionRows(
       !replied &&
       receipt?.delivery.status !== '接收端已接收' &&
       report?.status !== 'submitted'
+    const hold =
+      platform !== '已提交' &&
+      (report?.status !== 'submitted' || mismatch) &&
+      (limit === null || limit > now) &&
+      holds.get(id)
     return {
       matterId: id,
+      ...(hold && { hold }),
       title,
       due: limit,
       expired: limit !== null && limit <= now,
@@ -216,21 +239,45 @@ export async function reviewSubmissions(store: Store, owner: string, now: number
       reminder.delivery.status !== '接收端已接收' &&
       reported?.status !== 'submitted',
   )
-  const urgent = new Set([...today, ...deliveryGaps, ...rows.filter((r) => r.previousOnly)])
+  const heldReminders = rows.filter((r) => r.hold)
+  const urgent = new Set([
+    ...today,
+    ...deliveryGaps,
+    ...rows.filter((r) => r.previousOnly || r.hold === '待澄清' || (r.hold && r.evidence.previous)),
+  ])
   const missing = new Set(deliveryGaps)
   const outside = rows.filter((r) => r.outsideList)
   const checked = rows.length - unknown.length
+  const reportNote = (r: (typeof rows)[number]) =>
+    r.reported?.status !== 'submitted' || r.platform === '已提交'
+      ? ''
+      : r.mismatch
+        ? '你说已交，之后核实时平台仍显示未提交，请核对提交回执。'
+        : '你说已交，还没有更新的平台记录可以确认。'
   const text = [
     ...Array.from(urgent, (r) => {
       const state =
-        r.platform === '未提交' ? r.range + ' 核实时显示未提交' : reasons.get(r.matterId)
+        r.platform === '未提交'
+          ? r.range + ' 核实时显示未提交'
+          : '提交状态未核实，' + reasons.get(r.matterId)
       const old = r.platform === '未核实' && !r.missingStatus ? '上次记录的' : ''
       const due = r.evidence.due
       const later = r.deadline === '入口关闭' && due !== null ? `，早于应交时间 ${time(due)}` : ''
-      const deadline = `「${r.title}」${old}${r.deadline}时间为 ${time(r.due!)}${later}（${state}）。`
+      const held =
+        r.hold === '待澄清'
+          ? '提醒暂缓，待你确认是否继续。'
+          : r.hold
+            ? '消息待处理，提醒暂缓。'
+            : ''
+      const limit =
+        r.due === null ? '时限待核实' : `${old}${r.deadline}时间为 ${time(r.due)}${later}`
+      const deadline =
+        r.hold && r.platform === '未提交' && r.evidence.previous
+          ? `「${r.title}」${r.detail}核实时显示未提交。${held}`
+          : `「${r.title}」${limit}（${state}）。${held}`
       if (r.previousOnly)
         return deadline + '只有原约定下的提醒记录，未能确认送达。按当前安排不会再催交。'
-      if (!missing.has(r)) return deadline
+      if (!missing.has(r)) return deadline + reportNote(r)
       const left = r.due! - now
       const remaining = [
         Math.floor(left / 60) && Math.floor(left / 60) + ' 小时',
@@ -247,13 +294,10 @@ export async function reviewSubmissions(store: Store, owner: string, now: number
         `还剩 ${remaining}。${time(r.reminder!.recordedAt)} 登记的提醒，${delivery}。`
       )
     }),
-    ...rows
-      .filter((r) => r.reported?.status === 'submitted' && r.platform !== '已提交')
-      .map((r) =>
-        r.mismatch
-          ? `「${r.title}」你说已交，之后核实时平台仍显示未提交，请核对提交回执。`
-          : `「${r.title}」你说已交，还没有更新的平台记录可以确认。`,
-      ),
+    ...rows.flatMap((r) => {
+      const note = reportNote(r)
+      return note && !urgent.has(r) ? [`「${r.title}」${note}`] : []
+    }),
     ...unknown
       .filter((r) => !urgent.has(r))
       .map((r) => `「${r.title}」提交状态不明（${reasons.get(r.matterId)}）。`),
@@ -276,5 +320,5 @@ export async function reviewSubmissions(store: Store, owner: string, now: number
   ]
     .filter(Boolean)
     .join('\n')
-  return { text, rows, today, deliveryGaps, scan, gaps, withoutTasks, unmatched }
+  return { text, rows, today, deliveryGaps, heldReminders, scan, gaps, withoutTasks, unmatched }
 }

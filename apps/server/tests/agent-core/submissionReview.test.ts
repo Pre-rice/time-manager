@@ -1,14 +1,131 @@
 import { expect, it } from 'vitest'
-import { wake, receive } from '../../src/agent-core/durable'
+import { wake, receive, receiveByResponsibility } from '../../src/agent-core/durable'
 import { matterId } from '../../src/agent-core/evidence'
 import { changeReminders, inboxStatus, reviewSubmissions } from '../../src/agent-core/handoff'
 import { scan } from './schoolList'
 import { blank, coverage, feed, sample, task } from './evidence'
 import { memory, monday } from './direct'
 import { at } from './week'
+import { courseStore } from './restored'
+import { feedbackModel } from './responsibilityCases'
+import { say } from './openConversation'
 
 const owner = 'student'
 const now = monday + 6
+
+async function awaitingChoice() {
+  const { store, courses } = await courseStore()
+  const text = '观鸟记录的提醒帮我躲过了一次迟交。'
+  await receiveByResponsibility(store, say(text), monday, feedbackModel(text, '帮我躲过', true))
+  for (const { courseId, assignmentId } of courses)
+    await feed(
+      store,
+      {
+        ...sample,
+        courseId,
+        assignmentId,
+        revision: 2,
+        checked: now,
+        due: at(2, 18),
+        lock: at(2, 16),
+      },
+      now,
+    )
+  const sent = await wake(store, owner, now)
+  expect(sent).toContain('古建调研')
+  expect(sent).not.toContain('观鸟记录')
+  const { book } = await store.load(owner)
+  expect(book.inbox).toEqual([])
+  return { store: memory(JSON.parse(JSON.stringify(book))), item: courses[1]! }
+}
+
+it.each(['继续', '停止'] as const)(
+  '对话已结束但提醒待定，重启后主动查作业能看到提前关门，只有本人选%s才改变约定',
+  async (decision) => {
+    const { store, item } = await awaitingChoice()
+    const before = await store.load(owner)
+    const view = await reviewSubmissions(store, owner, now)
+    expect(view.today).toEqual([])
+    expect(view.deliveryGaps).toEqual([])
+    expect(view.text).toContain('观鸟记录')
+    expect(view.text).not.toMatch(/古建调研|帮我躲过|接收端/)
+    expect(view.text).toContain('待你确认')
+    expect(view.text).toContain('eLearning')
+    expect(view.text).toContain('12-15 16:00')
+    expect(view.text).toContain('12-15 18:00')
+    expect(view.text).toContain('12-17 18:00')
+    expect(view.text).toContain('12-19 18:00')
+    expect(view.heldReminders).toMatchObject([{ matterId: matterId(item), hold: '待澄清' }])
+    expect(await store.load(owner)).toEqual(before)
+    const { reminders } = await inboxStatus(store, owner, now)
+    expect(
+      await changeReminders(
+        store,
+        owner,
+        reminders!,
+        [{ matterId: matterId(item), decision }],
+        now,
+      ),
+    ).toBe(true)
+    expect((await reviewSubmissions(store, owner, now)).heldReminders).toEqual([])
+    const sent = await wake(store, owner, now)
+    if (decision === '继续') expect(sent).toContain('观鸟记录')
+    else expect(sent).toBeUndefined()
+    expect(await wake(store, owner, now + 1)).toBeUndefined()
+  },
+)
+
+it.each(['已交', '过期', '换约', '查新失败'])(
+  '%s后不再把先前改期当成待决定的新警示',
+  async (mode) => {
+    const { store, item } = await awaitingChoice()
+    const { courseId, assignmentId } = item
+    const t = mode === '过期' ? at(2, 16) : now + 1
+    if (mode === '换约') await feed(store, { ...coverage, courseId, revision: 2, read: null }, t)
+    if (mode === '查新失败') await feed(store, { ...item, revision: 3 }, t)
+    if (mode === '已交')
+      await feed(
+        store,
+        { ...sample, courseId, assignmentId, revision: 3, checked: t, submitted: true },
+        t,
+      )
+    const view = await reviewSubmissions(store, owner, t)
+    expect(view.text).not.toMatch(/原定|要求有变/)
+    if (mode === '查新失败') {
+      expect(view.text).toContain('未核实')
+      expect(view.heldReminders).toMatchObject([{ hold: '待澄清', platform: '未核实' }])
+    } else expect(view.heldReminders).toEqual([])
+  },
+)
+
+it('本人已交自报后不催确认，只有更新的未交证据才同时列出改期和回执分歧', async () => {
+  const { store, item } = await awaitingChoice()
+  const t = now + 1
+  await receive(
+    store,
+    { owner, id: 'report', focus: matterId(item), text: '我已经交了。' },
+    t,
+    async () => ({
+      date: false,
+      scope: 'current',
+      follow: { kind: 'report', status: 'submitted' },
+    }),
+  )
+  const first = await reviewSubmissions(store, owner, t)
+  expect(first.heldReminders).toEqual([])
+  expect(first.text).toContain('你说已交')
+  const { courseId, assignmentId } = item
+  await feed(
+    store,
+    { ...sample, courseId, assignmentId, revision: 3, checked: t + 1, due: at(2, 12) },
+    t + 1,
+  )
+  const latest = await reviewSubmissions(store, owner, t + 1)
+  expect(latest.heldReminders).toMatchObject([{ hold: '待澄清', mismatch: true }])
+  expect(latest.text).toContain('12-15 12:00')
+  expect(latest.text).toContain('核对提交回执')
+  expect(latest.text.match(/观鸟记录/g)).toHaveLength(1)
+})
 
 const course = { ...coverage, read: null, reminder: { original: '提前两天提醒', lead: 2880 } }
 const start = sample.due - course.reminder.lead

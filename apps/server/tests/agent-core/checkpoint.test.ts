@@ -1639,6 +1639,10 @@ describe.skipIf(!local)('隔离库的约定、唤醒与回执', () => {
       expect(response.reply).toContain('动物学 · 观鸟记录')
       const status = await inboxStatus(next.store, owner, monday + 1)
       expect(status.reminders?.items.map((t) => t.status)).toEqual(['按约定', '待澄清', '按约定'])
+      const view = await reviewSubmissions(next.store, owner, monday + 1)
+      expect(view.heldReminders).toMatchObject([{ matterId: ids[1], hold: '待澄清' }])
+      expect(view.text).toContain('生态学 · 观鸟记录')
+      expect(view.text).not.toContain('动物学')
       const stop = ids.slice(0, 2).map((matterId) => ({ matterId, decision: '停止' as const }))
       const race = await Promise.all(
         [store, next.store].map((s) =>
@@ -1646,6 +1650,7 @@ describe.skipIf(!local)('隔离库的约定、唤醒与回执', () => {
         ),
       )
       expect(race.filter(Boolean)).toHaveLength(1)
+      expect((await reviewSubmissions(store, owner, monday + 1)).heldReminders).toEqual([])
     } finally {
       await next.pool.end()
     }
