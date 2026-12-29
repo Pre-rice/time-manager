@@ -3,7 +3,7 @@ import { wake, receive, receiveByResponsibility } from '../../src/agent-core/dur
 import { matterId } from '../../src/agent-core/evidence'
 import { changeReminders, inboxStatus, reviewSubmissions } from '../../src/agent-core/handoff'
 import { scan } from './schoolList'
-import { blank, coverage, feed, sample, task } from './evidence'
+import { assessment, blank, coverage, feed, sample, task } from './evidence'
 import { memory, monday } from './direct'
 import { at } from './week'
 import { courseStore } from './restored'
@@ -75,6 +75,69 @@ it.each(['继续', '停止'] as const)(
   },
 )
 
+it('两门课提前关门，整点回看仍看得见两处时间，原改期和暂缓都不再触发联系', async () => {
+  const { store } = await awaitingChoice()
+  const lock = at(2, 16)
+  const before = await store.load(owner)
+  expect((await reviewSubmissions(store, owner, lock - 1)).today).toHaveLength(2)
+  const view = await reviewSubmissions(store, owner, lock)
+  expect(view.today).toEqual([])
+  expect(view.betweenDeadlines).toHaveLength(2)
+  expect(view.text.match(/入口关闭时间 2026-12-15 16:00 已到/g)).toHaveLength(2)
+  expect(view.text.match(/应交时间为 2026-12-15 18:00/g)).toHaveLength(2)
+  expect(view.text).toContain('核对入口')
+  expect(view.text).not.toMatch(/待你确认|还剩|补交|原定|要求有变/)
+  expect(view.heldReminders).toEqual([])
+  expect(view.deliveryGaps).toEqual([])
+  expect(await reviewSubmissions(store, owner, lock + 119)).toEqual(view)
+  expect((await reviewSubmissions(store, owner, lock + 120)).betweenDeadlines).toEqual([])
+  expect(await store.load(owner)).toEqual(before)
+  expect(await wake(store, owner, lock)).toBeUndefined()
+})
+
+it('跨日回看先列今天仍来得及的，再按另一时刻排序，不能把晚关门当作宽限期', async () => {
+  const s = memory(blank())
+  const t = at(3, 9)
+  for (const [id, due, lock] of [
+    ['1', at(1, 22), at(3, 15)],
+    ['2', at(2, 22), at(3, 12)],
+    ['3', at(3, 18), at(3, 18)],
+  ] as const) {
+    await feed(s, { ...task, exam: undefined, assignmentId: id, title: '练习' + id })
+    await feed(s, { ...sample, assignmentId: id, due, lock })
+  }
+  const view = await reviewSubmissions(s, owner, t)
+  expect(view.today).toMatchObject([{ due: at(3, 18) }])
+  expect(view.betweenDeadlines.map((r) => r.evidence.lock)).toEqual([at(3, 12), at(3, 15)])
+  expect(view.text.match(/练习\d/g)).toEqual(['练习3', '练习2', '练习1'])
+  expect(view.text).toContain('应交时间 2026-12-15 22:00 已到')
+  expect(view.text).toContain('入口关闭时间为 2026-12-16 12:00')
+  expect(view.text).toContain('核对课程要求')
+  expect(view.text).not.toMatch(/还能|可以补交|已迟交|还剩/)
+  expect((await reviewSubmissions(s, owner, at(3, 18))).betweenDeadlines).toEqual([])
+})
+
+it('缺时刻不借用教务日期，查新失败时保留上次记录，核实已交后收起', async () => {
+  const s = memory(blank())
+  await feed(s, task)
+  await feed(s, assessment)
+  const t = sample.due
+  await feed(s, { ...sample, lock: null })
+  expect((await reviewSubmissions(s, owner, t)).betweenDeadlines).toEqual([])
+  await feed(s, { ...sample, due: null, lock: t, revision: 2, checked: t }, t)
+  expect((await reviewSubmissions(s, owner, t)).betweenDeadlines).toEqual([])
+  await feed(s, { ...sample, revision: 3, checked: t + 1 }, t + 1)
+  await feed(s, { ...task, revision: 4 }, t + 2)
+  const view = await reviewSubmissions(s, owner, t + 2)
+  expect(view.betweenDeadlines).toMatchObject([{ platform: '未核实' }])
+  expect(view.text).toContain('上次记录')
+  expect(view.text).toContain('12-17 18:01')
+  expect(view.text).toContain('12-19 18:00')
+  expect(view.text).not.toMatch(/12-18|未提交/)
+  await feed(s, { ...sample, submitted: true, revision: 4, checked: t + 3 }, t + 3)
+  expect((await reviewSubmissions(s, owner, t + 3)).betweenDeadlines).toEqual([])
+})
+
 it.each(['已交', '过期', '换约', '查新失败'])(
   '%s后不再把先前改期当成待决定的新警示',
   async (mode) => {
@@ -114,6 +177,9 @@ it('本人已交自报后不催确认，只有更新的未交证据才同时列�
   const first = await reviewSubmissions(store, owner, t)
   expect(first.heldReminders).toEqual([])
   expect(first.text).toContain('你说已交')
+  const closed = await reviewSubmissions(store, owner, at(2, 16))
+  expect(closed.betweenDeadlines.map((r) => r.matterId)).not.toContain(matterId(item))
+  expect(closed.text).toContain('你说已交')
   const { courseId, assignmentId } = item
   await feed(
     store,
@@ -125,6 +191,10 @@ it('本人已交自报后不催确认，只有更新的未交证据才同时列�
   expect(latest.text).toContain('12-15 12:00')
   expect(latest.text).toContain('核对提交回执')
   expect(latest.text.match(/观鸟记录/g)).toHaveLength(1)
+  const due = await reviewSubmissions(store, owner, at(2, 12))
+  expect(due.betweenDeadlines).toMatchObject([{ mismatch: true }])
+  expect(due.text).toContain('核对提交回执')
+  expect(due.text.match(/观鸟记录/g)).toHaveLength(1)
 })
 
 const course = { ...coverage, read: null, reminder: { original: '提前两天提醒', lead: 2880 } }
@@ -292,6 +362,10 @@ it('清单为空、已知一份交了、另一门只有约定、额外平台记�
   expect(orphan.text).toContain('课程 999 的作业 012')
   expect(orphan.text).toContain('15:16')
   expect(orphan.unmatched).toMatchObject([{ assignmentId: second.assignmentId, due: now + 10 }])
+  const later = await reviewSubmissions(s, owner, now + 10)
+  expect(later.text).toContain('课程 999 的作业 012')
+  expect(later.text).toContain('15:16 已到')
+  expect(later.text).toContain('12-19 18:00')
   expect(new Set([empty, one, two, orphan].map((r) => r.text)).size).toBe(4)
   for (const r of [empty, one, two, orphan]) expect(r.text).toContain('无法确认所有课程')
   await feed(s, second)

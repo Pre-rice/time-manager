@@ -30,6 +30,22 @@ function interval(time: Local, start: number, end: number) {
   return from + ' 至 ' + (from.slice(0, 10) === to.slice(0, 10) ? to.slice(-5) : to)
 }
 
+// 只解释同一份平台记录里的两个时刻。后一个时刻不是新的提交期限。
+function deadlineGap(
+  { due, lock }: { due: number | null; lock: number | null },
+  now: number,
+  time: Local,
+) {
+  if (due === null || lock === null) return
+  const until = Math.max(due, lock)
+  if (now < Math.min(due, lock) || now >= until) return
+  const text =
+    lock < due
+      ? `入口关闭时间 ${time(lock)} 已到，应交时间为 ${time(due)}。请核对入口状态。`
+      : `应交时间 ${time(due)} 已到，入口关闭时间为 ${time(lock)}。能否补交请核对课程要求。`
+  return { until, text }
+}
+
 // 只在回看时合并。清单不能生成查阅授权、提醒或个人进度。
 export function submissionRows(
   book: Book,
@@ -240,8 +256,19 @@ export async function reviewSubmissions(store: Store, owner: string, now: number
       reported?.status !== 'submitted',
   )
   const heldReminders = rows.filter((r) => r.hold)
+  const between = new Map<(typeof rows)[number], { until: number; text: string }>()
+  for (const r of rows) {
+    if (r.platform === '已提交' || !r.expired) continue
+    if (r.reported?.status === 'submitted' && !r.mismatch && !r.evidence.conflict) continue
+    const gap = deadlineGap(r.evidence, now, time)
+    if (gap) between.set(r, gap)
+  }
+  const betweenDeadlines = [...between.keys()].sort(
+    (a, b) => between.get(a)!.until - between.get(b)!.until,
+  )
   const urgent = new Set([
     ...today,
+    ...betweenDeadlines,
     ...deliveryGaps,
     ...rows.filter((r) => r.previousOnly || r.hold === '待澄清' || (r.hold && r.evidence.previous)),
   ])
@@ -253,7 +280,9 @@ export async function reviewSubmissions(store: Store, owner: string, now: number
       ? ''
       : r.mismatch
         ? '你说已交，之后核实时平台仍显示未提交，请核对提交回执。'
-        : '你说已交，还没有更新的平台记录可以确认。'
+        : r.evidence.conflict
+          ? '你说已交。'
+          : '你说已交，还没有更新的平台记录可以确认。'
   const text = [
     ...Array.from(urgent, (r) => {
       const state =
@@ -261,6 +290,12 @@ export async function reviewSubmissions(store: Store, owner: string, now: number
           ? r.range + ' 核实时显示未提交'
           : '提交状态未核实，' + reasons.get(r.matterId)
       const old = r.platform === '未核实' && !r.missingStatus ? '上次记录的' : ''
+      const gap = between.get(r)
+      if (gap) {
+        const when = r.platform === '未核实' && r.range ? r.range + ' 记录，' : ''
+        const progress = r.reported?.status === 'finished' ? '你说已做完。' : reportNote(r)
+        return `「${r.title}」${old}eLearning ${gap.text}${when}${state}。${progress}`
+      }
       const due = r.evidence.due
       const later = r.deadline === '入口关闭' && due !== null ? `，早于应交时间 ${time(due)}` : ''
       const held =
@@ -310,15 +345,28 @@ export async function reviewSubmissions(store: Store, owner: string, now: number
     withoutTasks.length && `另有 ${withoutTasks.length} 门课设置过约定，但没有作业清单。`,
     unmatched.length && `另有 ${unmatched.length} 条平台记录尚未关联作业名称。`,
     ...unmatched.flatMap((s) => {
+      if (s.submitted) return []
+      const name = `课程 ${s.courseId} 的作业 ${s.assignmentId} 在 ${time(s.checked)} 核实时显示未提交`
+      const gap = deadlineGap(s, now, time)
+      if (gap) return [name + '。eLearning 记录的' + gap.text]
       const limit = Math.min(s.due ?? Infinity, s.lock ?? Infinity)
-      if (s.submitted || limit <= now || limit >= dayEnd) return []
+      if (limit <= now || limit >= dayEnd) return []
       const label = limit === s.due ? '应交' : '入口关闭'
-      return [
-        `课程 ${s.courseId} 的作业 ${s.assignmentId} 在 ${time(s.checked)} 核实时显示未提交，${label}时间为 ${time(limit)}。`,
-      ]
+      return [`${name}，${label}时间为 ${time(limit)}。`]
     }),
   ]
     .filter(Boolean)
     .join('\n')
-  return { text, rows, today, deliveryGaps, heldReminders, scan, gaps, withoutTasks, unmatched }
+  return {
+    text,
+    rows,
+    today,
+    betweenDeadlines,
+    deliveryGaps,
+    heldReminders,
+    scan,
+    gaps,
+    withoutTasks,
+    unmatched,
+  }
 }

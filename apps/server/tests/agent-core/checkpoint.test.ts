@@ -165,6 +165,12 @@ describe.skipIf(!local)('隔离库的约定、唤醒与回执', () => {
     const view = await reviewSubmissions(reopened.store, owner, now)
     expect(view.rows).toHaveLength(101)
     expect(view.today).toMatchObject([{ due, platform: '未提交', evidence: { checked } }])
+    const later = await reviewSubmissions(reopened.store, owner, due)
+    expect(later.today).toEqual([])
+    expect(later.betweenDeadlines).toMatchObject([
+      { evidence: { due, lock: sample.lock, checked } },
+    ])
+    expect(later.text).not.toMatch(/21:00|23:00/)
     expect((await reviewSubmissions(reopened.store, 'another', now)).rows).toEqual([])
     expect((await reopened.store.load(owner)).book.state.contacts).toEqual([])
   })
