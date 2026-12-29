@@ -14,6 +14,7 @@ export function endStep(book: Book, goal: string, invitation: string, now: numbe
   )
     throw Error('这一步已失效')
   current.completed = { at: now, through: book.receipts.length }
+  delete current.progressReview
   book.facts.version++
 }
 
@@ -144,6 +145,7 @@ function view(book: Book, id: string, now: number) {
     step: i.step,
     until: i.until,
     sent: sent >= 0,
+    ...(i.progressReview === id && { invitationOnHold: true }),
     ...(later && { laterInvitationAt: later.at }),
     options,
     ...(prior && {
@@ -180,10 +182,17 @@ export async function confirmProjectProgress(
   entry.matterId = goal
   if (choice === 'step' || choice === 'none') {
     if (choice === 'step') endStep(book, goal, invitation, now)
+    else if (current.invitationOnHold) {
+      const i = book.facts.invitations!.find((i) => i.matterId === goal && i.id === invitation)!
+      delete i.progressReview
+      book.facts.version++
+    }
     entry.reply =
       choice === 'step'
         ? '只记下这一步已完成。整个项目的进度和其他询问不变。'
-        : '没记进度，原来的安排不变。'
+        : current.invitationOnHold
+          ? '没记进度。以后有空时会按原约定考虑邀请你。'
+          : '没记进度，原来的安排不变。'
     entry.outcome = { kind: 'none', reply: entry.reply }
   } else {
     const prior = book.facts.checkIns?.find((q) => q.matterId === goal)

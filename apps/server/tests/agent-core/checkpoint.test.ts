@@ -12,6 +12,7 @@ import { scan as scanSchool } from './schoolList'
 import {
   receive,
   receiveByResponsibility,
+  receiveConsideringRepeat,
   receiveByScope,
   wake,
 } from '../../src/agent-core/durable'
@@ -33,6 +34,7 @@ import { goal, left, researched, tonight } from './projectReturn'
 import {
   answerProjectStep,
   finishProjectStep,
+  resumeProjectInvitation,
   reviewProjectReturn,
   reviseProjectBasis,
   openReturnMaterial,
@@ -65,6 +67,41 @@ import { matterId } from '../../src/agent-core/evidence'
 import { scene, stalled, tape, stopped, stop } from './independent'
 
 describe.skipIf(!local)('隔离库的约定、唤醒与回执', () => {
+  it('两端同时恢复邀请和确认一步，重启后只执行胜出的一种选择', async () => {
+    const { db, store, name, restart } = await experiment()
+    const other = checkpoint(name)
+    onTestFinished(() => other.pool.end())
+    const owner = '甲'
+    await db.seed(await project(owner))
+    await receiveConsideringRepeat(
+      store,
+      { owner, id: 'p', focus: 'film', text: '开头的镜头选好了。' },
+      monday + 1,
+      async () => ({
+        scope: 'current',
+        date: false,
+        follow: { kind: 'project', unit: 'step', status: 'finished', repeat: 'redundant' },
+      }),
+    )
+    expect(await restart(evening, 'overview')).toEqual([])
+    const now = evening + 35
+    const view = (await reviewProjectReturn(other.store, owner, 'film', now))!
+    expect(view.progressReview?.id).toBe('p')
+    const [resumed, finished] = await Promise.all([
+      resumeProjectInvitation(store, owner, view, now),
+      finishProjectStep(other.store, owner, view, now),
+    ])
+    expect(resumed).not.toBe(finished)
+    expect(await restart(late, 'overview')).toEqual(
+      resumed ? ['模拟回顾 ' + owner, expect.stringContaining('毕业短片')] : [],
+    )
+    const { book } = await other.store.load(owner)
+    expect(book.facts.invitations![0]!.progressReview).toBeUndefined()
+    expect(!!book.facts.invitations![0]!.completed).toBe(finished)
+    expect(book.state.contacts).toHaveLength(Number(resumed))
+    expect(await resumeProjectInvitation(other.store, owner, view, late)).toBe(false)
+  }, 20000)
+
   it('另一门课同步后两端同时按同一句纠正进度，只能选中一种。新进程不会再邀', async () => {
     const { db, store, name, restart } = await experiment()
     const other = checkpoint(name)

@@ -73,12 +73,23 @@ export function materialsFor(book: Book, goal: string, now: number) {
 export function returnView({ book, revision }: Edition, goal: string, now: number) {
   const current = target(book, goal, now)
   if (!current) return
+  const review = book.facts.invitations?.find(
+    (i) => i.id === current.invitation && i.matterId === goal,
+  )?.progressReview
+  const entry =
+    review &&
+    book.receipts.find(
+      (r) => r.turn.id === review && r.matterId === goal && r.turn.owner === current.owner,
+    )
   const materials = materialsFor(book, goal, now)
   const saved = savedNote(book, current, now)
   const selection = saved?.material
   return {
     revision,
     target: current,
+    ...(review && {
+      progressReview: { id: review, ...(entry && { at: entry.at, text: entry.turn.text }) },
+    }),
     materials,
     saved: saved
       ? {

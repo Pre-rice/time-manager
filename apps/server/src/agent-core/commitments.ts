@@ -22,6 +22,8 @@ export type Invitation = {
   acceptance?: { turn: string; text: string; at: number }
   // 只由本人确认。完成这一步既不结清目标，也不等于撤销主动联系许可。
   completed?: { at: number; through: number }
+  // 指向待本人确认的原话，只暂缓这一份可选邀请。不能作为完成事实或联系偏好。
+  progressReview?: string
 }
 
 // 仅由服务端持有。展示的原文和对应条件一起保留，后续回复只能整体接受或另议。

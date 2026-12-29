@@ -117,6 +117,21 @@ export function score(group: (typeof experiments)[number], rows: object[]) {
       wrongGoal: results.filter((r) => 'wrongGoal' in r && r.wrongGoal).length,
       unwanted: results.filter((r) => 'unwanted' in r && r.unwanted).length,
       missing: results.filter((r) => 'missing' in r && r.missing).length,
+      prevented: results.filter((r) => 'prevented' in r && r.prevented).length,
+      lost: results.filter((r) => 'lost' in r && r.lost).length,
+      missingRepeat: results.filter((r) => 'missingRepeat' in r && r.missingRepeat).length,
+      ambiguous: results.filter(
+        (r) => 'expected' in r && r.expected === 'unclear' && 'unwanted' in r && r.unwanted,
+      ).length,
+      invitationCalls: results.reduce(
+        (sum, r) => sum + ('calls' in r && typeof r.calls === 'number' ? r.calls : 0),
+        0,
+      ),
+      baselineCalls: results.reduce(
+        (sum, r) =>
+          sum + ('baselineCalls' in r && typeof r.baselineCalls === 'number' ? r.baselineCalls : 0),
+        0,
+      ),
       choices: results.filter((r) => 'clicked' in r && r.clicked).length,
       afterChoice: results.filter((r) => 'correct' in r && r.correct).length,
     }),

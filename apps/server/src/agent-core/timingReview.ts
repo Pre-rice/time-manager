@@ -60,6 +60,7 @@ function describeInitiative({ book, revision }: Edition, goal: string | null, no
     invitation: invitation
       ? {
           when: invitation.when,
+          ...(invitation.progressReview && { progressReview: invitation.progressReview }),
           firstAvailable: !!currentTiming(facts, invitation, now)?.firstQuote,
         }
       : null,
@@ -184,6 +185,7 @@ function describe({ book, revision }: Edition, goal: string, now: number) {
           step: invitation.step,
           when: invitation.when,
           until: invitation.until,
+          ...(invitation.progressReview && { progressReview: invitation.progressReview }),
           ...(invitation.after && {
             after: { ...invitation.after, title: title(invitation.after.matterId) },
           }),

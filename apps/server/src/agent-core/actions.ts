@@ -236,6 +236,8 @@ export function check(state: State, facts: Snapshot, now: number) {
       !i.matterId.trim() ||
       !i.original.trim() ||
       !i.step.trim() ||
+      (i.progressReview !== undefined &&
+        (!i.acceptance || i.completed || i.when !== 'free' || !i.progressReview.trim())) ||
       (i.completed &&
         (!i.acceptance ||
           !Number.isSafeInteger(i.completed.at) ||
@@ -540,6 +542,7 @@ export function blocked(
       if (!i || i.until <= now || (!inConversation && i.when !== 'free'))
         return '缺少仍有效的邀请约定'
       const first = currentTiming(facts, i, now)?.firstQuote
+      if (!inConversation && !first && i.progressReview) return '这一步可能已经做完'
       if (!inConversation && !first && initiativeRules(facts, i.matterId, now)[0]?.mode === 'quiet')
         return '本人不希望在空档主动提起项目'
       if (

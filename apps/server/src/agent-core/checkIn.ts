@@ -28,6 +28,7 @@ const projectClaim = z.strictObject({
   kind: z.literal('project'),
   unit: z.enum(['step', 'goal', 'unclear']),
   status: z.enum(['finished', 'submitted']),
+  repeat: z.enum(['redundant', 'useful', 'unclear']).optional(),
 })
 const questionQuote = z
   .string()
@@ -208,6 +209,7 @@ export type Outcome =
       project?: {
         invitation: string
         unit?: z.infer<typeof projectClaim>['unit']
+        repeat?: z.infer<typeof projectClaim>['repeat']
         status: 'finished' | 'submitted'
       }
       unresolved?: true
@@ -299,6 +301,7 @@ export async function interpret(
   }[],
   proposal?: SharedReading['proposal'],
   checkVoice?: VoiceCheck,
+  checkRepeat = false,
 ): Promise<{ answer: string; outcome: Outcome; matterId?: string; controls?: Control[] }> {
   const { matters, checkIns = [] } = facts
   const zone = createBusinessTimeZone(prefs.timeZone)
@@ -410,6 +413,9 @@ export async function interpret(
     ask(
       [
         instruction(canCancel, !!prior?.questionQuote, !!project),
+        checkRepeat &&
+          project &&
+          'follow 为 project 时再填 repeat。如果现在仍邀请本人做约好的这一步，会不会重复？明确已经做完这一步或已完成的整项包含这一步用 redundant。还要做或重做用 useful，无法判断用 unclear。',
         prior &&
           '已有询问的时间、停止条件都不变，只改问什么，用 {"kind":"retopic","topic":"progress 或 finished 或 submitted","quote":"明确要求改问的逐字原话","questionQuote":"其中的新问句，规则同 ask"}。重申原约定用 none。',
         available &&
@@ -627,6 +633,7 @@ export async function interpret(
         project: {
           invitation: project.id,
           ...(d.kind === 'project' && { unit: d.unit }),
+          ...(checkRepeat && d.kind === 'project' && d.repeat && { repeat: d.repeat }),
           status: d.status,
         },
         reply: '整个项目的进度没有改动，原来的安排不变。',

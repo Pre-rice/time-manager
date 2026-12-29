@@ -373,12 +373,38 @@ export async function finishProjectStep(
   view: ReturnView,
   now: number,
 ) {
+  return resolveStep(store, owner, view, now, 'finished')
+}
+
+// 独立询问已到点、原来的进度选项失效后，也可以只恢复这次邀请。
+export async function resumeProjectInvitation(
+  store: Store,
+  owner: string,
+  view: ReturnView,
+  now: number,
+) {
+  return resolveStep(store, owner, view, now, 'resume')
+}
+
+async function resolveStep(
+  store: Store,
+  owner: string,
+  view: ReturnView,
+  now: number,
+  action: 'finished' | 'resume',
+) {
   const edition = await read(store, owner, now)
   const { book, revision } = edition
   if (!view?.target || book.inbox.length || book.state.pending) return false
   const { goal, invitation } = view.target
   if (!isDeepStrictEqual(returnView(edition, goal, now), view)) return false
-  endStep(book, goal, invitation, now)
+  if (action === 'finished') endStep(book, goal, invitation, now)
+  else {
+    if (!view.progressReview) return false
+    const i = book.facts.invitations!.find((i) => i.id === invitation && i.matterId === goal)!
+    delete i.progressReview
+    book.facts.version++
+  }
   schedule(book, now, true)
   return store.save(owner, revision, book)
 }

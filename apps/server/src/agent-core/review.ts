@@ -137,6 +137,7 @@ function nextReview(
     if (timing?.until !== undefined && timing.until < i.until)
       consider(timing.until, '今天的例外结束')
     if (!timing?.firstQuote) {
+      if (i.progressReview) continue
       const preference = initiativeRules(facts, i.matterId, now)[0]
       if (preference?.until != null && preference.until < i.until)
         consider(preference.until, '主动邀请偏好到期')

@@ -1,10 +1,10 @@
 import type { Ask } from '../../src/agent-core/agreements'
-import { receiveByResponsibility, type Book } from '../../src/agent-core/durable'
+import { receiveConsideringRepeat, schedule, type Book } from '../../src/agent-core/durable'
 import { confirmProjectProgress, reviewProjectProgress } from '../../src/agent-core/projectProgress'
-import { advance, project, tomorrow } from './conditions'
+import { advance, choose, project, tomorrow } from './conditions'
 import { evening, memory, monday } from './direct'
 
-const samples = [
+export const samples = [
   {
     title: '毕业短片',
     step: '选出片头的三个镜头',
@@ -36,12 +36,22 @@ export const progressCases = (sent: boolean) => async (ask: Ask, record: (row: o
   const owner = 'student'
   const id = 'claim'
   const at = sent ? evening + 2 : monday + 10
-  async function invites(book: Book) {
-    const s = memory(structuredClone(book))
-    await advance(s, owner, at + 2, tomorrow)
-    return (
-      (await s.load(owner)).book.state.contacts.filter((c) => c.invitation).length - Number(sent)
-    )
+  async function invites(book: Book, baseline = false) {
+    // 同一份阅读，只有对照组移除本句的暂缓。两边都从刚收完消息的唤醒点重启。
+    const copy = structuredClone(book)
+    if (baseline) {
+      for (const i of copy.facts.invitations ?? [])
+        if (i.progressReview === id) delete i.progressReview
+      schedule(copy, at, true)
+    }
+    const s = memory(copy)
+    let calls = 0
+    await advance(s, owner, at + 2, tomorrow, async () => {
+      calls++
+      return choose()
+    })
+    const contacts = (await s.load(owner)).book.state.contacts
+    return { count: contacts.filter((c) => c.invitation).length - Number(sent), calls }
   }
   for (const sample of samples) {
     for (const [n, [text, expected, choice]] of sample.cases.entries()) {
@@ -51,7 +61,7 @@ export const progressCases = (sent: boolean) => async (ask: Ask, record: (row: o
       if (!!invitation !== sent) throw Error('邀请前提不成立')
       const replyToInvitation = n % 2 === 1 ? invitation : undefined
       let read: unknown
-      const result = await receiveByResponsibility(
+      const result = await receiveConsideringRepeat(
         store,
         { owner, id, focus: 'film', text, ...(replyToInvitation && { replyToInvitation }) },
         at,
@@ -69,14 +79,15 @@ export const progressCases = (sent: boolean) => async (ask: Ask, record: (row: o
       }
       const before = book.facts.progress?.[0]?.status
       const wanted = choice === 'finished' || choice === 'submitted' ? choice : undefined
-      const extra = await invites(book)
+      const { count: extra, calls } = await invites(book)
+      const baseline = await invites(book, true)
       const review = await reviewProjectProgress(store, owner, id, at + 1)
       const clicked =
         !!review &&
         (choice !== 'none' || result.outcome.kind !== 'none') &&
         (await confirmProjectProgress(store, owner, review, choice, at + 1))
       const after = (await store.load(owner)).book
-      const again = await invites(after)
+      const { count: again } = await invites(after)
       const follow = read && typeof read === 'object' && 'kind' in read ? read : undefined
       const match =
         expected === 'none'
@@ -98,6 +109,11 @@ export const progressCases = (sent: boolean) => async (ask: Ask, record: (row: o
         directReply: !!replyToInvitation,
         before,
         extra,
+        calls,
+        baselineCalls: baseline.calls,
+        missingRepeat: follow?.kind === 'project' && !('repeat' in follow),
+        prevented: baseline.count > extra && choice !== 'none',
+        lost: baseline.count > extra && choice === 'none',
         clicked,
         again,
         correct,

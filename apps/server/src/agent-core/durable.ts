@@ -34,7 +34,7 @@ import {
   type ProgressChoice,
 } from './checkIn'
 import { candidates, projectBasis, references, resolveReference, timingChoice } from './references'
-import type { Timing, TimingChange } from './timing'
+import { applicableTimings, type Timing, type TimingChange } from './timing'
 import { endOfDay } from './duration'
 import { roleSubject, type VoiceCheck } from './role'
 import { otherCourseNames, sharedSubject } from './sharedReading'
@@ -131,6 +131,7 @@ type Incoming = {
   replyScope?: ReplyScope
   reviewPreparations?: true
   checkVoice?: VoiceCheck
+  checkRepeat?: true
   readingAnswer?: string
   requests?: number
   otherTopic?: string
@@ -509,6 +510,10 @@ function apply(book: Book, outcome: Outcome, first: Incoming, now: number, matte
     }
     facts.timings = (facts.timings ?? []).filter((r) => !sameTiming(r, matterId, outcome))
     if (rule) facts.timings.push(rule)
+    if (rule?.range === 'once' && rule.wait.event !== 'pause') {
+      const i = facts.invitations?.find((i) => i.id === invitation && i.matterId === matterId)
+      if (i) delete i.progressReview
+    }
     facts.version++
     return outcome.reply
   }
@@ -549,6 +554,8 @@ function apply(book: Book, outcome: Outcome, first: Incoming, now: number, matte
       ) ?? []
     // 本人再次确认已交，记录最新自报，但同一次未解决的来源矛盾不再打扰。
     const previous = facts.progress?.find((p) => p.matterId === matterId)
+    const invitation = facts.invitations?.find((i) => i.matterId === matterId)
+    if (invitation) delete invitation.progressReview
     facts.progress = [
       {
         matterId,
@@ -638,7 +645,13 @@ export function applyConfirmed(
 type Protocol = 'legacy' | 'scope' | 'together' | 'roles'
 
 // 先收下原话，避免理解期间后台抢先打扰。重试只针对写入竞争，不重复调用模型。
-async function enqueue(store: Store, turn: Turn, now: number, protocol: Protocol) {
+async function enqueue(
+  store: Store,
+  turn: Turn,
+  now: number,
+  protocol: Protocol,
+  checkRepeat: boolean,
+) {
   const byScope = protocol !== 'legacy'
   const together = protocol === 'together' || protocol === 'roles'
   for (let i = 0; i < 3; i++) {
@@ -739,6 +752,7 @@ async function enqueue(store: Store, turn: Turn, now: number, protocol: Protocol
     const title = !signal && !targets && independentTitle(book, turn)
     const entry: Incoming = {
       ...(together && { checkVoice: true }),
+      ...(checkRepeat && { checkRepeat: true }),
       ...(readingAnswer && { readingAnswer: readingAnswer.hold }),
       ...(title && {
         independent: {
@@ -1121,6 +1135,7 @@ async function understandRemainder(
       })),
     shared?.proposal,
     first.checkVoice,
+    first.checkRepeat,
   )
   return controls?.length ? { ...parsed, controls } : parsed
 }
@@ -1409,13 +1424,15 @@ export const receive = receiveUsing('legacy')
 export const receiveByScope = receiveUsing('scope')
 export const receiveTogether = receiveUsing('together')
 export const receiveByResponsibility = receiveUsing('roles')
+// 单独试验同一次阅读能否避免重复邀请。默认入口不据此改变联系。
+export const receiveConsideringRepeat = receiveUsing('roles', true)
 
-function receiveUsing(protocol: Protocol) {
+function receiveUsing(protocol: Protocol, checkRepeat = false) {
   return async function (store: Store, input: Turn, now: number, ask: Ask, clock?: () => number) {
     const turn = structuredClone(input)
     const { owner, id, text } = turn
     if (!owner.trim() || !id.trim() || !text.trim()) throw new Error('本人消息无效')
-    const { book, inserted } = await enqueue(store, turn, now, protocol)
+    const { book, inserted } = await enqueue(store, turn, now, protocol, checkRepeat)
     return handleIncoming(store, book, turn, now, ask, inserted ? 'new' : 'retry', clock)
   }
 }
@@ -1657,6 +1674,7 @@ export async function handleIncoming(
       receipt.proposalVersion = book.facts.version
     delete receipt.preparations
     delete receipt.checkVoice
+    delete receipt.checkRepeat
     delete receipt.readingAnswer
     delete receipt.preparationDayEnd
     delete receipt.readingOnly
@@ -1677,18 +1695,55 @@ export async function handleIncoming(
     delete receipt.contactsAtArrival
     if (batch) rememberTopics(before, book, batch, topics)
     completeTurn(book, index, receipt)
-    schedule(book, now, true)
-    if (
+    const reviewable =
       receipt.version === book.facts.version &&
       ((receipt.outcome.kind === 'clarify' && receipt.outcome.project) ||
         (receipt.outcome.kind === 'none' && !receipt.reply))
-    ) {
+    if (reviewable && first.checkRepeat) considerRepeat(book, receipt, now)
+    schedule(book, now, true)
+    if (reviewable) {
       const basis = projectBasis(book.facts, receipt.turn)
       if (basis) receipt.projectBasis = basis
     }
     if (await store.save(owner, revision, book)) return receipt
   }
   throw new Error('记录持续变化，消息仍待判断')
+}
+
+// 只决定还要不要在空档主动提议。不能凭这份判断扣除工作量或代答已有询问。
+function considerRepeat(book: Book, receipt: Receipt, now: number) {
+  const { turn, outcome, matterId } = receipt
+  if (outcome.kind !== 'clarify' || !outcome.project || !matterId) return
+  const { invitation, unit, repeat } = outcome.project
+  if (
+    repeat !== 'redundant' ||
+    (unit !== 'step' && unit !== 'goal') ||
+    turn.replyToInvitation !== undefined ||
+    turn.replyToCheckIn !== undefined ||
+    turn.replyToSignal !== undefined ||
+    turn.replyToTiming !== undefined ||
+    turn.replyToAlert !== undefined ||
+    receipt.controls?.length ||
+    receipt.alerts?.length ||
+    receipt.reply !== outcome.reply
+  )
+    return
+  const { facts } = book
+  const { ids } = references(facts, turn)
+  const i = candidates(book, now).find((i) => i.id === invitation && i.matterId === matterId)
+  if (
+    !i ||
+    i.when !== 'free' ||
+    ids.size !== 1 ||
+    !ids.has(matterId) ||
+    applicableTimings(facts, matterId, now, i.id).some((r) => r.firstQuote) ||
+    facts.progress?.some((p) => p.matterId === matterId)
+  )
+    return
+  i.progressReview = turn.id
+  facts.version++
+  receipt.reply = `「${i.step}」可能已经做完了，我先不在空档提醒你。进度还没记，其他约定不变。你可以恢复这次邀请。`
+  receipt.outcome = { ...outcome, reply: receipt.reply }
 }
 
 function sameTiming(rule: Timing, goal: string | undefined, change: TimingChange) {
@@ -1944,7 +1999,9 @@ function hasReview(book: Book, at: number) {
     return true
   return outstanding(state, facts, at).some(({ matterId, purpose }) => {
     if (purpose === '提议下一步')
-      return facts.invitations?.some((i) => i.matterId === matterId && i.when === 'free')
+      return facts.invitations?.some(
+        (i) => i.matterId === matterId && i.when === 'free' && !i.progressReview,
+      )
     const watch = facts.watches?.find((w) => w.matterId === matterId)
     return (
       watch?.rule.relay ||
