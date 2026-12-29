@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { projectResult } from './checkIn'
 import { applyConfirmed, read, schedule, type Book, type Receipt, type Store } from './durable'
-import { candidates, references } from './references'
+import { candidates, projectBasis, references } from './references'
 
 export function endStep(book: Book, goal: string, invitation: string, now: number) {
   const current = book.facts.invitations?.find((i) => i.matterId === goal && i.id === invitation)
@@ -72,7 +72,9 @@ function view(book: Book, id: string, now: number) {
     !entry ||
     !Number.isSafeInteger(now) ||
     entry.turn.owner !== facts.owner ||
-    entry.version !== facts.version ||
+    (entry.projectBasis
+      ? entry.projectBasis !== projectBasis(facts, entry.turn)
+      : entry.version !== facts.version) ||
     entry.projectChoice ||
     book.inbox.length ||
     state.pending ||
@@ -159,7 +161,9 @@ export async function confirmProjectProgress(
     return false
   const entry = book.receipts.find((r) => r.turn.id === current.id)!
   const { goal, invitation, title } = current
-  entry.projectChoice = { at: now, choice }
+  const version = book.facts.version
+  entry.projectChoice = { at: now, version, choice }
+  delete entry.projectBasis
   entry.matterId = goal
   if (choice === 'step' || choice === 'none') {
     if (choice === 'step') endStep(book, goal, invitation, now)
@@ -173,7 +177,8 @@ export async function confirmProjectProgress(
     const result = projectResult(title, choice, prior)
     if (prior && result.kind !== 'report') entry.stopped = prior
     entry.outcome = result
-    entry.reply = applyConfirmed(book, entry, now, result, goal)
+    // 已核对工作量与询问未变，按确认时的版本办理，保留收件版本。
+    entry.reply = applyConfirmed(book, { ...entry, version }, now, result, goal)
   }
   schedule(book, now, true)
   return store.save(owner, revision, book)

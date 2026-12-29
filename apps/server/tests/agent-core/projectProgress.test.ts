@@ -14,6 +14,7 @@ import {
 import { suggestProjectStep } from '../../src/agent-core/projectSuggestion'
 import { advance, project, tomorrow, twoProjects } from './conditions'
 import { evening, memory, monday } from './direct'
+import { feed, sample, task } from './evidence'
 import { prepared, tonight } from './projectReturn'
 import { progressCases } from './projectProgress'
 import { score } from './score'
@@ -255,44 +256,112 @@ it.each(['step', 'goal', 'unclear'])(
   },
 )
 
-it('漏读时能从项目原话补记，确认整项后撤回，只恢复本人指定且仍有效的约定', async () => {
+async function syncCourse(store: Store, at: number, submitted = false) {
+  await feed(store, task, at, owner)
+  await feed(store, { ...sample, submitted, checked: at }, at, owner)
+}
+
+it.each([false, true])('已邀 %s，另一门课同步不打断本人对这一步的确认', async (sent) => {
+  const s = memory(await project(owner))
+  if (sent) await advance(s, owner, monday, evening)
+  const at = sent ? evening + 1 : now
+  await say(s, '片头选完了。', overclaim, at)
+  const shown = (await reviewProjectProgress(s, owner, id, at))!
+  expect(shown.sent).toBe(sent)
+  await syncCourse(s, at + 1)
+  const saved = (await s.load(owner)).book
+  expect(saved.facts.version).toBeGreaterThan(saved.receipts[0]!.version)
+  const restored = memory(JSON.parse(JSON.stringify(saved)))
+  expect(await reviewProjectProgress(restored, owner, id, tomorrow)).toEqual(shown)
+  expect(await confirmProjectProgress(restored, owner, shown, 'step', tomorrow)).toBe(true)
+  const { facts } = (await restored.load(owner)).book
+  expect(facts.invitations![0]!.completed?.at).toBe(tomorrow)
+  expect(facts.matters).toEqual(saved.facts.matters)
+  expect(facts.progress ?? []).toEqual([])
+})
+
+it('同一项目变更后，旧选择不能覆盖新工作、换约或同名歧义。旧回执仍按整版核对', async () => {
   const b = await project(owner)
   b.facts.checkIns = [
     {
       id: 'q',
       matterId: goal,
+      original: '明天问进度',
       topic: 'progress',
-      stop: 'finished',
-      original: '明天问我进度，做完不用问',
+      stop: 'none',
       start: tomorrow,
       end: tomorrow + 30,
     },
   ]
   const s = memory(b)
-  const receipt = await say(s, '整个短片全弄好了。', none)
-  expect(receipt.reply).toBe('')
-  const v = (await reviewProjectProgress(s, owner, id, now))!
-  const restored = memory(JSON.parse(JSON.stringify((await s.load(owner)).book)))
-  expect(await confirmProjectProgress(restored, owner, v, 'finished', now + 1)).toBe(true)
-  expect((await restored.load(owner)).book.facts.checkIns).toEqual([])
-  expect(await advance(restored, owner, now + 2, evening)).toEqual([])
-  await receiveByResponsibility(
-    restored,
-    {
-      owner,
-      focus: goal,
-      conversation: 'main',
-      id: 'undo',
-      text: '说错了，还没做完，原来那次也照问。',
-    },
-    evening + 1,
-    async () => ({ scope: 'current', date: false, follow: { kind: 'retract', restore: true } }),
-  )
-  const { facts } = (await restored.load(owner)).book
-  expect(facts.progress).toEqual([])
-  expect(facts.checkIns?.[0]?.id).toBe('q')
-  expect(await advance(restored, owner, evening + 2, tomorrow)).toHaveLength(2)
+  await say(s, '毕业短片的片头弄好了。')
+  const shown = (await reviewProjectProgress(s, owner, id, now))!
+  expect(shown.question).toBe('明天问进度')
+  const old = (await s.load(owner)).book
+  delete old.receipts[0]!.projectBasis
+  expect(await reviewProjectProgress(memory(old), owner, id, now)).toEqual(shown)
+  for (const change of ['工作量', '邀请', '询问', '同名', '旧回执']) {
+    const book = (await s.load(owner)).book
+    const { facts } = book
+    const item = facts.matters.find((m) => m.id === goal)!
+    if (change === '工作量') item.remaining = [{ id: 'more', minutes: 30 }]
+    if (change === '邀请') facts.invitations![0]!.id = 'another'
+    if (change === '询问') facts.checkIns![0]!.start++
+    if (change === '同名') facts.matters.push({ ...item, id: 'another' })
+    if (change === '旧回执') delete book.receipts[0]!.projectBasis
+    facts.version++
+    const restored = memory(book)
+    expect(await reviewProjectProgress(restored, owner, id, now), change).toBeUndefined()
+    expect(await confirmProjectProgress(restored, owner, shown, 'submitted', now), change).toBe(
+      false,
+    )
+    expect((await restored.load(owner)).book.facts).toEqual(facts)
+  }
 })
+
+it.each([false, true])(
+  '漏读后从原话补记，跨课程同步 %s，确认整项后撤回只恢复本人指定且仍有效的约定',
+  async (sync) => {
+    const b = await project(owner)
+    b.facts.checkIns = [
+      {
+        id: 'q',
+        matterId: goal,
+        topic: 'progress',
+        stop: 'finished',
+        original: '明天问我进度，做完不用问',
+        start: tomorrow,
+        end: tomorrow + 30,
+      },
+    ]
+    const s = memory(b)
+    const receipt = await say(s, '整个短片全弄好了。', none)
+    expect(receipt.reply).toBe('')
+    const v = (await reviewProjectProgress(s, owner, id, now))!
+    if (sync) await syncCourse(s, now + 1, true)
+    const restored = memory(JSON.parse(JSON.stringify((await s.load(owner)).book)))
+    expect(await confirmProjectProgress(restored, owner, v, 'finished', now + 1)).toBe(true)
+    expect((await restored.load(owner)).book.facts.progress?.[0]?.status).toBe('finished')
+    expect((await restored.load(owner)).book.facts.checkIns).toEqual([])
+    expect(await advance(restored, owner, now + 2, evening)).toEqual([])
+    await receiveByResponsibility(
+      restored,
+      {
+        owner,
+        focus: goal,
+        conversation: 'main',
+        id: 'undo',
+        text: '说错了，还没做完，原来那次也照问。',
+      },
+      evening + 1,
+      async () => ({ scope: 'current', date: false, follow: { kind: 'retract', restore: true } }),
+    )
+    const { facts } = (await restored.load(owner)).book
+    expect(facts.progress).toEqual([])
+    expect(facts.checkIns?.[0]?.id).toBe('q')
+    expect(await advance(restored, owner, evening + 2, tomorrow)).toHaveLength(2)
+  },
+)
 
 it('已发邀请的回复确认整项后不动独立的具体询问，不用旧选择覆盖已交', async () => {
   const b = await project(owner)

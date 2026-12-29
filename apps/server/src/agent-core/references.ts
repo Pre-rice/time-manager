@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import type { Snapshot, State } from './actions'
 import { outstanding, invitationKey, type Invitation } from './commitments'
 import {
@@ -30,6 +31,37 @@ export function references(facts: Snapshot, turn: Statement) {
   const ids = new Set(named.map((m) => m.id))
   if (turn.focus) ids.add(turn.focus)
   return { named, ids }
+}
+
+// 跨版本确认只认原话或焦点唯一指向的项目。保留摘要，避免在每条回执里复制约定和私聊。
+export function projectBasis(facts: Snapshot, turn: Statement) {
+  const { ids } = references(facts, turn)
+  const [goal] = ids
+  if (ids.size !== 1 || !goal) return
+  const invitation = facts.invitations?.find((i) => i.matterId === goal)
+  if (!invitation?.acceptance) return
+  const item = facts.matters.find((m) => m.id === goal)
+  if (!item || item.done || item.submission || item.due !== null) return
+  const basis = [
+    facts.owner,
+    item,
+    invitation,
+    facts.checkIns?.filter((q) => q.matterId === goal) ?? [],
+    facts.progress?.filter((p) => p.matterId === goal) ?? [],
+    facts.limits?.filter((l) => l.key === invitationKey(invitation)) ?? [],
+    facts.timings?.filter((r) => r.goal === goal) ?? [],
+  ]
+  // PostgreSQL 的 jsonb 不保证对象键的顺序。
+  const stable = JSON.stringify(basis, (_, value) =>
+    value && typeof value === 'object' && !Array.isArray(value)
+      ? Object.fromEntries(
+          Object.keys(value)
+            .sort()
+            .map((k) => [k, value[k]]),
+        )
+      : value,
+  )
+  return createHash('sha256').update(stable).digest('hex')
 }
 
 export function candidates({ facts, state }: { facts: Snapshot; state: State }, now: number) {

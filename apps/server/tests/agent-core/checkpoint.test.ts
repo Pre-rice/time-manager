@@ -65,7 +65,7 @@ import { matterId } from '../../src/agent-core/evidence'
 import { scene, stalled, tape, stopped, stop } from './independent'
 
 describe.skipIf(!local)('隔离库的约定、唤醒与回执', () => {
-  it('两端同时按同一句纠正进度，只能选中一种。新进程不会再邀', async () => {
+  it('另一门课同步后两端同时按同一句纠正进度，只能选中一种。新进程不会再邀', async () => {
     const { db, store, name, restart } = await experiment()
     const other = checkpoint(name)
     onTestFinished(() => other.pool.end())
@@ -82,6 +82,9 @@ describe.skipIf(!local)('隔离库的约定、唤醒与回执', () => {
       }),
     )
     const view = (await reviewProjectProgress(other.store, owner, 'p', monday + 2))!
+    await feed(store, task, monday + 2, owner)
+    await feed(store, { ...sample, submitted: true, checked: monday + 2 }, monday + 2, owner)
+    expect(await reviewProjectProgress(other.store, owner, 'p', monday + 3)).toEqual(view)
     const [step, goal] = await Promise.all([
       confirmProjectProgress(store, owner, view, 'step', monday + 3),
       confirmProjectProgress(other.store, owner, view, 'finished', monday + 3),

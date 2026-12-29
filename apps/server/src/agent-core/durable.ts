@@ -33,7 +33,7 @@ import {
   type Preferences,
   type ProgressChoice,
 } from './checkIn'
-import { candidates, references, resolveReference, timingChoice } from './references'
+import { candidates, projectBasis, references, resolveReference, timingChoice } from './references'
 import type { Timing, TimingChange } from './timing'
 import { endOfDay } from './duration'
 import { roleSubject, type VoiceCheck } from './role'
@@ -157,7 +157,12 @@ type Incoming = {
   quoted?: { matterId: string; text: string; choice?: ProgressChoice }
 }
 export type Receipt = Incoming & {
-  projectChoice?: { at: number; choice: 'step' | 'finished' | 'submitted' | 'none' }
+  projectBasis?: string
+  projectChoice?: {
+    at: number
+    version?: number
+    choice: 'step' | 'finished' | 'submitted' | 'none'
+  }
   progressQuestion?: {
     at: number
     subject: NonNullable<Incoming['progressAtArrival']>
@@ -513,7 +518,7 @@ function apply(book: Book, outcome: Outcome, first: Incoming, now: number, matte
     const restore =
       outcome.restore &&
       q &&
-      receipt.version + 1 === facts.version &&
+      (receipt.projectChoice?.version ?? receipt.version) + 1 === facts.version &&
       receipt === book.receipts.at(-1) &&
       !!first.turn.conversation?.trim() &&
       first.turn.conversation === receipt.turn.conversation &&
@@ -1673,6 +1678,14 @@ export async function handleIncoming(
     if (batch) rememberTopics(before, book, batch, topics)
     completeTurn(book, index, receipt)
     schedule(book, now, true)
+    if (
+      receipt.version === book.facts.version &&
+      ((receipt.outcome.kind === 'clarify' && receipt.outcome.project) ||
+        (receipt.outcome.kind === 'none' && !receipt.reply))
+    ) {
+      const basis = projectBasis(book.facts, receipt.turn)
+      if (basis) receipt.projectBasis = basis
+    }
     if (await store.save(owner, revision, book)) return receipt
   }
   throw new Error('记录持续变化，消息仍待判断')
