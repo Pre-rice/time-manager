@@ -140,6 +140,31 @@ function contactSummary(evidence: ContactEvidence | undefined, now: number) {
   }
 }
 
+// 同一进度下，最临期的一份可能没送到，另几份却刚刚到。只汇总已核实的时刻，不传历史正文。
+function otherReminders(
+  positions: number[],
+  evidence: InvitationReview['invitationEvidence'],
+  now: number,
+) {
+  let received = 0,
+    missing = 0,
+    latest = -Infinity
+  for (const position of positions) {
+    const delivery = evidence?.get(position)?.delivery
+    if (delivery?.status === '接收端已接收') {
+      received++
+      latest = Math.max(latest, delivery.at)
+    } else if (delivery?.status === '接收端未接收') missing++
+  }
+  return {
+    份数: positions.length,
+    接收端已接收: received,
+    接收端未接收: missing,
+    未核实: positions.length - received - missing,
+    ...(received > 0 && { 最近接收距今分钟: now - latest }),
+  }
+}
+
 // 即使中间插入多条提醒，仍保留上次主动邀请的时间。不给模型转发步骤、留言或答复正文。
 function previousInvitation(state: State, now: number, decide: InvitationReview) {
   const last = lastProactiveInvitation(state)
@@ -172,7 +197,7 @@ export type DecideFromOptions = (input: {
     本人确认?: string
     直接回复?: string
     催交事项?: { 时限: string; 本人进度: string }
-    同进度另有几份催交未展开?: number
+    同进度未展开的催交?: ReturnType<typeof otherReminders>
     排期提醒对应的最晚起点?: string
   }[]
   上次主动邀请?: NonNullable<ReturnType<typeof previousInvitation>>['summary']
@@ -252,7 +277,7 @@ export async function deliberate(
           position: i + 1,
           contact,
           reminder: undefined,
-          omitted: 0,
+          omitted: [],
         }))
       decision = await choose({
         ...(history && {
@@ -281,7 +306,10 @@ export async function deliberate(
         之前的联系: recent.map(({ contact: c, position, reminder, omitted }) => {
           return {
             时间: time(c.at),
-            ...(omitted && { 同进度另有几份催交未展开: omitted }),
+            ...(invitations &&
+              omitted.length > 0 && {
+                同进度未展开的催交: otherReminders(omitted, decide.invitationEvidence, now),
+              }),
             ...(reminder && {
               催交事项: {
                 时限: time(reminder.due),

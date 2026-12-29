@@ -419,24 +419,24 @@ export function invitationHistory(
   }
   const entry = (position: number) => {
     const contact = contacts[position - 1]!
-    return { position, contact, reminder: reminder(contact, position), omitted: 0 }
+    return { position, contact, reminder: reminder(contact, position), omitted: [] as number[] }
   }
-  // 按自报进度各取最近一批里时限最早的一项。接收和回复只属于选中的这一项。
+  // 各取最近一批里时限最早的一项。其余位置单独汇总，不能用来推断这一项的接收情况。
   const examples = new Map<string, ReturnType<typeof entry>>()
   for (const position of earlier) {
     const row = entry(position)
     if (!row.reminder) continue
     const key = row.reminder.status ?? 'unknown'
     const previous = examples.get(key)
-    if (
-      previous &&
-      (previous.contact.batch !== row.contact.batch || previous.reminder!.due <= row.reminder.due)
-    )
-      previous.omitted++
-    else {
-      if (previous) row.omitted = previous.omitted + 1
+    if (!previous) examples.set(key, row)
+    else if (
+      previous.contact.batch === row.contact.batch &&
+      row.reminder.due < previous.reminder!.due
+    ) {
+      row.omitted = previous.omitted
+      row.omitted.push(previous.position)
       examples.set(key, row)
-    }
+    } else previous.omitted.push(position)
   }
   const extra = [...examples.values()].sort((a, b) => a.position - b.position)
   return { entries: [...extra, ...positions.map(entry)], overdue }
@@ -464,7 +464,7 @@ function reserveInvitations(
     c.startBy,
     c.risks,
     c.subjects.map((s) => [s.id, s.due]),
-    ...(omitted ? [omitted] : []),
+    ...(omitted.length ? [omitted.length] : []),
   ])
   // 上次主动邀请第一次有了直接回复，可以重新考虑。重复回复、接收回执和已读不触发追问。
   // 本人没自报时，平台确认提交也会使原催交失效。同一状态重复自报不重问。
