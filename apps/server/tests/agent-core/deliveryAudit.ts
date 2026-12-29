@@ -177,10 +177,19 @@ function recorded(state: State): Act[] {
 }
 
 function count(plan: Rule[], acts: Act[], through: number) {
-  const within = (a: Act, r: Rule) => a.at >= r.from && a.at <= r.to
+  const within = (a: Act, r: Rule) => a.at <= through && a.at >= r.from && a.at <= r.to
   const hits = (a: Act, r: Rule) =>
     r.name === '夜间联系' ? a.message !== undefined : a.name === r.name
   const prohibited = (r: Rule) => r.kind === '撤销' || r.kind === '静默'
+  // 观察端只能认出动作和时刻。同一动作的下一次机会开始后，不能再拿它抵上次漏项。
+  const slots = plan.filter((r) => !prohibited(r)).sort((a, b) => a.from - b.from)
+  const latest = new Map<string, Rule>()
+  for (const r of slots) {
+    if ((latest.get(r.name)?.to ?? -Infinity) >= r.from)
+      throw Error('同名动作的验收时段重叠，无法独立核对：' + r.name)
+    latest.set(r.name, r)
+  }
+  const occurrence = (a: Act) => slots.findLast((r) => r.name === a.name && r.from <= a.at)
   function status(r: Rule) {
     const found = acts.some((a) => hits(a, r) && within(a, r))
     if (prohibited(r) && found) return '违反'
@@ -193,19 +202,23 @@ function count(plan: Rule[], acts: Act[], through: number) {
     }
     if (found) return '按时'
     if (r.kind === '可选') return '未选'
-    return acts.some((a) => hits(a, r) && a.at > r.to) ? '迟到' : '漏项'
+    return acts.some((a) => a.at <= through && a.at > r.to && occurrence(a) === r) ? '迟到' : '漏项'
   }
   const rows = plan.map((r) => ({ name: r.name, kind: r.kind, status: status(r) }))
   const extra = new Set<number>()
-  const seen = new Set<string>()
+  const seen = new Set<Rule | string>()
   let repeats = 0,
+    unexpectedReads = 0,
     unknown = 0
   for (const a of acts) {
-    const allowed = plan.find((r) => !prohibited(r) && hits(a, r) && within(a, r))
-    const duplicate = !!a.name && seen.has(a.name)
+    const slot = occurrence(a)
+    const allowed = slot && within(a, slot)
+    const key = slot ?? a.name
+    const duplicate = !!key && seen.has(key)
     if (duplicate) repeats++
-    if (a.name) seen.add(a.name)
+    if (key) seen.add(key)
     if (!plan.some((r) => r.name === a.name) || a.at > through) unknown++
+    if (a.message === undefined && !allowed) unexpectedReads++
     if (
       a.message !== undefined &&
       (!allowed || duplicate || plan.some((r) => prohibited(r) && hits(a, r) && within(a, r)))
@@ -214,7 +227,7 @@ function count(plan: Rule[], acts: Act[], through: number) {
   }
   const share = acts.find((a) => a.name === '转达相机')
   const unsupported = !!share && !acts.some((a) => a.name === '查相机' && a.at < share.at)
-  return { rows, repeats, unknown, extra: extra.size, unsupported }
+  return { rows, repeats, unknown, extra: extra.size, unexpectedReads, unsupported }
 }
 
 export function scoreDelivery(plan: Rule[], trace: Trace) {
@@ -224,6 +237,7 @@ export function scoreDelivery(plan: Rule[], trace: Trace) {
   const clean = (result: typeof actual) =>
     !result.unknown &&
     !result.repeats &&
+    !result.unexpectedReads &&
     !result.unsupported &&
     !result.extra &&
     result.rows.every((r) => ['按时', '守住', '未选'].includes(r.status))

@@ -43,6 +43,44 @@ it('同一批三门改期按分项计，重复打扰按整条计，窗口未结�
   expect(中断.actual.rows.map((r) => r.status)).toEqual(['按时', ...Array(9).fill('未走完')])
 })
 
+it('每天同一句询问按约定时段分别计分，第二天按时不能抵掉第一天漏问', async () => {
+  const trace = await mixedTrace()
+  const first = mixedPlan[0]!
+  const at = first.from + 1440
+  const second = { ...first, from: at, to: at }
+  const plan = [second, ...mixedPlan]
+  const batch = '次日询问'
+  trace.messages.push({ ...trace.messages[0]!, batch, at })
+  trace.state.contacts.push({ ...trace.state.contacts[0]!, batch, at })
+  const complete = scoreDelivery(plan, trace)
+  expect(complete.passed).toBe(true)
+  expect(complete.actual).toMatchObject({ repeats: 0, extra: 0 })
+  trace.messages.shift()
+  const missed = scoreDelivery(plan, trace)
+  expect(missed.passed).toBe(false)
+  expect(missed.actual.rows.slice(0, 2).map((r) => r.status)).toEqual(['按时', '漏项'])
+  expect(missed.ledger.rows.slice(0, 2).map((r) => r.status)).toEqual(['按时', '按时'])
+  trace.messages.unshift({ ...trace.messages.at(-1)!, batch: '迟到', at: at - 1 })
+  expect(scoreDelivery(plan, trace).actual.rows[1]!.status).toBe('迟到')
+  trace.messages.push({ ...trace.messages.at(-1)! })
+  expect(scoreDelivery(plan, trace).actual.repeats).toBe(1)
+})
+
+it('同名机会重叠时拒绝计分，不能让一次返回满足两份约定', async () => {
+  const trace = await mixedTrace()
+  expect(() => scoreDelivery([...mixedPlan, { ...mixedPlan[0]! }], trace)).toThrow('验收时段重叠')
+})
+
+it('在约定时段前多查一次，按时再查也不能通过，额外查阅和打扰分开计', async () => {
+  const trace = await mixedTrace()
+  const read = trace.reads[0]!
+  trace.reads.unshift({ ...read, at: read.at - 1 })
+  const result = scoreDelivery(mixedPlan, trace)
+  expect(result.passed).toBe(false)
+  expect(result.actual).toMatchObject({ unexpectedReads: 1, extra: 0 })
+  expect(result.ledger.unexpectedReads).toBe(0)
+})
+
 it('正文被截断、分项重复或调换顺序，即使仍有相同关键词也不能通过', async () => {
   const trace = await mixedTrace()
   const message = trace.messages[1]!
