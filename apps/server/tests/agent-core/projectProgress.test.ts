@@ -280,6 +280,30 @@ it.each([false, true])('已邀 %s，另一门课同步不打断本人对这一�
   expect(facts.progress ?? []).toEqual([])
 })
 
+it('说完才收到同一步的邀请，旧选择失效，重看原话能看到后来那次邀请并补记', async () => {
+  const s = memory(await project(owner))
+  await say(s, '开头三个镜头选好了。', { ...overclaim, unit: 'step' })
+  const shown = (await reviewProjectProgress(s, owner, id, now))!
+  expect(shown.sent).toBe(false)
+  expect(await advance(s, owner, now + 1, evening)).toHaveLength(1)
+  const book = (await s.load(owner)).book
+  const restored = memory(JSON.parse(JSON.stringify(book)))
+  expect(await confirmProjectProgress(restored, owner, shown, 'step', tomorrow)).toBe(false)
+  const reopened = (await reviewProjectProgress(restored, owner, id, tomorrow))!
+  expect(reopened).toEqual({ ...shown, sent: true, laterInvitationAt: evening })
+  expect(await confirmProjectProgress(restored, owner, reopened, 'step', tomorrow)).toBe(true)
+  expect(await reviewCompletedStep(restored, owner, goal, tomorrow)).toMatchObject({
+    step: shown.step,
+    at: tomorrow,
+  })
+  expect((await restored.load(owner)).book.state.contacts).toEqual(book.state.contacts)
+  const old = structuredClone(book)
+  delete old.receipts[0]!.projectBasis
+  expect(await reviewProjectProgress(memory(old), owner, id, tomorrow)).toBeUndefined()
+  delete book.state.contacts[0]!.basis
+  expect(await reviewProjectProgress(memory(book), owner, id, tomorrow)).toBeUndefined()
+})
+
 it('同一项目变更后，旧选择不能覆盖新工作、换约或同名歧义。旧回执仍按整版核对', async () => {
   const b = await project(owner)
   b.facts.checkIns = [

@@ -113,7 +113,19 @@ function view(book: Book, id: string, now: number) {
   const sent = state.contacts.findIndex(
     (c) => c.invitation === i.id && c.subjects.some((s) => s.id === goal),
   )
-  if (sent >= entry.contactCount || (sent < 0 && !candidates(book, now).includes(i))) return
+  if (sent < 0 && !candidates(book, now).includes(i)) return
+  // 不能把发言后的邀请当作当时的上下文。重新打开原话时标明先后，旧选择也就不能直接提交。
+  const later = sent >= entry.contactCount ? state.contacts[sent] : undefined
+  if (
+    later &&
+    (!entry.projectBasis ||
+      later.at < entry.at ||
+      later.at > now ||
+      later.basis?.kind !== 'invitation' ||
+      later.basis.step !== i.step ||
+      later.basis.acceptedAt !== i.acceptance.at)
+  )
+    return
   const prior = facts.checkIns?.find((q) => q.matterId === goal)
   if (prior && !prior.needsTime && prior.end <= now) return
   const previous = facts.progress?.find((p) => p.matterId === goal)
@@ -132,6 +144,7 @@ function view(book: Book, id: string, now: number) {
     step: i.step,
     until: i.until,
     sent: sent >= 0,
+    ...(later && { laterInvitationAt: later.at }),
     options,
     ...(prior && {
       question: prior.original,
