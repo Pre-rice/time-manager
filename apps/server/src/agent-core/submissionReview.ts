@@ -115,10 +115,10 @@ export function submissionRows(
     const title = useList && !changed ? entry.title : (m?.title ?? entry!.title)
     const position = alerts.latest.get(id)
     const contact = position ? state.contacts[position - 1] : undefined
-    // 单独改期或核对要求不算催交，过期后只留登记时间。
+    // 单独改期不算催交。两者都必须对应仍有效的这份作业和时限。
     const match =
       position &&
-      contact?.reminded &&
+      (contact?.reminded || contact?.rescheduled) &&
       contact.at <= now &&
       platform === '未提交' &&
       limit !== null &&
@@ -127,11 +127,12 @@ export function submissionRows(
         ? alerts.match(id, position)
         : undefined
     const recorded =
-      match && (match.item.submission?.alert?.remindAt ?? Infinity) <= match.contact.at
+      match?.contact.reminded &&
+      (match.item.submission?.alert?.remindAt ?? Infinity) <= match.contact.at
         ? match
         : undefined
-    const receipt = recorded && receipts?.get(recorded.position)
-    const replied = !!recorded && alerts.replies.has(recorded.position)
+    const receipt = match && receipts?.get(match.position)
+    const replied = !!match && alerts.replies.has(match.position)
     const reminder = recorded?.current
       ? {
           recordedAt: recorded.contact.at,
@@ -141,15 +142,29 @@ export function submissionRows(
           reference: { owner: facts.owner, focus: id, replyToAlert: recorded.position },
         }
       : undefined
-    // 同一时限已登记过，调度器不会再催。旧约定没有交接凭据时也不能许诺恢复后补发。
-    const previousOnly =
-      recorded &&
-      !recorded.current &&
+    const unresolved =
       (submissionContactAt(facts, id) ?? Infinity) <= now &&
       !receipt?.acknowledged &&
       !replied &&
       receipt?.delivery.status !== '接收端已接收' &&
       report?.status !== 'submitted'
+    // 同一时限已登记过，调度器不会再催。旧约定没有交接凭据时也不能许诺恢复后补发。
+    const previousOnly = recorded && !recorded.current && unresolved
+    // 只把明确在途或已结清未接收的提前改期提到前面。普通回调没有这种证据。
+    const previous = match?.item.submission?.alert?.previous
+    const prior = previous && Math.min(previous.due ?? Infinity, previous.lock ?? Infinity)
+    const changeGap =
+      match?.current &&
+      match.contact.rescheduled &&
+      match.contact.reminded === false &&
+      prior !== undefined &&
+      Number.isFinite(prior) &&
+      limit !== null &&
+      limit < prior &&
+      unresolved &&
+      (receipt?.pending || receipt?.delivery.status === '接收端未接收')
+        ? { previous: prior, delivery: receipt.delivery.status }
+        : undefined
     const hold =
       platform !== '已提交' &&
       (report?.status !== 'submitted' || mismatch) &&
@@ -184,6 +199,7 @@ export function submissionRows(
       ...(report && { reported: { at: report.at, status: report.status } }),
       lastAlertRecordedAt: contact?.at,
       ...(previousOnly && { previousOnly: true }),
+      ...(changeGap && { changeGap }),
       reminder,
     }
   }).sort(
@@ -270,6 +286,7 @@ export async function reviewSubmissions(store: Store, owner: string, now: number
     ...today,
     ...betweenDeadlines,
     ...deliveryGaps,
+    ...rows.filter((r) => r.changeGap),
     ...rows.filter((r) => r.previousOnly || r.hold === '待澄清' || (r.hold && r.evidence.previous)),
   ])
   const missing = new Set(deliveryGaps)
@@ -307,11 +324,19 @@ export async function reviewSubmissions(store: Store, owner: string, now: number
       const limit =
         r.due === null ? '时限待核实' : `${old}${r.deadline}时间为 ${time(r.due)}${later}`
       const deadline =
-        r.hold && r.platform === '未提交' && r.evidence.previous
+        (r.hold || r.changeGap) && r.platform === '未提交' && r.evidence.previous
           ? `「${r.title}」${r.detail}核实时显示未提交。${held}`
           : `「${r.title}」${limit}（${state}）。${held}`
       if (r.previousOnly)
         return deadline + '只有原约定下的提醒记录，未能确认送达。按当前安排不会再催交。'
+      if (r.changeGap) {
+        const delivery =
+          r.changeGap.delivery === '接收端未接收' ? '接收端未收到改期通知' : '改期通知尚未完成交接'
+        const early = r.evidence.previous
+          ? '提交时限提前了'
+          : `提交时限已从 ${time(r.changeGap.previous)} 提前`
+        return deadline + early + '，' + delivery + '。'
+      }
       if (!missing.has(r)) return deadline + reportNote(r)
       const left = r.due! - now
       const remaining = [

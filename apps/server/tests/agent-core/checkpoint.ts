@@ -96,6 +96,7 @@ export function checkpoint(name: string) {
           ...(query && {
             seen: table.seen,
             confirmed: table.confirmed,
+            ...(query.scope === 'submissions' && { outbox: table.outbox }),
             lastReceivedAt: table.lastReceivedAt,
           }),
         })
@@ -108,7 +109,14 @@ export function checkpoint(name: string) {
       const evidence =
         query.scope === 'invitations'
           ? invitationEvidence(state, query.at, confirmed, seen)
-          : contactEvidence(state, query.at, confirmed, seen, latestAlerts(state).values())
+          : contactEvidence(
+              state,
+              query.at,
+              confirmed,
+              seen,
+              latestAlerts(state).values(),
+              row.outbox,
+            )
       return {
         revision,
         book,

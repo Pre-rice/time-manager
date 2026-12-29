@@ -219,6 +219,7 @@ export function contactDelivery(sent: Map<number, number> | undefined, position:
 export type ContactEvidence = {
   delivery: ReturnType<typeof contactDelivery>
   acknowledged: boolean | undefined
+  pending?: true
 }
 
 // 近期联系按分项记接收，按整批记本人确认。最后一次主动邀请可能早于这几条联系。
@@ -245,6 +246,7 @@ export function contactEvidence(
   confirmed: Record<string, Received[]>,
   seen: Record<string, number>,
   positions: Iterable<number>,
+  pending?: Record<string, number>,
 ) {
   const { contacts } = state
   const { groups } = contactBatches(state)
@@ -266,7 +268,11 @@ export function contactEvidence(
         : Number.isSafeInteger(at) && at >= c.at && at <= now
           ? true
           : undefined
-    facts.set(position, { delivery: contactDelivery(batches.get(batch), position), acknowledged })
+    facts.set(position, {
+      delivery: contactDelivery(batches.get(batch), position),
+      acknowledged,
+      ...(pending && Object.hasOwn(pending, batch) && { pending: true }),
+    })
   }
   return facts
 }

@@ -1,11 +1,13 @@
 import { expect, it } from 'vitest'
 import { confirmContact, openContacts } from '../../src/agent-core/contactInbox'
 import { transfer } from '../../src/agent-core/delivery'
+import { reviewSubmissions } from '../../src/agent-core/handoff'
 import { work, workAt } from '../../src/agent-core/worker'
 import { now } from './boundaryDay'
 import { late, tomorrow } from './conditions'
 import { mixedPlan, scoreDelivery, type Rule, type Trace } from './deliveryAudit'
 import { evening } from './direct'
+import { blank, coverage, feed, sample, task } from './evidence'
 import { experiment, local } from './experiment'
 import { owner } from './mixedWeek'
 import { saved } from './recovery'
@@ -86,6 +88,22 @@ it.skipIf(!local).each(['正常', '延迟', '部分接收', '本人确认', '对
       )
     }
     const before = await score(now)
+    const overview = await reviewSubmissions(store, owner, now)
+    expect(overview.today).toEqual([])
+    expect(overview.deliveryGaps).toEqual([])
+    expect(
+      overview.rows
+        .filter((r) => r.changeGap)
+        .map((r) => r.matterId)
+        .sort(),
+    ).toEqual((mode === '正常' ? [] : partial ? [ids[0], ids[2]] : [...ids]).sort())
+    if (mode !== '正常') {
+      expect(overview.text).toContain('改期通知尚未完成交接')
+      expect(overview.text).toContain('12-16 22:00')
+      expect(overview.text).toContain('12-17 18:00')
+      expect(overview.text).not.toMatch(/接收端未收到|催交/)
+      if (partial) expect(overview.text).not.toContain('生态学')
+    }
     expect(before.reception!.rows.map((r) => r.status)).toEqual([
       '按时',
       ...(mode === '延迟' ? ['漏项', '漏项', '漏项'] : ['按时', partial ? '漏项' : '按时', '按时']),
@@ -101,6 +119,9 @@ it.skipIf(!local).each(['正常', '延迟', '部分接收', '本人确认', '对
     }
     minute++
     if (mode !== '正常') await restart(minute, 'reliable')
+    const recovered = await reviewSubmissions(store, owner, minute)
+    expect(recovered.rows.some((r) => r.changeGap)).toBe(false)
+    expect(recovered.text).not.toContain('改期通知')
     await advance(tomorrow + 30)
     expect(decisions).toEqual([late, tomorrow])
     expect((await db.log(owner)).outbox).toEqual({})
@@ -127,5 +148,68 @@ it.skipIf(!local).each(['正常', '延迟', '部分接收', '本人确认', '对
       expect(
         effective.reception!.rows.filter((r) => r.name === ecology.name).map((r) => r.status),
       ).toEqual(mode === '本人确认' ? ['守住'] : ['守住', '按时'])
+  },
+)
+
+it.skipIf(!local)('同批改期明确只有一份未接收，回看只列这份，本人确认后不再突出', async () => {
+  const { db } = await experiment()
+  await db.seed(await saved(await setup()))
+  const store = db.queuedStore
+  await work(store, owner, evening, async () => null)
+  await move(store, now, [0, 1, 2])
+  const message = await work(store, owner, now, async () => null)
+  if (message?.kind !== 'contact') throw Error('没有改期消息')
+  const { batch } = message
+  const d = db.delivery(() => now)
+  const { book, revision } = await store.load(owner)
+  const parts = [2, 4].map((position) => ({
+    position,
+    text: book.state.contacts[position - 1]!.text,
+  }))
+  expect(await d.accept({ owner, batch, parts }, revision, now, [], false)).toBe(true)
+  expect(await d.finish({ owner, batch }, revision, (await db.log(owner)).received[batch]!)).toBe(
+    true,
+  )
+  const view = await reviewSubmissions(store, owner, now)
+  expect(view.text).toContain('生态学 · 观鸟记录')
+  expect(view.text).toContain('接收端未收到改期通知')
+  expect(view.text).not.toMatch(/动物学|建筑史|催交/)
+  expect(view.rows.every((r) => !r.reminder)).toBe(true)
+  expect(await store.load(owner)).toEqual({ book, revision })
+  const page = await openContacts(db.contacts, owner, now)
+  expect(await confirmContact(db.contacts, owner, page.batches[0]!.reference, now)).toBe(now)
+  expect((await reviewSubmissions(store, owner, now)).text).not.toContain('改期通知')
+})
+
+it.skipIf(!local).each(['提前关门', '延后应交', '关门仍晚于应交'])(
+  '改期仍在交接，只有实际可用的时间缩短才提前列出 · %s',
+  async (mode) => {
+    const { db } = await experiment()
+    await db.seed(blank())
+    const store = db.queuedStore
+    await feed(store, { ...coverage, read: null })
+    await feed(store, task)
+    await feed(store, sample)
+    const lock = mode === '提前关门' ? at(3, 16) : at(5, 20)
+    const due = mode === '延后应交' ? at(5, 18) : sample.due
+    await feed(store, { ...sample, checked: now, revision: 2, due, lock }, now)
+    const message = await work(store, owner, now, async () => null)
+    if (message?.kind !== 'contact') throw Error('没有改期消息')
+    expect(message.text).toContain('提交要求有变')
+    const view = await reviewSubmissions(store, owner, now)
+    expect(view.text.includes('期末论文')).toBe(mode === '提前关门')
+    if (mode !== '提前关门') return
+    expect(view.text).toContain('12-16 16:00')
+    expect(view.text).toContain('12-17 18:00')
+    expect(view.text).toContain('12-19 18:00')
+    const expired = await reviewSubmissions(store, owner, lock)
+    expect(expired.text).toContain('核对入口状态')
+    expect(expired.text).not.toContain('改期通知')
+    await transfer(
+      db.delivery(() => lock),
+      message,
+      () => lock,
+    )
+    expect((await db.log(owner)).received).toEqual({})
   },
 )
