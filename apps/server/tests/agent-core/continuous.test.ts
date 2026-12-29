@@ -126,14 +126,20 @@ it('交接索引卡住不耽误到点询问，接收超时后只在下一分钟�
   expect(opts.result).not.toHaveBeenCalled()
 })
 
-it('新交接和旧批次都卡住，其余账号仍按原分钟逐个登记，停机只等待在途任务', async () => {
+async function simultaneous(minutes = 90) {
   const all: Record<string, Store> = {}
   for (let i = 0; i < 8; i++) {
     const id = 'student-' + i
-    all[id] = memory(fresh(id))
+    const book = fresh(id)
+    book.prefs.periods[0]!.end = evening + minutes
+    all[id] = memory(book)
     await receive(all[id], { ...message, owner: id }, monday, async () => accept)
   }
-  const store = accounts(all)
+  return accounts(all)
+}
+
+it('新交接和旧批次都卡住，其余账号仍按原分钟逐个登记，停机只等待在途任务', async () => {
+  const store = await simultaneous()
   at(evening * 60000)
   const opts = options()
   const enqueue = vi.fn(store.save)
@@ -151,7 +157,8 @@ it('新交接和旧批次都卡住，其余账号仍按原分钟逐个登记，�
     },
   })
   await vi.advanceTimersByTimeAsync(500)
-  expect(enqueue.mock.calls.map(([id]) => id).sort()).toEqual(Object.keys(all).sort())
+  expect(enqueue).toHaveBeenCalledTimes(8)
+  expect(new Set(enqueue.mock.calls.map(([id]) => id)).size).toBe(8)
   expect(load).toHaveBeenCalledTimes(2)
   expect(load.mock.calls[0]![0].batch).toBe('prior')
   const done = worker.stop()
@@ -161,6 +168,111 @@ it('新交接和旧批次都卡住，其余账号仍按原分钟逐个登记，�
   expect(opts.failed).toHaveBeenCalledTimes(2)
   expect(opts.result).not.toHaveBeenCalled()
 })
+
+it.each([
+  [0, 1, 0, 0, 8],
+  [0, 1, 2, 30, 0],
+  [45, 2, 2, 30, 0],
+  [45, 3, 2, 30, 6],
+  [45, 3, 3, 30, 0],
+  [45, 3, 2, 6, 8],
+])(
+  '第 %i 秒启动，交接并发 %i，前 %i 人慢 %i 秒，限时内收到 %i 份',
+  async (start, slots, slow, seconds, expected) => {
+    const store = await simultaneous(1)
+    const opts = options()
+    const outbox = new Map<string, Address & { queuedRevision: number }>()
+    const received = new Map<string, Received[]>()
+    const blocked = new Set<string>()
+    const enqueued = new Set<string>()
+    at(evening * 60000 + start * 1000)
+    const worker = startWorker(store, {
+      ...opts,
+      deliveryConcurrency: slots,
+      delivery: {
+        pending: async () => [...outbox.values()],
+        async enqueue(owner, v, book, batch) {
+          if (!(await store.save(owner, v, book))) return false
+          if (Math.floor(Date.now() / 60000) === evening) enqueued.add(owner)
+          outbox.set(owner, { owner, batch, queuedRevision: v + 1 })
+          return true
+        },
+        async load({ owner }) {
+          const row = outbox.get(owner)
+          if (!row) return
+          return {
+            ...(await store.load(owner)),
+            queuedRevision: row.queuedRevision,
+            seen: false,
+            received: received.get(owner) ?? [],
+          }
+        },
+        async accept(packet, _rev, minute, _prior, _optional, signal) {
+          if (blocked.size < slow) blocked.add(packet.owner)
+          if (blocked.has(packet.owner))
+            await new Promise((resolve) => setTimeout(resolve, seconds * 1000))
+          if (signal.aborted || minute !== Math.floor(Date.now() / 60000)) return false
+          const list = received.get(packet.owner) ?? []
+          received.set(packet.owner, [...list, receiptFor(packet, minute)])
+          return true
+        },
+        async finish({ owner }) {
+          return outbox.delete(owner)
+        },
+      },
+    })
+    await vi.advanceTimersByTimeAsync(120000)
+    await worker.stop()
+    expect(enqueued.size).toBe(8)
+    expect(received.size).toBe(expected)
+    for (const [owner, rows] of received)
+      expect(rows).toMatchObject([{ owner, at: evening, positions: [1] }])
+    expect(outbox.size).toBe(0)
+    expect(opts.failed).toHaveBeenCalledTimes(seconds * 1000 >= opts.timeoutMs ? slow : 0)
+    expect(opts.result).not.toHaveBeenCalled()
+  },
+)
+
+it.each([1, 2])(
+  '交接并发 %i，一人积压六批，其他账号不等六次超时，后续扫描也能接住新批次',
+  async (slots) => {
+    at(evening * 60000)
+    const opts = options()
+    const stuck = Array.from({ length: 6 }, (_, i) => ({ owner: 'slow', batch: String(i) }))
+    const waiting = [...stuck, { owner, batch: 'first' }]
+    const started: string[] = []
+    const worker = startWorker(memory(), {
+      ...opts,
+      deliveryConcurrency: slots,
+      delivery: {
+        pending: async () => [...waiting],
+        enqueue: vi.fn(),
+        async load(key) {
+          started.push(key.batch)
+          if (key.owner === 'slow') return new Promise<undefined>(() => {})
+          waiting.splice(
+            waiting.findIndex((item) => item.batch === key.batch),
+            1,
+          )
+          return undefined
+        },
+        accept: vi.fn(),
+        finish: vi.fn(),
+      },
+    })
+    await vi.advanceTimersByTimeAsync(30001)
+    expect(started).toEqual(['0', 'first', '1'])
+    waiting.push({ owner, batch: 'later' })
+    await vi.advanceTimersByTimeAsync(slots === 1 ? 60000 : 30000)
+    expect(started).toContain('later')
+    const stop = worker.stop()
+    await vi.advanceTimersByTimeAsync(opts.timeoutMs)
+    await stop
+    expect(started.filter((x) => /^\d/.test(x))).toEqual(
+      slots === 1 ? ['0', '1', '2', '3'] : ['0', '1', '2'],
+    )
+  },
+)
 
 function accounts(all: Record<string, Store>): Store {
   return {

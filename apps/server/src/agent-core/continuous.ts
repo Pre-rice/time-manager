@@ -8,7 +8,7 @@ type Cancellable<F> = F extends (...args: infer A) => infer R
   ? ((...args: [...A, AbortSignal]) => R) & Pick<F, keyof F>
   : never
 
-type Options = Pick<Runtime, 'concurrency' | 'failed'> & {
+type Options = Pick<Runtime, 'concurrency' | 'deliveryConcurrency' | 'failed'> & {
   result: Cancellable<Runtime['result']>
   scanFailed(scope: 'wake' | 'work' | 'outages' | 'delivery', error: unknown): void
   delivery?: { [K in keyof Delivery]: K extends 'enqueue' ? Delivery[K] : Cancellable<Delivery[K]> }

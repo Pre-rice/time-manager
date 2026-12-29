@@ -1,12 +1,14 @@
 import { expect, it } from 'vitest'
 import { confirmContact, openContacts } from '../../src/agent-core/contactInbox'
 import { transfer } from '../../src/agent-core/delivery'
+import { receive } from '../../src/agent-core/durable'
 import { reviewSubmissions } from '../../src/agent-core/handoff'
+import { runWorker } from '../../src/agent-core/scanner'
 import { work, workAt } from '../../src/agent-core/worker'
 import { now } from './boundaryDay'
 import { late, tomorrow } from './conditions'
 import { mixedPlan, scoreDelivery, type Rule, type Trace } from './deliveryAudit'
-import { evening } from './direct'
+import { accept, evening, fresh, message, monday } from './direct'
 import { blank, coverage, feed, sample, task } from './evidence'
 import { experiment, local } from './experiment'
 import { owner } from './mixedWeek'
@@ -150,6 +152,72 @@ it.skipIf(!local).each(['正常', '延迟', '部分接收', '本人确认', '对
       ).toEqual(mode === '本人确认' ? ['守住'] : ['守住', '按时'])
   },
 )
+
+it.skipIf(!local)('两席交接，前一人积压两批，另一人只剩一分钟。接收后中断再重启', async () => {
+  const { db, restart } = await experiment()
+  const store = db.queuedStore
+  await db.seed(await saved(await setup()))
+  await work(store, owner, evening, async () => null)
+  await move(store, now, [0, 1, 2])
+  await work(store, owner, now, async () => null)
+  const other = 'reader'
+  const book = fresh(other)
+  book.prefs.periods[0]!.end = now + 1
+  await db.seed(book)
+  await receive(store, { ...message, owner: other }, monday, async () => accept)
+  await work(store, other, evening, async () => null)
+  let minute = now
+  const clock = () => minute
+  const channel = db.delivery(clock)
+  const keys = await channel.pending()
+  const slow = keys.filter((k) => k.owner === owner)
+  const fast = keys.find((k) => k.owner === other)!
+  expect(slow).toHaveLength(2)
+  expect(fast).toBeDefined()
+  let release!: () => void
+  const blocked = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  const failures: string[] = []
+  let started = 0
+  await runWorker(db.store, {
+    clock,
+    concurrency: 2,
+    next: async () => false,
+    services: () => ({ ask: async () => null }),
+    result: () => {
+      throw Error('不应交给普通回调')
+    },
+    failed(id, error) {
+      failures.push(String(error))
+      if (id === other) release()
+    },
+    delivery: {
+      ...channel,
+      pending: async () => [...slow, fast],
+      async load(key) {
+        if (key.owner === other) return channel.load(key)
+        // 如果两个位置都被占用，另一人的窗口会在故障恢复前结束。
+        if (++started === 2) {
+          minute = now + 1
+          release()
+        }
+        await blocked
+        throw Error('暂时离线')
+      },
+      async finish() {
+        throw Error('对账中断')
+      },
+    },
+  })
+  expect(failures.sort()).toEqual(['Error: 对账中断', 'Error: 暂时离线', 'Error: 暂时离线'])
+  const { received, confirmed } = await db.log(other)
+  expect(received[fast.batch]).toMatchObject([{ owner: other, at: now, positions: [1] }])
+  expect(confirmed).toEqual({})
+  await restart(now + 1, 'reliable')
+  expect(await db.log(other)).toEqual({ received, confirmed: received, outbox: {} })
+  expect((await db.log(owner)).outbox).toEqual({})
+})
 
 it.skipIf(!local)('同批改期明确只有一份未接收，回看只列这份，本人确认后不再突出', async () => {
   const { db } = await experiment()

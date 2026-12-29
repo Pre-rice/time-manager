@@ -17,47 +17,63 @@ export type Runtime = {
   result(value: Result): unknown
   failed(owner: string, error: unknown, batch?: string): void
   concurrency: number
+  // 新交接与积压各自的上限。可与模型服务分开配置，默认沿用原上限。
+  deliveryConcurrency?: number
 }
 
 // 各类任务独立限流，慢判断不能占用到点约定的执行机会。只保留尚未轮到的账号顺序，
 // 每轮重查索引，绝不沿用上轮的事项、授权或判断。退出时等待已开始的任务。
 export async function runWorker(store: Store, runtime: Runtime) {
-  const { concurrency, delivery } = runtime
+  const { concurrency, delivery, deliveryConcurrency = concurrency } = runtime
   if (!Number.isSafeInteger(concurrency) || concurrency < 1) throw Error('并发数无效')
+  if (!Number.isSafeInteger(deliveryConcurrency) || deliveryConcurrency < 1)
+    throw Error('交接并发数无效')
   const clock = () => runtime.clock()
   let closing = false
   // 交接只排账号与批次，不排正文。新联系和积压各有一组位置，慢接收端不能占用履约位置。
   // 同进程同批次每分钟最多尝试一次。跨进程依赖接收端逐项去重。
   const attempts = new Map<string, number>()
   function transfers() {
-    const queue = new Set<Address>()
-    const active = new Set<Promise<void>>()
-    async function take() {
-      for (const key of queue) {
-        if (runtime.stopped?.()) break
-        queue.delete(key)
-        const id = JSON.stringify([key.owner, key.batch])
-        if (attempts.has(id)) continue
+    // 每个账号最多占一席。处理完一批再排到队尾，积压多的人不能堵住其他账号。
+    const queue = new Map<string, Set<string>>()
+    const ready = new Set<string>()
+    const active = new Map<string, Promise<void>>()
+    function fill() {
+      for (const owner of ready) {
+        if (active.size >= deliveryConcurrency || runtime.stopped?.()) break
+        ready.delete(owner)
+        const batches = queue.get(owner)!
+        const batch = batches.values().next().value!
+        batches.delete(batch)
+        if (!batches.size) queue.delete(owner)
+        const id = JSON.stringify([owner, batch])
+        // 另一队可能已经交接这一批。
+        if (attempts.has(id)) {
+          if (batches.size) ready.add(owner)
+          continue
+        }
         const now = clock()
         attempts.set(id, Infinity)
-        try {
-          await transfer(delivery!, key, clock)
-        } catch (error) {
-          runtime.failed(key.owner, error, key.batch)
-        } finally {
-          attempts.set(id, now)
-        }
+        const task = transfer(delivery!, { owner, batch }, clock)
+          .catch((error) => runtime.failed(owner, error, batch))
+          .finally(() => {
+            attempts.set(id, now)
+            active.delete(owner)
+            if (queue.has(owner)) ready.add(owner)
+            fill()
+          })
+        active.set(owner, task)
       }
     }
     function add(jobs: Address[]) {
-      for (const key of jobs) queue.add(key)
-      while (queue.size && active.size < concurrency && !runtime.stopped?.()) {
-        const task = take().finally(() => {
-          active.delete(task)
-          if (queue.size) add([])
-        })
-        active.add(task)
+      for (const { owner, batch } of jobs) {
+        if (attempts.has(JSON.stringify([owner, batch]))) continue
+        const batches = queue.get(owner) ?? new Set<string>()
+        batches.add(batch)
+        queue.set(owner, batches)
+        if (!active.has(owner)) ready.add(owner)
       }
+      fill()
     }
     return { add, active }
   }
@@ -176,7 +192,7 @@ export async function runWorker(store: Store, runtime: Runtime) {
         checked.clear()
         for (const [key, at] of attempts) if (at < now) attempts.delete(key)
       }
-      if (delivery && !recovering && !backlog.active.size && polled !== now) {
+      if (delivery && !recovering && polled !== now) {
         polled = now
         recovering = recover(delivery).finally(() => {
           recovering = undefined
@@ -207,7 +223,7 @@ export async function runWorker(store: Store, runtime: Runtime) {
       recovering,
     ])
     while (fresh.active.size || backlog.active.size)
-      await Promise.all([...fresh.active, ...backlog.active])
+      await Promise.all([...fresh.active.values(), ...backlog.active.values()])
   }
   if (failure) throw failure.error
 }
