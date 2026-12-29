@@ -43,7 +43,7 @@ const quit = { ...mine, actor: '助理', who: '你', verb: '可以退出', actio
 function model(
   text: string,
   role: unknown,
-  change: '无变更' | '停止' | '只查不说' = '无变更',
+  change: '无变更' | '维持' | '停止' | '只查不说' = '无变更',
 ): Ask {
   return async (_, i) => {
     const d = JSON.parse(i)
@@ -52,12 +52,12 @@ function model(
       return {
         ...(role !== undefined && { role }),
         parts:
-          change === '停止'
+          change === '停止' || change === '维持'
             ? [
                 {
                   quote: text,
                   voice: '本人要求',
-                  action: '停止',
+                  action: change,
                   duration: '持续',
                   scope: [1],
                   except: [],
@@ -78,7 +78,7 @@ function model(
     if (d.在办委托)
       return {
         items: [
-          change === '无变更'
+          change === '无变更' || change === '维持'
             ? { id: 1, quote: text, change: '没有改变' }
             : {
                 id: 1,
@@ -107,6 +107,20 @@ for (const domain of Object.keys(domains) as Domain[]) {
     valid: true,
     contacts: list,
     readings: domain === '查阅' ? list : [],
+  })
+  // 两次理解都只抓住“继续”。检查重启后实际查了什么、联系了谁。
+  it.each([
+    ['。等等，别再' + verb + '了。', true],
+    ['，不用再' + verb + '了。', true],
+    ['。室友说“我不用去了”。', false],
+    ['。室友说“别再' + verb + '了”。', false],
+    ['。室友说“我不用去了”。别再' + verb + '了。', true],
+    ['。', false],
+  ] as const)(domain + '，重申后仍要检查没有重复题名的后文 %s', async (tail, wait) => {
+    const quote = title + '你继续' + verb + tail
+    const role = { ...quit, title, quote, verb: '继续' + verb, action: '重申' }
+    const row = await replay(quote, model(quote, role, '维持'))
+    expect(row).toMatchObject({ ...actions(wait ? other : both), asked: wait })
   })
   it.each([
     ['今天特别顺利，还没想好下次怎么改。', '还没想好', false],
@@ -249,6 +263,29 @@ it('等待本人确认是否停查时，只取消转达不能解除查阅暂缓'
   const read = vi.fn(releaseInfo)
   await wake(restored, owner, release, choose, () => release, undefined, read)
   expect(read.mock.calls.map(([q]) => q.matterId)).toEqual(['camp'])
+})
+
+it('改口与重申冲突只暂缓，重启后本人按刚给的编号确认才继续', async () => {
+  const { store } = await courseStore()
+  const title = domains.提醒[0]
+  const quote = title + '你继续提醒。等等，不用提醒了。'
+  const answer = await receiveByResponsibility(
+    store,
+    say(quote),
+    release - 2,
+    model(quote, { ...quit, title, quote, verb: '继续提醒', action: '重申' }, '维持'),
+  )
+  expect(answer).toMatchObject({ reminderOptions: [{ title: expect.stringContaining(title) }] })
+  const before = await saved(store)
+  expect(before.facts.stoppedSubmissions ?? []).toEqual([])
+  const restart = () => memory(JSON.parse(JSON.stringify(before)))
+  expect(await reschedule(restart())).toEqual([2])
+  const s = restart()
+  const ask = vi.fn(async () => none)
+  const result = await receiveByResponsibility(s, say('1', 'keep'), release - 1, ask)
+  expect(result.reply).toContain('恢复原提醒')
+  expect(ask).not.toHaveBeenCalled()
+  expect(await reschedule(s)).toEqual([1, 2])
 })
 
 it.each(['main', 'another'])(

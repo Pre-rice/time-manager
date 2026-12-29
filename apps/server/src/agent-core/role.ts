@@ -154,9 +154,10 @@ export function conflicts(
   const changes =
     r.speaker === '本人' && r.actor === '助理' && r.time === '现在或以后' && r.action !== '其他'
   if (changes) {
+    // 已核实整句只点名一个对象。后面的改口即使省略题名，也能推翻前面的重申。
     if (r.action === '重申')
       return (
-        (effect !== '重申' && effect !== '照旧') || !!disputedRestriction(text, [title], '照旧')
+        (effect !== '重申' && effect !== '照旧') || !!disputedRestriction(rest, [], '照旧', true)
       )
     const wanted = r.action === '不再联系' && duty === '资料查阅' ? '只停转达' : '停止'
     return effect !== wanted || !!disputedRestriction(text, [title], '变更')
