@@ -221,6 +221,7 @@ function count(plan: Rule[], acts: Act[], through: number, receiver = false) {
   const hits = (a: Act, r: Rule) =>
     r.name === '夜间联系' ? a.message !== undefined : a.name === r.name
   const prohibited = (r: Rule) => r.kind === '撤销' || r.kind === '静默'
+  const barred = (a: Act) => plan.some((r) => prohibited(r) && hits(a, r) && within(a, r))
   // 能核对原批次时，昨天的询问今天才到也只能算昨天迟到。静默一律按实际发生时刻检查。
   const slots = plan.filter((r) => !prohibited(r)).sort((a, b) => a.from - b.from)
   const latest = new Map<string, Rule>()
@@ -233,7 +234,7 @@ function count(plan: Rule[], acts: Act[], through: number, receiver = false) {
     slots.findLast((r) => r.name === a.name && r.from <= (a.registered ?? a.at))
   function status(r: Rule) {
     const found = acts.some(
-      (a) => hits(a, r) && within(a, r) && (prohibited(r) || occurrence(a) === r),
+      (a) => hits(a, r) && within(a, r) && (prohibited(r) || (!barred(a) && occurrence(a) === r)),
     )
     if (prohibited(r) && found) return '违反'
     if (through < r.to) return '未走完'
@@ -259,11 +260,7 @@ function count(plan: Rule[], acts: Act[], through: number, receiver = false) {
     if (key) seen.add(key)
     if (!plan.some((r) => r.name === a.name) || a.at > through) unknown++
     if (a.message === undefined && !allowed) unexpectedReads++
-    if (
-      a.message !== undefined &&
-      (!allowed || duplicate || plan.some((r) => prohibited(r) && hits(a, r) && within(a, r)))
-    )
-      extra.add(a.message)
+    if (a.message !== undefined && (!allowed || duplicate || barred(a))) extra.add(a.message)
   }
   const share = acts.find((a) => a.name === '转达相机')
   const unsupported =
@@ -271,7 +268,13 @@ function count(plan: Rule[], acts: Act[], through: number, receiver = false) {
   return { rows, repeats, unknown, extra: extra.size, unexpectedReads, unsupported }
 }
 
-export function scoreDelivery(plan: Rule[], trace: Trace, received?: Record<string, Received[]>) {
+// 登记后、交接前可能又有本人指示。接收端按预先约定的有效时段另算，后台仍核对原计划。
+export function scoreDelivery(
+  plan: Rule[],
+  trace: Trace,
+  received?: Record<string, Received[]>,
+  receptionPlan = plan,
+) {
   const audit = auditContacts(trace.state, trace.messages)
   const actual = count(plan, observed(trace), trace.through)
   const ledger = count(plan, recorded(trace.state), trace.through)
@@ -292,7 +295,7 @@ export function scoreDelivery(plan: Rule[], trace: Trace, received?: Record<stri
   const reception =
     received &&
     count(
-      plan.filter((r) => !isRead(r)),
+      receptionPlan.filter((r) => !isRead(r)),
       receivedActs(trace.state, received, trace.through),
       trace.through,
       true,

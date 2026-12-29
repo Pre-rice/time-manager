@@ -24,6 +24,17 @@ const plan: Rule[] = [
 it.skipIf(!local).each(['正常', '延迟', '部分接收', '本人确认', '对账中断'])(
   '三天无人回复，后台照办，两晚主动静默，独立核对接收端 · %s',
   async (mode) => {
+    const partial = mode === '部分接收' || mode === '本人确认'
+    // 事先写明新约定。暂停只影响生态学，首分钟必须安静。本人确认后不再补发。
+    const ecology = plan[2]!
+    const authorized: Rule[] = plan.flatMap((r): Rule[] => {
+      if (r !== ecology || !partial) return [r]
+      if (mode === '本人确认') return [{ ...r, kind: '撤销', to: tomorrow + 30 }]
+      return [
+        { ...r, kind: '静默' },
+        { ...r, to: now + 1 },
+      ]
+    })
     const { db, restart } = await experiment()
     await db.seed(await saved(await setup()))
     const store = db.queuedStore
@@ -52,7 +63,7 @@ it.skipIf(!local).each(['正常', '延迟', '部分接收', '本人确认', '对
     await move(store, now, [0, 1, 2])
     await advance(now)
     const key = messages[1]!
-    if (mode === '部分接收' || mode === '本人确认') {
+    if (partial) {
       const { book, revision } = await store.load(owner)
       book.facts.stoppedSubmissions = [{ matterId: ids[1]!, turn: 'pause', until: now + 1 }]
       book.facts.version++
@@ -65,15 +76,15 @@ it.skipIf(!local).each(['正常', '延迟', '部分接收', '本人确认', '对
       await expect(transfer({ ...channel, finish }, key, clock)).rejects.toThrow('对账中断')
     } else if (mode !== '延迟') await transfer(channel, key, clock)
 
-    async function score(through: number) {
+    async function score(through: number, expected = plan) {
       const { received } = await db.log(owner)
       return scoreDelivery(
         plan,
         { state: (await saved(store)).state, messages, reads: [], through },
         received,
+        expected,
       )
     }
-    const partial = mode === '部分接收' || mode === '本人确认'
     const before = await score(now)
     expect(before.reception!.rows.map((r) => r.status)).toEqual([
       '按时',
@@ -108,5 +119,13 @@ it.skipIf(!local).each(['正常', '延迟', '部分接收', '本人确认', '对
       extra: Number(mode === '延迟' || mode === '部分接收'),
     })
     expect(result.passed).toBe(mode === '正常' || mode === '对账中断')
+    const effective = await score(tomorrow + 30, authorized)
+    expect(effective.passed).toBe(mode !== '延迟')
+    expect(effective.ledger).toEqual(result.ledger)
+    expect(effective.actual).toEqual(result.actual)
+    if (partial)
+      expect(
+        effective.reception!.rows.filter((r) => r.name === ecology.name).map((r) => r.status),
+      ).toEqual(mode === '本人确认' ? ['守住'] : ['守住', '按时'])
   },
 )

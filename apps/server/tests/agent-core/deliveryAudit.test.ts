@@ -96,6 +96,20 @@ it('隔天才到的原询问不能顶替今日询问，迟到闯入静默时段�
   expect(received.extra).toBe(1)
 })
 
+it('登记后请稍等一分钟，提前交出不能既违反静默又得按时分', async () => {
+  const trace = await mixedTrace()
+  const first = mixedPlan[0]!
+  const receipt = fixture(trace, [1])
+  const result = scoreDelivery(mixedPlan, trace, { [receipt.batch]: [receipt] }, [
+    { ...first, kind: '静默' },
+    { ...first, to: first.to + 1 },
+    ...mixedPlan.slice(1),
+  ])
+  expect(result.backendPassed).toBe(true)
+  expect(result.reception!.rows.slice(0, 2).map((r) => r.status)).toEqual(['违反', '漏项'])
+  expect(result.reception!.extra).toBe(1)
+})
+
 it('同一批三门改期按分项计，重复打扰按整条计，窗口未结束不算守住', async () => {
   const trials = await deliveryTrials()
   const { 正常, 迟一分钟, 重复整条, 漏生态学, 丢失整条, 中断 } = trials
