@@ -19,7 +19,7 @@ it.each([
   ['daysMixed', 5, 7],
   ['daysInterrupted', 7, 9],
   ['daysRestarted', 5, 7],
-] as const)('连续三天核对实际送达、办理顺序和等待范围 %s', async (group, joint, separate) => {
+] as const)('连续三天核对后台返回、办理顺序和等待范围 %s', async (group, joint, separate) => {
   const rows: object[] = []
   const ask = vi.fn(answer)
   await pairedDays[group](ask, (row) => rows.push(row))

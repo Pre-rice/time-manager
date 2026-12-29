@@ -30,7 +30,7 @@ function show(name: string, result: ReturnType<typeof scoreDelivery>) {
       '重复分项 ' + actual.repeats,
       '额外或错时联系 ' + actual.extra,
       result.match ? '返回与存档相符' : '返回与存档不符',
-      result.passed ? '动作通过' : '动作未通过',
+      result.backendPassed ? '后台动作通过' : '后台动作未通过',
       ...errors.map((r) => r.name + r.status),
     ].join('  '),
   )

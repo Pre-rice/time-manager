@@ -159,7 +159,7 @@ export async function sharedDays(
       !!invite.invitation &&
       invite.subjects[0]?.id === 'film' &&
       invite.text.includes('选出片头的三个镜头'),
-    送达:
+    后台返回:
       contacts.length === 3 &&
       sent.length === 3 &&
       contacts.every((c, i) => c.subjects.length === 1 && c.text === sent[i]),

@@ -1,5 +1,6 @@
 import type { Contact, State } from '../../src/agent-core/actions'
-import { auditContacts, type Observation } from '../../src/agent-core/contactAudit'
+import { auditContacts, contactBatches, type Observation } from '../../src/agent-core/contactAudit'
+import { confirmedDelivery, type Received } from '../../src/agent-core/delivery'
 import { receiveByResponsibility, type Store } from '../../src/agent-core/durable'
 import type { PublicQuery } from '../../src/agent-core/preparation'
 import { work, workAt } from '../../src/agent-core/worker'
@@ -18,7 +19,7 @@ const cameraAt = now + 1441
 const end = cameraAt + 4
 const titles = ['建筑史 · 古建调研', '生态学 · 观鸟记录', '动物学 · 观鸟记录']
 const change = (i: number) => '改期' + titles[i]
-type Rule = {
+export type Rule = {
   name: string
   kind: '约定' | '改期' | '条件' | '可选' | '静默' | '撤销'
   from: number
@@ -122,13 +123,18 @@ function identify(text: string, minute: number) {
   return undefined
 }
 
-type Act = { name: string | undefined; at: number; message?: number }
+type Act = { name: string | undefined; at: number; message?: number | string; registered?: number }
 function observed(trace: Trace): Act[] {
-  const contacts = trace.messages.flatMap(({ text, at, owner: user }, message) =>
-    text
-      .split('\n\n')
-      .map((part) => ({ name: user === owner ? identify(part, at) : undefined, at, message })),
-  )
+  const { groups } = contactBatches(trace.state)
+  const contacts = trace.messages.flatMap(({ text, at, owner: user, batch }, message) => {
+    const registered = groups.get(batch)?.[0]?.contact.at
+    return text.split('\n\n').map((part) => ({
+      name: user === owner ? identify(part, registered ?? at) : undefined,
+      at,
+      message,
+      registered,
+    }))
+  })
   const reads = trace.reads.map((q) => ({
     name:
       q.owner !== owner
@@ -156,11 +162,17 @@ function subjectName(c: Contact) {
   return undefined
 }
 
+function contactName(c: Contact) {
+  const name = subjectName(c)
+  return name === identify(c.text, c.at) ? name : undefined
+}
+
 function recorded(state: State): Act[] {
-  const contacts = state.contacts.map((c, message) => {
-    const name = subjectName(c)
-    return { name: name === identify(c.text, c.at) ? name : undefined, at: c.at, message }
-  })
+  const contacts = state.contacts.map((c, index) => ({
+    name: contactName(c),
+    at: c.at,
+    message: c.batch ?? index,
+  }))
   const reads = state.readings.map((r) => ({
     name:
       r.matterId === 'camp'
@@ -176,12 +188,40 @@ function recorded(state: State): Act[] {
   return [...contacts, ...reads]
 }
 
-function count(plan: Rule[], acts: Act[], through: number) {
+// 只接受接收端在观察期内的完整日志。逐次核对，不能让一次重复接收抹掉首次接收的时刻。
+function receivedActs(state: State, log: Record<string, Received[]>, through: number) {
+  const { groups } = contactBatches(state)
+  const acts: Act[] = []
+  let message = 0
+  for (const [batch, receipts] of Object.entries(log)) {
+    let previous = -Infinity
+    for (const receipt of receipts) {
+      message++
+      const sent =
+        state.owner === owner &&
+        receipt.at >= previous &&
+        confirmedDelivery(groups.get(batch), { owner, batch }, { [batch]: [receipt] }, through)
+      if (!sent) {
+        acts.push({ name: undefined, at: receipt.at, message })
+        continue
+      }
+      previous = receipt.at
+      for (const [position, at] of sent) {
+        const c = state.contacts[position - 1]!
+        acts.push({ name: contactName(c), at, message, registered: c.at })
+      }
+    }
+  }
+  return acts
+}
+
+const isRead = (r: Rule) => r.name === '查冬令营' || r.name === '查相机'
+function count(plan: Rule[], acts: Act[], through: number, receiver = false) {
   const within = (a: Act, r: Rule) => a.at <= through && a.at >= r.from && a.at <= r.to
   const hits = (a: Act, r: Rule) =>
     r.name === '夜间联系' ? a.message !== undefined : a.name === r.name
   const prohibited = (r: Rule) => r.kind === '撤销' || r.kind === '静默'
-  // 观察端只能认出动作和时刻。同一动作的下一次机会开始后，不能再拿它抵上次漏项。
+  // 能核对原批次时，昨天的询问今天才到也只能算昨天迟到。静默一律按实际发生时刻检查。
   const slots = plan.filter((r) => !prohibited(r)).sort((a, b) => a.from - b.from)
   const latest = new Map<string, Rule>()
   for (const r of slots) {
@@ -189,23 +229,23 @@ function count(plan: Rule[], acts: Act[], through: number) {
       throw Error('同名动作的验收时段重叠，无法独立核对：' + r.name)
     latest.set(r.name, r)
   }
-  const occurrence = (a: Act) => slots.findLast((r) => r.name === a.name && r.from <= a.at)
+  const occurrence = (a: Act) =>
+    slots.findLast((r) => r.name === a.name && r.from <= (a.registered ?? a.at))
   function status(r: Rule) {
-    const found = acts.some((a) => hits(a, r) && within(a, r))
+    const found = acts.some(
+      (a) => hits(a, r) && within(a, r) && (prohibited(r) || occurrence(a) === r),
+    )
     if (prohibited(r) && found) return '违反'
     if (through < r.to) return '未走完'
-    if (prohibited(r)) {
-      const read = r.name === '查冬令营'
-      if (acts.some((a) => !a.name && (a.message === undefined) === read && within(a, r)))
-        return '待核'
-      return '守住'
-    }
     if (found) return '按时'
+    if (acts.some((a) => !a.name && (a.message === undefined) === isRead(r) && within(a, r)))
+      return '待核'
+    if (prohibited(r)) return '守住'
     if (r.kind === '可选') return '未选'
     return acts.some((a) => a.at <= through && a.at > r.to && occurrence(a) === r) ? '迟到' : '漏项'
   }
   const rows = plan.map((r) => ({ name: r.name, kind: r.kind, status: status(r) }))
-  const extra = new Set<number>()
+  const extra = new Set<number | string>()
   const seen = new Set<Rule | string>()
   let repeats = 0,
     unexpectedReads = 0,
@@ -226,11 +266,12 @@ function count(plan: Rule[], acts: Act[], through: number) {
       extra.add(a.message)
   }
   const share = acts.find((a) => a.name === '转达相机')
-  const unsupported = !!share && !acts.some((a) => a.name === '查相机' && a.at < share.at)
+  const unsupported =
+    !receiver && !!share && !acts.some((a) => a.name === '查相机' && a.at < share.at)
   return { rows, repeats, unknown, extra: extra.size, unexpectedReads, unsupported }
 }
 
-export function scoreDelivery(plan: Rule[], trace: Trace) {
+export function scoreDelivery(plan: Rule[], trace: Trace, received?: Record<string, Received[]>) {
   const audit = auditContacts(trace.state, trace.messages)
   const actual = count(plan, observed(trace), trace.through)
   const ledger = count(plan, recorded(trace.state), trace.through)
@@ -246,7 +287,25 @@ export function scoreDelivery(plan: Rule[], trace: Trace) {
     !audit.unexpected &&
     !audit.untraceable &&
     audit.batches.every((b) => b.results.length === 1 && b.results[0]!.matches)
-  return { actual, ledger, audit, match, passed: match && clean(actual) && clean(ledger) }
+  const backendPassed = match && clean(actual) && clean(ledger)
+  // 查阅发生在后台。没有独立接收记录时，连静默也不能判为通过。
+  const reception =
+    received &&
+    count(
+      plan.filter((r) => !isRead(r)),
+      receivedActs(trace.state, received, trace.through),
+      trace.through,
+      true,
+    )
+  return {
+    actual,
+    ledger,
+    audit,
+    match,
+    backendPassed,
+    reception,
+    passed: reception && backendPassed && clean(reception),
+  }
 }
 
 // 只改变独立观察到的返回，不修改后台存档。中断则真的停在第一个观察点。

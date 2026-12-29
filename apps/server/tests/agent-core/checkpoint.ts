@@ -249,6 +249,7 @@ export function checkpoint(name: string) {
     pool,
     table,
     store,
+    queuedStore: { ...store, save },
     // 隔离实验中每个账号模拟一个服务。监测端单独写入，不更新收件、工作索引或版本。
     observe: (monitor: RecoveryStatus) =>
       db.update(table).set({ monitor }).where(eq(table.owner, monitor.owner)),
