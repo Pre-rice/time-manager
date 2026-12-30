@@ -5,7 +5,7 @@ import { reminderPrompt, sameContact, type ContactReview, type Target } from './
 import { matterId } from './submission'
 import { boundary } from './openMandates'
 import { matchesPause } from './duration'
-import { disputedRestriction } from './restriction'
+import { disputedRestriction, unexplainedRestriction } from './restriction'
 import { conflicts, roleInstruction, type VoiceCheck } from './role'
 import { combined, matchCurrent, sharedPrompt, type SharedReading } from './sharedReading'
 
@@ -35,6 +35,8 @@ export type ReminderPlan = {
   checkVoice?: VoiceCheck
   shared?: SharedReading
   dayEnd: number
+  // 只保留原话明确点名的其他上下文，不从页面推断未说出口的范围。
+  otherTitles?: string[]
   rest?: string
   // 无字段表示主对话，null 表示有上下文，但不能据此确定清单中的一项。
   focus?: number | null
@@ -88,12 +90,17 @@ export function planReminders(
       ...(task && outside.has(task.title) && { sharedTitle: true as const }),
     }
   })
+  const otherTitles = [
+    book.morning && at < book.morning.until ? '晨报' : undefined,
+    book.facts.matters.find((m) => m.id === context && !m.submission)?.title,
+  ].filter((t): t is string => !!t && t.length >= 2 && turn.text.includes(t))
   const focus = targets.findIndex((t) => t.matterId === context) + 1 || null
   return {
     targets,
     reminderPlan: {
       dayEnd,
       names,
+      ...(otherTitles.length && { otherTitles }),
       ...(context !== undefined && { focus }),
       ...(question && { question }),
     },
@@ -354,6 +361,18 @@ function reconcile(
   const verified = verifyEffects(targets.length, value)
   if (!verified) return
   const uncertain = unresolvedNames(plan, parts)
+  // 两遍都可能把全面静默当闲聊。限制没有可核实的对象时，不能因身处另一事项就放行。
+  // 已点名作业、正在回答追问或打开某份作业时，仍由逐项核对处理省略的称呼。
+  const unexplained =
+    plan.checkVoice === true &&
+    !plan.focus &&
+    !plan.question &&
+    !plan.names?.some((n) => [n.task, n.course].some((name) => name && text.includes(name))) &&
+    parts.some(
+      (p) =>
+        (p.voice === '陈述' || p.voice === '询问') &&
+        unexplainedRestriction(p.quote, plan.otherTitles ?? []),
+    )
   const checks = targets.map((target, i): ContactReview => {
     const base = { ...target, quote: text }
     const check = plan.checkVoice
@@ -372,7 +391,12 @@ function reconcile(
             { reaction, alertReply: !!check.alertReply },
           )
         : disputed(plan, parts, i, decisions[i]!)
-    if (uncertain.has(i) || verified[i] !== decisions[i] || conflict)
+    if (
+      uncertain.has(i) ||
+      verified[i] !== decisions[i] ||
+      conflict ||
+      (unexplained && decisions[i] === '无变更')
+    )
       return { ...base, decision: '等待', clarify: true }
     switch (decisions[i]!) {
       case '无变更':

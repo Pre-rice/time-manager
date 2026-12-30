@@ -6,13 +6,19 @@ import {
   receiveByResponsibility as receive,
   receiveLegacy,
   resume,
+  resumeContacts,
   wakeBatch,
   type Store,
 } from '../../src/agent-core/durable'
 import { changeReminders, inboxStatus } from '../../src/agent-core/handoff'
 import { matterId } from '../../src/agent-core/evidence'
 import { deferFromMorning, setMorning, updateAgenda } from '../../src/agent-core/morning'
-import { work, workAt } from '../../src/agent-core/worker'
+import {
+  ModelUnavailable,
+  recoveriesPerMinute,
+  requestLimit,
+} from '../../src/agent-core/responsibilities'
+import { serviceReady, work, workAt } from '../../src/agent-core/worker'
 import { review } from '../../src/agent-core/review'
 import { fresh, memory, monday } from './direct'
 import { assessment, blank, coverage, feed, sample, task } from './evidence'
@@ -468,6 +474,232 @@ it.each(['短片拍摄用什么镜头？今天都别打扰我。', '短片拍摄
 
 const noChange = { date: false, scope: 'current', follow: { kind: 'none' } }
 const cancelMorning = '今天晨报就不用发了。'
+const last = first + 59
+const lens = '短片拍摄用什么镜头？'
+const stopQuestion = '短片拍摄先别问进度了。'
+const stopPaper = '今天不用提醒我交期末论文。'
+const silence = '今天都不要打扰我。'
+const double = '短片拍摄不用再问了今天也别打扰我。'
+const pairs = [
+  [lens, stopQuestion, true, true],
+  [stopQuestion, lens, true, true],
+  [stopQuestion, stopPaper, true, false],
+  [stopPaper, stopQuestion, true, false],
+  [stopQuestion, cancelMorning, false, true],
+  [cancelMorning, stopQuestion, false, true],
+  [stopQuestion, silence, false, false],
+  [silence, stopQuestion, false, false],
+  [lens, double, false, false],
+  [double, lens, false, false],
+] as const
+
+async function backlog(s: Store, a: string, b: string, remaining = 1) {
+  const unavailable = async () => {
+    throw new ModelUnavailable('flash', 1)
+  }
+  await receive(s, say(a, 'a'), before, unavailable)
+  await receive(s, say(b, 'b'), before, unavailable)
+  await wakeBatch(s, owner, first, down)
+  const { book, revision } = await s.load(owner)
+  book.retryMinutes = Array(recoveriesPerMinute - remaining).fill(last)
+  expect(await s.save(owner, revision, book)).toBe(true)
+  expect(await serviceReady(s, owner, 'flash', 1, last)).toBe(true)
+}
+
+const unchanged = (quote: string) => ({
+  effect: '无变更',
+  quote,
+  other: quote.includes('短片拍摄') ? '短片拍摄' : quote.includes('期末论文') ? '期末论文' : null,
+})
+const judgments = (texts: string[]) => ({
+  rows: texts.map((text, i) => ({ id: i + 1, ...unchanged(text) })),
+})
+// 作业侧另读两遍原话，不能从晨报侧得知结论。
+const assignment = async (_: string, input: string) => {
+  const data = JSON.parse(input)
+  const quote = data.本人原话 ?? data.原话
+  const stop = [stopPaper, silence, double].includes(quote)
+  if (data.提醒清单) return { items: [{ id: 1, effect: stop ? '今天暂停' : '无变更' }] }
+  if (data.约定)
+    return {
+      parts: [
+        stop
+          ? {
+              quote,
+              voice: '本人要求',
+              action: '停止',
+              scope: '全部',
+              except: [],
+              duration: '今天',
+            }
+          : { quote, voice: quote === lens ? '询问' : '其他交代' },
+      ],
+    }
+  if (data.晨报约定) return unchanged(data.本人原话)
+  return noChange
+}
+
+it.skipIf(!local).each(['自动接续', '仅补核论文', '论文也误读'] as const)(
+  '两条积压，晨报只剩最后一次机会。故意把每句都读成照发，九点%s',
+  async (mode) => {
+    const observed = []
+    for (const [a, b, report] of pairs) {
+      const { db } = await experiment()
+      await db.seed(await saved(await waitingMorning()))
+      const s = db.queuedStore
+      await backlog(s, a, b)
+      const model = vi.fn(async (system: string, input: string) => {
+        if (!JSON.parse(input).晨报约定) return assignment(system, input)
+        expect(JSON.parse(input)).toEqual({ 晨报约定: calendarOnly.original, 本人原话: [a, b] })
+        return judgments([a, b])
+      })
+      const recover = () => work(s, owner, last, model, undefined, 'recovery')
+      await Promise.all([recover(), recover()])
+      expect(model).toHaveBeenCalledOnce()
+      const pending = await saved(s)
+      expect(pending.retryMinutes).toHaveLength(recoveriesPerMinute)
+      expect(pending.inbox.map((e) => e.turn.id)).toEqual(['a', 'b'])
+      expect(pending.receipts).toEqual([])
+      expect(pending.inbox.every((e) => !e.alerts)).toBe(true)
+      const morning = await wakeBatch(s, owner, last, noModel)
+      if (morning)
+        await transfer(
+          db.delivery(() => last),
+          morning,
+          () => last,
+        )
+      const after = last + 1
+      const check = vi.fn(async (system: string, input: string) => {
+        if (mode !== '论文也误读') return assignment(system, input)
+        const data = JSON.parse(input)
+        return data.约定
+          ? { parts: [{ quote: data.本人原话, voice: '陈述' }] }
+          : { items: [{ id: 1, effect: '无变更' }] }
+      })
+      if (mode === '自动接续') {
+        for (let i = 0; i < 6 && (workAt(await saved(s)) ?? Infinity) <= after; i++)
+          await work(s, owner, after, check)
+        const done = await saved(s)
+        expect(done.inbox).toEqual([])
+        expect(done.receipts.map((r) => r.turn.id)).toEqual(['a', 'b'])
+        expect(check.mock.calls.filter(([, i]) => JSON.parse(i).晨报约定)).toHaveLength(
+          Number(!report),
+        )
+      } else {
+        for (let i = 0; i < 2; i++) await resumeContacts(s, owner, after, check)
+        expect(check).toHaveBeenCalledTimes(4)
+      }
+      await feed(s, update, update.checked)
+      const paper = await wakeBatch(s, owner, update.checked, down)
+      if (paper)
+        await transfer(
+          db.delivery(() => update.checked),
+          paper,
+          () => update.checked,
+        )
+      const { received, outbox } = await db.log(owner)
+      expect(outbox).toEqual({})
+      const times = Object.values(received)
+        .flat()
+        .map((r) => r.at)
+      expect(times).toHaveLength(Number(!!morning) + Number(!!paper))
+      if (morning) expect(morning.text).toContain('实验课')
+      if (paper) expect(paper.text).toContain('期末论文')
+      observed.push([times.includes(last), times.includes(update.checked)])
+    }
+    // “其他交代”会等待普通对话，四次漏报保留为已知失败。
+    expect(observed).toEqual(pairs.map((p) => [p[2], mode !== '仅补核论文' && p[3]]))
+  },
+  30000,
+)
+
+it.each(['账号额度耗尽', '保留逐项核对', '不同会话', '服务未恢复', '晨报已过窗'])(
+  '不为晨报抢占恢复机会 · %s',
+  async (mode) => {
+    const s = await waitingMorning()
+    await backlog(s, lens, stopQuestion, mode === '账号额度耗尽' ? 0 : 2)
+    const { book, revision } = await s.load(owner)
+    const head = book.inbox[0]!
+    if (mode === '保留逐项核对') head.requests = requestLimit - 2
+    if (mode === '不同会话') head.turn.conversation = '另一段对话'
+    if (mode === '服务未恢复')
+      head.outage = { service: 'flash', epoch: 2, at: last, retryAfter: last + 5 }
+    expect(await s.save(owner, revision, book)).toBe(true)
+    const model = vi.fn(assignment)
+    await work(s, owner, mode === '晨报已过窗' ? last + 1 : last, model)
+    expect(model.mock.calls.some(([, i]) => JSON.parse(i).晨报约定)).toBe(false)
+    expect(model).toHaveBeenCalledTimes(mode === '账号额度耗尽' ? 0 : 2)
+    const latest = await saved(s)
+    expect(latest.inbox[0]?.requests).toBe(head.requests)
+    expect(latest.inbox.every((e) => e.morningAttempt === undefined)).toBe(true)
+  },
+)
+
+it.each(['缺行', '串行', '重号', '跨行借用', '请求中断'] as const)(
+  '晨报核对%s，不允许照发或重复合读',
+  async (mode) => {
+    const s = await waitingMorning()
+    await backlog(s, lens, silence)
+    const answer = judgments([lens, silence])
+    if (mode === '缺行') answer.rows.pop()
+    if (mode === '串行') answer.rows[1]!.quote = lens
+    if (mode === '重号') answer.rows[1]!.id = 1
+    if (mode === '跨行借用') answer.rows[1]!.other = '短片拍摄'
+    await work(s, owner, last, async () => {
+      if (mode === '请求中断') throw new ModelUnavailable('flash', 2, last + 2)
+      return answer
+    })
+    const restart = memory(JSON.parse(JSON.stringify(await saved(s))))
+    const status = await inboxStatus(restart, owner, last)
+    expect(status.reminders?.morning?.awaiting).toEqual(mode === '跨行借用' ? ['b'] : ['a', 'b'])
+    expect(await wakeBatch(restart, owner, last, noModel)).toBeUndefined()
+    await work(restart, owner, last, noModel)
+    expect((await saved(restart)).inbox.map((e) => e.requests)).toEqual([2, 2])
+  },
+)
+
+it.each(['继续', '今天暂停', '换版', '新消息', '正常', '过窗'] as const)(
+  '批读期间%s，重启仍按最新约定和原窗口办理',
+  async (mode) => {
+    const s = await waitingMorning()
+    const pause = mode === '继续' || mode === '正常'
+    const second = pause ? cancelMorning : stopQuestion
+    await backlog(s, lens, second)
+    let now = last
+    await work(
+      s,
+      owner,
+      last,
+      async () => {
+        if (mode === '继续' || mode === '今天暂停') {
+          const current = (await inboxStatus(s, owner, last)).reminders!
+          expect(await changeReminders(s, owner, current, [], last, mode)).toBe(true)
+        }
+        if (mode === '换版') await enable(s, { ...calendarOnly, first: last }, last)
+        if (mode === '新消息') await receive(s, say(silence, 'c'), last, down)
+        if (mode === '过窗') now++
+        const result = judgments([lens, second])
+        if (pause) result.rows[1]!.effect = '今天暂停'
+        return result
+      },
+      () => now,
+    )
+    const restart = memory(JSON.parse(JSON.stringify(await saved(s))))
+    const status = (await inboxStatus(restart, owner, now)).reminders!.morning!
+    expect(status.awaiting).toEqual(mode === '换版' ? ['a', 'b'] : mode === '新消息' ? ['c'] : [])
+    expect(status.paused).toBe(mode === '今天暂停' || mode === '正常')
+    expect(!!(await wakeBatch(restart, owner, now, noModel))).toBe(mode === '继续')
+    if (mode === '正常') {
+      const model = vi.fn(assignment)
+      await resume(restart, owner, last + 1, model)
+      const reply = await resume(restart, owner, last + 1, model)
+      expect(reply?.reply).toContain('今天的晨报已暂停')
+      expect(model.mock.calls.some(([, i]) => JSON.parse(i).晨报约定)).toBe(false)
+      expect((await wakeBatch(restart, owner, at(3, 8), down))?.text).toContain('今日日程')
+    }
+  },
+)
+
 it.each([
   null,
   { effect: '无变更', quote: cancelMorning },

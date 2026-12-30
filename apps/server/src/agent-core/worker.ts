@@ -4,6 +4,7 @@ import type { Lookup } from './inquiry'
 import type { ReadPublic } from './preparation'
 import {
   handleIncoming,
+  recoverMorning,
   read,
   reviewQueued,
   wakeBatch,
@@ -18,6 +19,7 @@ import {
   retryAt,
   suspendedService,
 } from './responsibilities'
+import { morningBatch } from './morning'
 import { inboxStatus } from './handoff'
 
 export type RecoveryStatus = { owner: string; service: string; epoch: number; at: number }
@@ -171,6 +173,11 @@ export async function work(
   if (suspended) {
     entry.outage = suspended
     await store.save(owner, revision, book)
+    return
+  }
+  const group = morningBatch(book, now)
+  if (group) {
+    await recoverMorning(store, book.morning!, group, now, ask, clock)
     return
   }
   // 补核在途时即使前文办完，也留五分钟给当前进程交回结果。

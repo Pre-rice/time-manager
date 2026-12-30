@@ -1,6 +1,15 @@
 import { randomUUID } from 'node:crypto'
 import { deliveryBasis } from './contactAudit'
-import { morningAt, takeMorning, reviewMorning, settleMorning, type Morning } from './morning'
+import {
+  morningAt,
+  morningBatch,
+  readMorningBatch,
+  saveMorningBatch,
+  takeMorning,
+  reviewMorning,
+  settleMorning,
+  type Morning,
+} from './morning'
 import { isDeepStrictEqual } from 'node:util'
 import { pruneProjectReturns, resumeProject, type ProjectReturn } from './projectReturn'
 import type { StepDraft } from './projectSuggestion'
@@ -136,6 +145,8 @@ type Incoming = {
   selectedOption?: true
   legacyContext?: true
   morningRule?: number
+  morningAttempt?: number
+  morningReview?: { rule: number; until?: number }
   impact?: PendingImpact
   replyScope?: ReplyScope
   reviewPreparations?: true
@@ -1205,7 +1216,7 @@ function metered(
   turn: Turn,
   time: () => number,
   ask: Ask,
-  mode: Attempt | 'reviewRecovery' | 'contacts',
+  mode: Attempt | 'reviewRecovery' | 'contacts' | { morning: number },
   claim?: Incoming['recovery'],
   peers: Incoming[] = [],
 ): (system: string | [string, string], input: string, batch?: Incoming[]) => Promise<unknown> {
@@ -1253,7 +1264,15 @@ function metered(
         if (key && entry[key]) delete entry[key].limitedUntil
       }
       // 同一请求只占一次账号额度。逐句登记尝试，退出或结果损坏后逐句恢复，不再合读。
-      if (batch) {
+      if (batch && typeof mode === 'object') {
+        if (book.morning?.rule !== mode.morning) return null
+        const group = morningBatch(book, minute)
+        if (!group || !isDeepStrictEqual(group, batch)) return null
+        for (const member of group) {
+          member.morningAttempt = mode.morning
+          if (member !== entry) member.requests = (member.requests ?? 0) + 1
+        }
+      } else if (batch) {
         if (!isDeepStrictEqual(conversationBatch(book, requestLimit), batch)) return null
         for (const member of book.inbox.slice(0, batch.length)) {
           member.narrative = null
@@ -1274,8 +1293,8 @@ function metered(
       }
       const request = (entry.requests ?? 0) + count
       entry.requests = request
-      // 手动单独补核不能替整句消费服务恢复机会。
-      if (mode !== 'contacts') delete entry.outage
+      // 晨报和手动单独补核不能替整句消费服务恢复机会。
+      if (mode !== 'contacts' && typeof mode === 'string') delete entry.outage
       if (!(await store.save(turn.owner, revision, book))) continue
       try {
         return typeof system === 'string'
@@ -1323,6 +1342,28 @@ function metered(
     }
     throw Error('记录持续变化，未能登记判断次数')
   }
+}
+
+// 按同一版晨报每条最多参加一次合读。中断后仍能按原顺序逐句办理。
+export async function recoverMorning(
+  store: Store,
+  m: Morning,
+  group: Incoming[],
+  now: number,
+  ask: Ask,
+  clock?: () => number,
+) {
+  const time = processingTime(now, clock)
+  const request = metered(store, group[0]!.turn, time, ask, { morning: m.rule })
+  const results = await readMorningBatch(m, group, (s, i) => request(s, i, group))
+  if (!results) return
+  for (let i = 0; i < 3; i++) {
+    const at = time()
+    const { book, revision } = await read(store, m.owner, at)
+    if (!saveMorningBatch(book, at, m.rule, group, results)) return
+    if (await store.save(m.owner, revision, book)) return
+  }
+  throw Error('记录持续变化，晨报仍待核对')
 }
 
 // 每条收件独立核对提醒。只补缺项，落后的并发判断不能改写先保存的证据。
@@ -1710,6 +1751,8 @@ export async function handleIncoming(
     delete receipt.selectedOption
     delete receipt.legacyContext
     delete receipt.morningRule
+    delete receipt.morningAttempt
+    delete receipt.morningReview
     delete receipt.readingAnswer
     delete receipt.preparationDayEnd
     delete receipt.questionOnly
@@ -1725,6 +1768,7 @@ export async function handleIncoming(
     if (receipt.reminderPlan) {
       delete receipt.reminderPlan.checkVoice
       delete receipt.reminderPlan.names
+      delete receipt.reminderPlan.otherTitles
       delete receipt.reminderPlan.shared
     }
     delete receipt.unchanged

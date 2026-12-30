@@ -19,6 +19,28 @@ export function* restrictionClauses(text: string, titles: string[]) {
   yield text.slice(start)
 }
 
+// 只用于质疑“没有改口”。一处点名只能解释同一分句的一项限制。
+export function unexplainedRestriction(text: string, names: string[], protectedName?: string) {
+  for (const clause of restrictionClauses(text, protectedName ? [protectedName] : [])) {
+    if (!disputedRestriction(clause, [], '照旧', true)) continue
+    if (protectedName && clause.includes(protectedName)) return true
+    const named = names.find((name) => name && clause.includes(name))
+    if (!named || multipleRestrictions(clause, named)) return true
+  }
+  return false
+}
+
+// 同一处提及的对象或期限不足以分别说明两次限制。先遮住标题，以免把标题当成要求。
+export function multipleRestrictions(text: string, title: string) {
+  let seen = false
+  for (const { segment } of words.segment(text.replaceAll(title, '〇'))) {
+    if (!limit.test(segment)) continue
+    if (seen) return true
+    seen = true
+  }
+  return false
+}
+
 export function disputedRestriction(
   text: string,
   names: string[],
