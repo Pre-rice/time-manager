@@ -2,7 +2,7 @@ import type { Ask } from '../../src/agent-core/agreements'
 import type { Observation } from '../../src/agent-core/contactAudit'
 import type { State } from '../../src/agent-core/actions'
 import {
-  receive,
+  receiveLegacy as receive,
   receiveByScope,
   receiveTogether,
   receiveByResponsibility,

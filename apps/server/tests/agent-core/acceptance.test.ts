@@ -1,7 +1,7 @@
 import { expect, it, vi } from 'vitest'
 import { startWorker } from '../../src/agent-core/continuous'
 import {
-  receive,
+  receiveLegacy as receive,
   receiveByScope,
   receiveTogether,
   receiveByResponsibility,

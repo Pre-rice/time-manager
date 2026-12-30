@@ -1,5 +1,11 @@
 import type { Ask } from '../../src/agent-core/agreements'
-import { type Book, type Store, receive, wake, wakeAt } from '../../src/agent-core/durable'
+import {
+  type Book,
+  type Store,
+  receiveLegacy as receive,
+  wake,
+  wakeAt,
+} from '../../src/agent-core/durable'
 import { waitingServices, workAt } from '../../src/agent-core/worker'
 import { initial } from '../../src/agent-core/review'
 import { at, week } from './week'

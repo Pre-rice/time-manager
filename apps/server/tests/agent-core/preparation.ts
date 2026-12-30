@@ -1,5 +1,11 @@
 import type { Ask } from '../../src/agent-core/agreements'
-import { receive, wake, wakeAt, type Book, type Store } from '../../src/agent-core/durable'
+import {
+  receiveLegacy as receive,
+  wake,
+  wakeAt,
+  type Book,
+  type Store,
+} from '../../src/agent-core/durable'
 import { confirmPreparation, type ReadPublic } from '../../src/agent-core/preparation'
 import { application, at } from './week'
 import { fresh, memory, monday } from './direct'

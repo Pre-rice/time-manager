@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest'
 import type { Ask } from '../../src/agent-core/agreements'
-import { receive, receiveByScope, wake } from '../../src/agent-core/durable'
+import { receiveLegacy as receive, receiveByScope, wake } from '../../src/agent-core/durable'
 import { matterId } from '../../src/agent-core/evidence'
 import { changeReminders, inboxStatus } from '../../src/agent-core/handoff'
 import { ModelUnavailable } from '../../src/agent-core/responsibilities'

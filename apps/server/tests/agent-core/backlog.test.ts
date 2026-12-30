@@ -1,7 +1,13 @@
 import { expect, it, vi } from 'vitest'
 import { startWorker } from '../../src/agent-core/continuous'
 import type { Ask } from '../../src/agent-core/agreements'
-import { receive, resume, resumeContacts, wake, type Turn } from '../../src/agent-core/durable'
+import {
+  receiveLegacy as receive,
+  resume,
+  resumeContacts,
+  wake,
+  type Turn,
+} from '../../src/agent-core/durable'
 import { matterId } from '../../src/agent-core/evidence'
 import { confirmReminderAcrossMessages, inboxStatus, takeOver } from '../../src/agent-core/handoff'
 import {

@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest'
-import { receive, resume, resumeContacts } from '../../src/agent-core/durable'
+import { receiveLegacy as receive, resume, resumeContacts } from '../../src/agent-core/durable'
 import { inboxStatus } from '../../src/agent-core/handoff'
 import {
   recoveriesPerDay,

@@ -1,6 +1,6 @@
 import type { Ask } from '../../src/agent-core/agreements'
 import { assess } from '../../src/agent-core/availability'
-import { receive, wake, wakeAt, type Store } from '../../src/agent-core/durable'
+import { receiveLegacy as receive, wake, wakeAt, type Store } from '../../src/agent-core/durable'
 import { matterId } from '../../src/agent-core/evidence'
 import { confirmPreparation, type ReadPublic } from '../../src/agent-core/preparation'
 import { memory, monday } from './direct'

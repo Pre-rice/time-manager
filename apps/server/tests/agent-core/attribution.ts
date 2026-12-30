@@ -1,5 +1,5 @@
 import type { Ask } from '../../src/agent-core/agreements'
-import { receive, wake, type Store } from '../../src/agent-core/durable'
+import { receiveLegacy as receive, wake, type Store } from '../../src/agent-core/durable'
 import { at } from './week'
 import { monday, memory } from './direct'
 import { advance } from './conditions'

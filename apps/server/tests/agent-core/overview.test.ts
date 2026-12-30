@@ -2,7 +2,7 @@ import { expect, it, vi } from 'vitest'
 import {
   wake,
   wakeAt,
-  receive,
+  receiveLegacy as receive,
   receiveTogether,
   type Book,
   type Store,

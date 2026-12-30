@@ -1,5 +1,9 @@
 import { expect, it } from 'vitest'
-import { wake, receive, receiveByResponsibility } from '../../src/agent-core/durable'
+import {
+  wake,
+  receiveLegacy as receive,
+  receiveByResponsibility,
+} from '../../src/agent-core/durable'
 import { matterId } from '../../src/agent-core/evidence'
 import { changeReminders, inboxStatus, reviewSubmissions } from '../../src/agent-core/handoff'
 import { scan } from './schoolList'

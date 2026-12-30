@@ -1,5 +1,10 @@
 import { expect, it, vi } from 'vitest'
-import { receive, resume, resumeContacts, wake } from '../../src/agent-core/durable'
+import {
+  receiveLegacy as receive,
+  resume,
+  resumeContacts,
+  wake,
+} from '../../src/agent-core/durable'
 import { matterId } from '../../src/agent-core/evidence'
 import { lab } from './campus'
 import { memory, monday } from './direct'

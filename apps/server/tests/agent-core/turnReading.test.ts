@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest'
 import {
-  receive,
+  receiveLegacy as receive,
   restoreSubmission,
   resume,
   wake,

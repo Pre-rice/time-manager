@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { startWorker } from '../../src/agent-core/continuous'
 import { receiptFor, type Address, type Received } from '../../src/agent-core/delivery'
-import { receive, type Store } from '../../src/agent-core/durable'
+import { receiveLegacy as receive, type Store } from '../../src/agent-core/durable'
 import { ModelUnavailable } from '../../src/agent-core/responsibilities'
 import { work } from '../../src/agent-core/worker'
 import { accept, evening, fresh, memory, message, monday } from './direct'

@@ -10,7 +10,7 @@ import {
 } from '../../src/agent-core/handoff'
 import { scan as scanSchool } from './schoolList'
 import {
-  receive,
+  receiveLegacy as receive,
   receiveByResponsibility,
   receiveConsideringRepeat,
   receiveByScope,

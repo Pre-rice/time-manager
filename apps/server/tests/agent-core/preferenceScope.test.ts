@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest'
 import { answerDiscussion, discuss } from '../../src/agent-core/discussion'
-import { receive, receiveTogether, type Store } from '../../src/agent-core/durable'
+import { receiveLegacy as receive, receiveTogether, type Store } from '../../src/agent-core/durable'
 import { advance, late, project, tomorrow } from './conditions'
 import { evening, memory, monday } from './direct'
 import { coverage, feed, sample, task } from './evidence'

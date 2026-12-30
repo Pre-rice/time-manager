@@ -1,5 +1,5 @@
 import type { Ask } from '../../src/agent-core/agreements'
-import { receive, type Store } from '../../src/agent-core/durable'
+import { receiveLegacy as receive, type Store } from '../../src/agent-core/durable'
 import { memory } from './direct'
 import { feed, sample, task } from './evidence'
 import { owner, replay, school, update } from './mixedWeek'

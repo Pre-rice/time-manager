@@ -1,5 +1,11 @@
 import { answerDiscussion, discuss } from '../../src/agent-core/discussion'
-import { receive, wake, wakeAt, type Book, type Store } from '../../src/agent-core/durable'
+import {
+  receiveLegacy as receive,
+  wake,
+  wakeAt,
+  type Book,
+  type Store,
+} from '../../src/agent-core/durable'
 import type { Ask } from '../../src/agent-core/agreements'
 import type { Invitation } from '../../src/agent-core/commitments'
 import { fresh, monday, memory } from './direct'

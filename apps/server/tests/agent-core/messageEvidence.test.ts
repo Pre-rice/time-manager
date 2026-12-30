@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest'
 import type { Ask } from '../../src/agent-core/agreements'
-import { receive, wake, type Store } from '../../src/agent-core/durable'
+import { receiveLegacy as receive, wake, type Store } from '../../src/agent-core/durable'
 import { conversationBatch } from '../../src/agent-core/messageEvidence'
 import { requestLimit } from '../../src/agent-core/responsibilities'
 import { work } from '../../src/agent-core/worker'

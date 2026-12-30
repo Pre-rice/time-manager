@@ -1,7 +1,7 @@
 import { expect, it, vi } from 'vitest'
 import { invitationCondition } from '../../src/agent-core/commitments'
 import { discuss, answerDiscussion } from '../../src/agent-core/discussion'
-import { receive, resume, wake, type Store } from '../../src/agent-core/durable'
+import { receiveLegacy as receive, resume, wake, type Store } from '../../src/agent-core/durable'
 import {
   editInitiative,
   reviewInitiative,

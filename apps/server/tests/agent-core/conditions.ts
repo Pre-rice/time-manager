@@ -1,6 +1,6 @@
 import type { Ask } from '../../src/agent-core/agreements'
 import type { Invitation } from '../../src/agent-core/commitments'
-import { receive, wake, wakeAt, type Store } from '../../src/agent-core/durable'
+import { receiveLegacy as receive, wake, wakeAt, type Store } from '../../src/agent-core/durable'
 import { discuss, answerDiscussion } from '../../src/agent-core/discussion'
 import { fresh, memory, monday, evening } from './direct'
 import { at } from './week'

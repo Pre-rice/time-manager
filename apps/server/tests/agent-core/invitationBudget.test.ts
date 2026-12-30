@@ -1,5 +1,11 @@
 import { expect, it, vi } from 'vitest'
-import { receive, wake, wakeAt, type Book, type Store } from '../../src/agent-core/durable'
+import {
+  receiveLegacy as receive,
+  wake,
+  wakeAt,
+  type Book,
+  type Store,
+} from '../../src/agent-core/durable'
 import { advance, choose, project, tomorrow } from './conditions'
 import { evening, memory, monday } from './direct'
 import { ordinary } from './overview'

@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest'
-import { receive, wake, type Book, type Store } from '../../src/agent-core/durable'
+import { receiveLegacy as receive, wake, type Book, type Store } from '../../src/agent-core/durable'
 import { inboxStatus, stopPreparation } from '../../src/agent-core/handoff'
 import {
   answerProjectStep,

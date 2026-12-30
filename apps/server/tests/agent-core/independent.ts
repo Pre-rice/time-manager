@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util'
-import { receive, wake, type Store } from '../../src/agent-core/durable'
+import { receiveLegacy as receive, wake, type Store } from '../../src/agent-core/durable'
 import { work, workAt, recoveryPlan } from '../../src/agent-core/worker'
 import { type Ask } from '../../src/agent-core/agreements'
 import { memory, monday, evening, accept, fresh } from './direct'

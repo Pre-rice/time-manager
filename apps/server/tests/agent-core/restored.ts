@@ -1,5 +1,5 @@
 import type { Ask } from '../../src/agent-core/agreements'
-import { receive } from '../../src/agent-core/durable'
+import { receiveLegacy as receive } from '../../src/agent-core/durable'
 import { matterId } from '../../src/agent-core/evidence'
 import { ModelUnavailable } from '../../src/agent-core/responsibilities'
 import { serviceReady, work, workAt } from '../../src/agent-core/worker'

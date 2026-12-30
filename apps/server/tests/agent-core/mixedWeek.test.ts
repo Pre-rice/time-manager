@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest'
 import type { Ask } from '../../src/agent-core/agreements'
-import { receive, resume, wake } from '../../src/agent-core/durable'
+import { receiveLegacy as receive, resume, wake } from '../../src/agent-core/durable'
 import { confirmPreparation } from '../../src/agent-core/preparation'
 import { monday } from './direct'
 import { feed, sample } from './evidence'

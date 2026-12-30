@@ -1,6 +1,11 @@
 import { expect, it, vi } from 'vitest'
 import { confirmReminders, inboxStatus, inboxSummary, takeOver } from '../../src/agent-core/handoff'
-import { receive, receiveByScope, wake, type Store } from '../../src/agent-core/durable'
+import {
+  receiveLegacy as receive,
+  receiveByScope,
+  wake,
+  type Store,
+} from '../../src/agent-core/durable'
 import { work, workAt } from '../../src/agent-core/worker'
 import { memory, monday, evening, message, accept } from './direct'
 import { scene, stalled, stop, tape, request } from './independent'

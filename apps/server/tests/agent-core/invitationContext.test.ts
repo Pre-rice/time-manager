@@ -1,7 +1,12 @@
 import { expect, it, vi } from 'vitest'
 import { settle } from '../../src/agent-core/actions'
 import { review } from '../../src/agent-core/review'
-import { receive, receiveByResponsibility, schedule, wake } from '../../src/agent-core/durable'
+import {
+  receiveLegacy as receive,
+  receiveByResponsibility,
+  schedule,
+  wake,
+} from '../../src/agent-core/durable'
 import { advance, choose, tomorrow } from './conditions'
 import { evening, memory, monday } from './direct'
 import {

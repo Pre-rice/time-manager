@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from 'node:util'
 import type { Ask } from '../../src/agent-core/agreements'
 import {
-  receive,
+  receiveLegacy as receive,
   receiveByScope,
   receiveTogether,
   wake,

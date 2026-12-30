@@ -1,6 +1,6 @@
 import { setImmediate } from 'node:timers/promises'
 import { expect, it, vi } from 'vitest'
-import { deliverDue, receive, type Store } from '../../src/agent-core/durable'
+import { deliverDue, receiveLegacy as receive, type Store } from '../../src/agent-core/durable'
 import { ModelUnavailable } from '../../src/agent-core/responsibilities'
 import { runWorker } from '../../src/agent-core/scanner'
 import { serviceReady, work } from '../../src/agent-core/worker'

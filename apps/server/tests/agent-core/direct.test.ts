@@ -1,5 +1,5 @@
 import { it, expect, vi } from 'vitest'
-import { receive, resume, wake } from '../../src/agent-core/durable'
+import { receiveLegacy as receive, resume, wake } from '../../src/agent-core/durable'
 import { review, settle } from '../../src/agent-core/review'
 import { accept, fresh, memory, message, monday, evening, directRequest } from './direct'
 

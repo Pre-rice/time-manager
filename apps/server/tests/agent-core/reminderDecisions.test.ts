@@ -1,5 +1,11 @@
 import { expect, it } from 'vitest'
-import { receive, receiveByScope, resume, resumeContacts, wake } from '../../src/agent-core/durable'
+import {
+  receiveLegacy as receive,
+  receiveByScope,
+  resume,
+  resumeContacts,
+  wake,
+} from '../../src/agent-core/durable'
 import { matterId } from '../../src/agent-core/evidence'
 import { decideReminders, type ReminderPart } from '../../src/agent-core/reminderDecisions'
 import { courseStore, original, replayOutage } from './restored'

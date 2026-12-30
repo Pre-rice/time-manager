@@ -1,5 +1,10 @@
 import type { Ask } from '../../src/agent-core/agreements'
-import { receive, receiveByScope, type Store, type Turn } from '../../src/agent-core/durable'
+import {
+  receiveLegacy as receive,
+  receiveByScope,
+  type Store,
+  type Turn,
+} from '../../src/agent-core/durable'
 import type { Runtime } from '../../src/agent-core/scanner'
 import { workAt, work, recoveryPlan, serviceReady } from '../../src/agent-core/worker'
 import { ModelUnavailable } from '../../src/agent-core/responsibilities'

@@ -1,5 +1,10 @@
 import { expect, it } from 'vitest'
-import { wake, receive, receiveByResponsibility, type Book } from '../../src/agent-core/durable'
+import {
+  wake,
+  receiveLegacy as receive,
+  receiveByResponsibility,
+  type Book,
+} from '../../src/agent-core/durable'
 import { invitationEvidence, receiptFor } from '../../src/agent-core/delivery'
 import type { DecideFromOptions } from '../../src/agent-core/deliberate'
 import { beforeAlert } from './invitationContext'

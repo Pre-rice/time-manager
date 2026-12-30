@@ -1,5 +1,5 @@
 import { it, expect, vi } from 'vitest'
-import { wake, receive, type Store } from '../../src/agent-core/durable'
+import { wake, receiveLegacy as receive, type Store } from '../../src/agent-core/durable'
 import { matterId, type Query } from '../../src/agent-core/evidence'
 import { observe, type Lookup } from '../../src/agent-core/inquiry'
 import { remainingWork } from '../../src/agent-core/availability'

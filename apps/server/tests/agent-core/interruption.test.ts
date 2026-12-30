@@ -1,5 +1,11 @@
 import { expect, it, vi } from 'vitest'
-import { receive, restoreSubmission, resume, wake, type Store } from '../../src/agent-core/durable'
+import {
+  receiveLegacy as receive,
+  restoreSubmission,
+  resume,
+  wake,
+  type Store,
+} from '../../src/agent-core/durable'
 import type { Ask } from '../../src/agent-core/agreements'
 import { assess } from '../../src/agent-core/availability'
 import { confirmPreparation } from '../../src/agent-core/preparation'

@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest'
-import { receive, resume, wakeAt } from '../../src/agent-core/durable'
+import { receiveLegacy as receive, resume, wakeAt } from '../../src/agent-core/durable'
 import { confirmPreparation } from '../../src/agent-core/preparation'
 import { memory, monday } from './direct'
 import { owner, school, update, replay } from './mixedWeek'

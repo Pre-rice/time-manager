@@ -1,5 +1,5 @@
 import type { Ask } from '../../src/agent-core/agreements'
-import { receive } from '../../src/agent-core/durable'
+import { receiveLegacy as receive } from '../../src/agent-core/durable'
 import { answerDiscussion, discuss } from '../../src/agent-core/discussion'
 import { advance } from './conditions'
 import { fresh, memory } from './direct'

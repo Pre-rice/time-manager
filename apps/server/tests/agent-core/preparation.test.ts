@@ -1,7 +1,13 @@
 import { expect, it, vi } from 'vitest'
 import { blocked } from '../../src/agent-core/actions'
 import { inboxStatus } from '../../src/agent-core/handoff'
-import { receive, wake, wakeAt, type Book, type Store } from '../../src/agent-core/durable'
+import {
+  receiveLegacy as receive,
+  wake,
+  wakeAt,
+  type Book,
+  type Store,
+} from '../../src/agent-core/durable'
 import type { Ask } from '../../src/agent-core/agreements'
 import type { ReadPublic } from '../../src/agent-core/preparation'
 import { memory, monday } from './direct'

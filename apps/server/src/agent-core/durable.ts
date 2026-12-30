@@ -1423,11 +1423,12 @@ export async function reviewQueued(
 }
 
 // 新旧实验共用收件、恢复和履约。协议由入口选定，随收件保存，重试和模型都不能切换。
-export const receive = receiveUsing('legacy')
+// 旧协议仅供复现实验。缺少收件依据的旧存档不能按旧话题放行。
+export const receiveLegacy = receiveUsing('legacy')
 export const receiveByScope = receiveUsing('scope')
 export const receiveTogether = receiveUsing('together')
 export const receiveByResponsibility = receiveUsing('roles')
-// 单独试验同一次阅读能否避免重复邀请。默认入口不据此改变联系。
+// 单独试验同一次阅读能否避免重复邀请。其余入口不据此改变联系。
 export const receiveConsideringRepeat = receiveUsing('roles', true)
 
 function receiveUsing(protocol: Protocol, checkRepeat = false) {
@@ -1985,7 +1986,8 @@ export async function resume(
 ) {
   const { book } = await read(store, owner, now)
   const next = book.inbox[0]
-  return next ? receive(store, next.turn, now, ask, clock) : undefined
+  // 只恢复已保存的收件，不用今天的入口替旧消息重新选择协议。
+  return next ? handleIncoming(store, book, next.turn, now, ask, 'retry', clock) : undefined
 }
 
 // 一般回顾和专项约定都能唤醒。偏好文字本身不授予联系权限。

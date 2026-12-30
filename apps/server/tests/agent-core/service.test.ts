@@ -1,7 +1,7 @@
 import { expect, it, vi } from 'vitest'
 import type { Ask } from '../../src/agent-core/agreements'
 import { pollOutages } from '../../src/agent-core/continuous'
-import { receive, resume, type Store } from '../../src/agent-core/durable'
+import { receiveLegacy as receive, resume, type Store } from '../../src/agent-core/durable'
 import { confirmReminders, inboxStatus } from '../../src/agent-core/handoff'
 import {
   ModelUnavailable,

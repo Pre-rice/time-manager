@@ -1,5 +1,11 @@
 import type { Ask } from '../../src/agent-core/agreements'
-import { receive, resume, resumeContacts, wake, type Store } from '../../src/agent-core/durable'
+import {
+  receiveLegacy as receive,
+  resume,
+  resumeContacts,
+  wake,
+  type Store,
+} from '../../src/agent-core/durable'
 import { matterId } from '../../src/agent-core/evidence'
 import { lab } from './campus'
 import { memory, monday } from './direct'

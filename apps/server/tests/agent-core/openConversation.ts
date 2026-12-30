@@ -1,5 +1,5 @@
 import type { Ask } from '../../src/agent-core/agreements'
-import { receive } from '../../src/agent-core/durable'
+import { receiveLegacy as receive } from '../../src/agent-core/durable'
 import { confirmPreparation } from '../../src/agent-core/preparation'
 import { evening, memory, monday } from './direct'
 import { feed } from './evidence'

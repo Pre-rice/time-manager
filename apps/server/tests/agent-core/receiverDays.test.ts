@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest'
 import { confirmContact, openContacts } from '../../src/agent-core/contactInbox'
 import { transfer } from '../../src/agent-core/delivery'
-import { receive } from '../../src/agent-core/durable'
+import { receiveLegacy as receive } from '../../src/agent-core/durable'
 import { reviewSubmissions } from '../../src/agent-core/handoff'
 import { runWorker } from '../../src/agent-core/scanner'
 import { work, workAt } from '../../src/agent-core/worker'

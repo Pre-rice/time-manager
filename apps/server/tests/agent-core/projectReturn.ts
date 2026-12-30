@@ -1,4 +1,4 @@
-import { receive, type Store } from '../../src/agent-core/durable'
+import { receiveLegacy as receive, type Store } from '../../src/agent-core/durable'
 import { confirmPreparation, type ReadPublic } from '../../src/agent-core/preparation'
 import { answerProjectStep, offerProjectStep } from '../../src/agent-core/projectDiscussion'
 import { memory, monday } from './direct'

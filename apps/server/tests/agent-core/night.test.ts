@@ -1,7 +1,7 @@
 import { expect, it, vi } from 'vitest'
 import { outstanding } from '../../src/agent-core/commitments'
 import { remainingWork } from '../../src/agent-core/availability'
-import { receive, resume, wake, wakeAt } from '../../src/agent-core/durable'
+import { receiveLegacy as receive, resume, wake, wakeAt } from '../../src/agent-core/durable'
 import { initial, review, settle } from '../../src/agent-core/review'
 import { memory } from './direct'
 import { at } from './week'
