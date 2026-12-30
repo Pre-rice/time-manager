@@ -5,7 +5,14 @@ import { reminderPrompt, sameContact, type ContactReview, type Target } from './
 import { matterId } from './submission'
 import { boundary } from './openMandates'
 import { matchesPause } from './duration'
-import { disputedRestriction, unexplainedRestriction } from './restriction'
+import {
+  disputedRestriction,
+  otherContact,
+  restrictionClauses,
+  unexplainedRestriction,
+} from './restriction'
+import { confirmsProgress, indirectReport, possibleSubmissionReport } from './checkIn'
+import { simpleControl } from './turnReading'
 import { conflicts, roleInstruction, type VoiceCheck } from './role'
 import { combined, matchCurrent, sharedPrompt, type SharedReading } from './sharedReading'
 
@@ -92,7 +99,9 @@ export function planReminders(
   })
   const otherTitles = [
     book.morning && at < book.morning.until ? '晨报' : undefined,
-    book.facts.matters.find((m) => m.id === context && !m.submission)?.title,
+    ...book.facts.matters
+      .filter((m) => !m.submission && (context === undefined || m.id === context))
+      .map((m) => m.title),
   ].filter((t): t is string => !!t && t.length >= 2 && turn.text.includes(t))
   const focus = targets.findIndex((t) => t.matterId === context) + 1 || null
   return {
@@ -339,11 +348,89 @@ function disputed(plan: ReminderPlan, parts: ReminderPart[], i: number, decision
   })
 }
 
+function namedReport(text: string, title: string, task: string) {
+  return [title, task].some(
+    (name) =>
+      name && text.trimStart().startsWith(name) && confirmsProgress(text, name, 'submitted'),
+  )
+}
+
+// 普通对话漏办了点名的已交自报时，不能让临时等待随队列一起消失。
+// 按收件时的名称逐项核对，不替本人写进度，也不把已记下的自报当成提醒改约。
+export function missedReport(book: Book, entry: Book['inbox'][number], check: ContactReview) {
+  const { turn, reminderPlan: plan, targets } = entry
+  if (
+    !plan?.checkVoice ||
+    check.decision !== '等待' ||
+    check.clarify ||
+    indirectReport.test(turn.text)
+  )
+    return false
+  const index = targets?.findIndex((t) => sameContact(t, check)) ?? -1
+  const task = plan.names?.[index]?.task
+  if (
+    !task ||
+    book.facts.progress?.some((p) => p.matterId === check.matterId && p.status === 'submitted')
+  )
+    return false
+  return turn.text.split(boundary).some((part) => namedReport(part, check.title, task))
+}
+
+// 区分三件事。约定是否改变由两次判断核对。另有交代只需要等它办完。
+// 原话有无法解释的联系限制，则对话办完后仍须问清。共用判断须先核实整段余文。
+function pendingImpact(
+  targets: Target[],
+  plan: ReminderPlan,
+  text: string,
+  parts: ReminderPart[],
+  shared?: SharedReading,
+) {
+  if (shared?.proposal || shared?.disputedProgress) {
+    const progress =
+      shared.subject.kind === 'progress' && shared.proposal?.kind !== 'none'
+        ? (shared.subject.adjacent ?? plan.focus)
+        : null
+    return { waits: (id: number) => id === progress, unexplained: false }
+  }
+  // 完整自报能定位一组同名候选。夹带其他要求时，不能只拿其中一句排除其他作业。
+  const { names } = plan
+  if (plan.checkVoice && !plan.focus && !plan.question && names?.length === targets.length) {
+    const reports = targets.map((t, i) => namedReport(text, t.title, names[i]!.task))
+    if (reports.some(Boolean)) return { waits: (id: number) => reports[id - 1], unexplained: false }
+  }
+  const named = (names ?? [])
+    .flatMap((n) => [n.task, n.course])
+    .filter((n) => n && text.includes(n))
+  const other = plan.otherTitles ?? []
+  const pending =
+    parts.some((p) => p.voice === '其他交代') ||
+    (!!plan.checkVoice && possibleSubmissionReport(text))
+  if (!plan.checkVoice || plan.focus || plan.question)
+    return { waits: () => pending, unexplained: false }
+  if (!named.length && otherContact(text, other) === '完整')
+    return { waits: () => false, unexplained: false }
+  // 点名后省略称呼的单项操作仍由逐项核对。不能借前面的题名解释另一句全面静默。
+  const unexplained = named.length
+    ? [...restrictionClauses(text, named)].some(
+        (clause) =>
+          !named.some((n) => clause.includes(n)) &&
+          !simpleControl.test(clause.trim()) &&
+          unexplainedRestriction(clause, other),
+      )
+    : parts.some(
+        (p) =>
+          (p.voice === '陈述' || p.voice === '询问' || p.voice === '其他交代') &&
+          unexplainedRestriction(p.quote, other),
+      )
+  return { waits: () => pending, unexplained }
+}
+
 function reconcile(
   targets: Target[],
   plan: ReminderPlan,
   reading: NonNullable<ReturnType<typeof parse>>,
   value: unknown,
+  shared?: SharedReading,
 ) {
   const { decisions, rest, parts, text } = reading
   let reaction: unknown
@@ -361,18 +448,7 @@ function reconcile(
   const verified = verifyEffects(targets.length, value)
   if (!verified) return
   const uncertain = unresolvedNames(plan, parts)
-  // 两遍都可能把全面静默当闲聊。限制没有可核实的对象时，不能因身处另一事项就放行。
-  // 已点名作业、正在回答追问或打开某份作业时，仍由逐项核对处理省略的称呼。
-  const unexplained =
-    plan.checkVoice === true &&
-    !plan.focus &&
-    !plan.question &&
-    !plan.names?.some((n) => [n.task, n.course].some((name) => name && text.includes(name))) &&
-    parts.some(
-      (p) =>
-        (p.voice === '陈述' || p.voice === '询问') &&
-        unexplainedRestriction(p.quote, plan.otherTitles ?? []),
-    )
+  const { waits, unexplained } = pendingImpact(targets, plan, text, parts, shared)
   const checks = targets.map((target, i): ContactReview => {
     const base = { ...target, quote: text }
     const check = plan.checkVoice
@@ -400,8 +476,7 @@ function reconcile(
       return { ...base, decision: '等待', clarify: true }
     switch (decisions[i]!) {
       case '无变更':
-        // 自报提交等还需交给普通对话办理，处理期间不能抢先催交。
-        return { ...base, decision: parts.some((p) => p.voice === '其他交代') ? '等待' : '照旧' }
+        return { ...base, decision: waits(i + 1) ? '等待' : '照旧' }
       case '维持':
         return { ...base, decision: '照旧', restatement: true }
       case '停止':
@@ -489,19 +564,12 @@ export async function readReminderDecision(
     原话: text,
     提醒清单: titles,
   })
-  const review = reconcile(targets, plan, reading, second?.reminders)
-  if (!shared || !review) return review
+  if (!shared) return reconcile(targets, plan, reading, second?.reminders)
   if (!first?.current || !second?.current) return
   const result = matchCurrent(plan, reading.parts, reading.rest, first.current, second.current)
   if (!result) return
-  // 已核实余文只涉及当前事项。按序写进度之前仍要暂缓这一份，其他项遵守各自的复核。
-  if (result.proposal || result.disputedProgress) {
-    const progress =
-      result.subject.kind === 'progress' ? (result.subject.adjacent ?? plan.focus) : null
-    for (const [i, check] of review.checks.entries())
-      if (check.decision === '等待' && !check.clarify && i + 1 !== progress) check.decision = '照旧'
-  }
-  return { ...review, shared: result }
+  const review = reconcile(targets, plan, reading, second.reminders, result)
+  return review && { ...review, shared: result }
 }
 
 // 恢复时共用传输和提醒名单。两轮都要能用编号和完整原文定位，不能串到相邻的消息。

@@ -230,6 +230,19 @@ const none = { kind: 'none', reply: '' } as const
 export const indirectReport = /[“”‘’「」"『』？?]|(?:说|表示|告诉我)[，,:：]?\s*(?:已|我|他|她)/
 export const deniesSubmission = /(?:没(?:有)?|未)(?:提|上)?交/
 
+// 用同一份自报语法做两种核对。原话中可能提到提交就先等，写入进度则必须核实整句。
+const submissionClaim = /(刚刚?|刚才|已经|已)?(?:提|上)?交(完|好|成功|过)?([了啦])?/
+function submitted(match: RegExpExecArray) {
+  return !!(match[1] || match[2] === '成功' || match[3])
+}
+
+export function possibleSubmissionReport(text: string) {
+  if (deniesSubmission.test(text)) return true
+  for (const match of text.matchAll(new RegExp(submissionClaim, 'g')))
+    if (submitted(match)) return true
+  return false
+}
+
 // 做完能放行后续邀请，已交还会停止催交。只核对模型提议的状态与完整自报，不从中截词执行。
 export function confirmsProgress(text: string, title: string, status: 'finished' | 'submitted') {
   const statement = text
@@ -239,8 +252,8 @@ export function confirmsProgress(text: string, title: string, status: 'finished'
   const rest = statement.startsWith(title) ? statement.slice(title.length).trimStart() : statement
   const claim = rest.replace(/^(?:这份|这篇)?我?/, '')
   if (status === 'submitted') {
-    const submitted = /^(刚刚?|刚才|已经|已)?(?:提|上)?交(完|好|成功|过)?([了啦])?$/.exec(claim)
-    return !!submitted && !!(submitted[1] || submitted[2] === '成功' || submitted[3])
+    const match = submissionClaim.exec(claim)
+    return !!match && match[0] === claim && submitted(match)
   }
   const work = claim.replace(
     /[，,]?\s*(?:但|但是)?(?:还没(?:有)?|没(?:有)?|尚未|未)(?:提|上)?交$/,

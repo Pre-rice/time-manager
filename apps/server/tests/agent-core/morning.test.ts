@@ -458,19 +458,20 @@ it.skipIf(!local).each([
   }
 })
 
-it.each(['短片拍摄用什么镜头？今天都别打扰我。', '短片拍摄先别问进度了。今天都不要打扰我。'])(
-  '模型不能借另一个真实事项解释后面的静默 · %s',
-  async (text) => {
-    const { store } = together()
-    await enable(store, calendarOnly)
-    await refresh(store)
-    await receive(store, say(text), before, async (_, input) =>
-      JSON.parse(input).晨报约定 ? { effect: '无变更', quote: text, other: '短片拍摄' } : noChange,
-    )
-    expect((await saved(store)).morning?.unresolved).toEqual(['message'])
-    expect(await wakeBatch(store, owner, first, down)).toBeUndefined()
-  },
-)
+it.each([
+  '短片拍摄结束后今天别打扰我。',
+  '短片拍摄用什么镜头？今天都别打扰我。',
+  '短片拍摄先别问进度了。今天都不要打扰我。',
+])('模型不能借另一个真实事项解释后面的静默 · %s', async (text) => {
+  const { store } = together()
+  await enable(store, calendarOnly)
+  await refresh(store)
+  await receive(store, say(text), before, async (_, input) =>
+    JSON.parse(input).晨报约定 ? { effect: '无变更', quote: text, other: '短片拍摄' } : noChange,
+  )
+  expect((await saved(store)).morning?.unresolved).toEqual(['message'])
+  expect(await wakeBatch(store, owner, first, down)).toBeUndefined()
+})
 
 const noChange = { date: false, scope: 'current', follow: { kind: 'none' } }
 const cancelMorning = '今天晨报就不用发了。'
@@ -607,11 +608,208 @@ it.skipIf(!local).each(['自动接续', '仅补核论文', '论文也误读'] as
       if (paper) expect(paper.text).toContain('期末论文')
       observed.push([times.includes(last), times.includes(update.checked)])
     }
-    // “其他交代”会等待普通对话，四次漏报保留为已知失败。
-    expect(observed).toEqual(pairs.map((p) => [p[2], mode !== '仅补核论文' && p[3]]))
+    expect(observed).toEqual(pairs.map((p) => [p[2], p[3]]))
   },
   30000,
 )
+
+// 到点的是提前催交，没有改期。两遍都答“无变更”，不能用这个结论替代进度核对。
+const due = at(2, 10)
+async function duePaper(second?: string) {
+  const b = await saved(together().store)
+  b.facts.followUps = []
+  b.facts.wishes = []
+  const store = memory(b)
+  await feed(store, task)
+  await feed(store, sample)
+  if (second) {
+    const other = {
+      ...task,
+      title: second,
+      assignmentId: '另一份',
+      exam: { ...task.exam, examId: '另一门' },
+    }
+    await feed(store, other)
+    await feed(store, { ...sample, assignmentId: other.assignmentId })
+  }
+  await feed(store, {
+    ...coverage,
+    warn: null,
+    reminder: { original: '提前56小时提醒我交论文', lead: sample.due - due },
+  })
+  return store
+}
+
+const reportPaper = '期末论文我已经交了。'
+const retractPaper = '刚才说错了，还没交。'
+const afterShoot = '短片拍摄结束后今天别打扰我。'
+const broad = '期末论文我还在写，今天都别打扰我。'
+const whileWaiting = [
+  [stopQuestion, true],
+  ['短片拍摄下周再商量。', false, true],
+  [reportPaper, false],
+  [retractPaper, false],
+  [reportPaper + stopQuestion, false],
+  [stopQuestion + retractPaper, false],
+  [afterShoot, false],
+  [broad, false],
+] as const
+
+it.skipIf(!local).each(['其他交代', '陈述'])(
+  '在短片话题里说话，统一读成%s，整句没办完时到点催交',
+  async (voice) => {
+    for (const [text, other, statement = other] of whileWaiting) {
+      const { db } = await experiment()
+      await db.seed(await saved(await duePaper()))
+      const s = db.queuedStore
+      await receive(s, say(text), before, down)
+      await resumeContacts(s, owner, last, async (_, input) =>
+        JSON.parse(input).约定
+          ? { parts: [{ quote: text, voice }] }
+          : { items: [{ id: 1, effect: '无变更' }] },
+      )
+      const pending = await saved(s)
+      expect(pending.inbox[0]?.alerts, text).toHaveLength(1)
+      expect(pending.receipts, text).toEqual([])
+      const batch = await wakeBatch(s, owner, due, noModel)
+      if (batch) {
+        expect(batch.text).toContain('期末论文')
+        await transfer(
+          db.delivery(() => due),
+          batch,
+          () => due,
+        )
+      }
+      const received = Object.values((await db.log(owner)).received).flat()
+      const expected = voice === '其他交代' ? other : statement
+      expect(
+        received.map((r) => r.at),
+        text,
+      ).toEqual(expected ? [due] : [])
+    }
+  },
+  30000,
+)
+
+it.each([reportPaper, reportPaper + stopQuestion, afterShoot, broad])(
+  '普通对话漏读，重启后仍有明确的待确认记录 · %s',
+  async (text) => {
+    const s = await duePaper(text.startsWith(reportPaper) ? task.title : '随堂练习')
+    await receive(s, say(text), before, down)
+    const result = await resume(s, owner, last, async (_, input) => {
+      const data = JSON.parse(input)
+      if (data.约定) return { parts: [{ quote: text, voice: '其他交代' }] }
+      if (data.提醒清单) return { items: [1, 2].map((id) => ({ id, effect: '无变更' })) }
+      return noChange
+    })
+    const b = await saved(s)
+    expect(b.inbox).toEqual([])
+    expect(b.facts.progress ?? []).toEqual([])
+    expect(b.facts.reminderQuestions).toHaveLength(2)
+    expect(result?.reply).toContain('暂')
+    if (text.startsWith(reportPaper)) expect(result?.reply).toContain('提交进度')
+    const restarted = memory(JSON.parse(JSON.stringify(b)))
+    expect(await wakeBatch(restarted, owner, due, noModel)).toBeUndefined()
+  },
+)
+
+it.each([
+  ['期末论文', false],
+  ['随堂练习', true],
+] as const)('整句只报已交，课上另一份是%s，按收件时的名称处理', async (title, unrelated) => {
+  const s = await duePaper(title)
+  await receive(s, say(reportPaper), before, down)
+  await resumeContacts(s, owner, last, async (_, input) =>
+    JSON.parse(input).约定
+      ? { parts: [{ quote: reportPaper, voice: '其他交代' }] }
+      : { items: [1, 2].map((id) => ({ id, effect: '无变更' })) },
+  )
+  const b = await saved(s)
+  expect(b.receipts).toEqual([])
+  expect(b.inbox[0]?.alerts?.map((c) => c.decision)).toEqual(['等待', unrelated ? '照旧' : '等待'])
+  const msg = await wakeBatch(memory(JSON.parse(JSON.stringify(b))), owner, due, noModel)
+  expect(!!msg).toBe(unrelated)
+  if (msg) {
+    expect(msg.text).toContain('随堂练习')
+    expect(msg.text).not.toContain('期末论文')
+  }
+})
+
+it.each([
+  ['短片拍摄，先别问进度了。', true],
+  ['未登记项目先别问进度了。', false],
+  ['短片拍摄先别问进度了今天都别打扰我。', false],
+] as const)('主对话也要核对完整对象和动作 · %s', async (text, expected) => {
+  const s = await duePaper()
+  await receive(s, { owner, id: 'a', text }, before, down)
+  await resumeContacts(s, owner, last, assignment)
+  expect(!!(await wakeBatch(s, owner, due, noModel))).toBe(expected)
+})
+
+// 换到另一件事，三次阅读都故意漏掉交代。这里核对对话结束后的实际催交，
+// 不把暂时等队首、碰巧没到点或转待确认算成读懂了。
+const cycling = [
+  ['骑行路线先别问进度了。', true],
+  ['别再问我骑行路线的进展了。', true],
+  ['骑行路线今天就别催我了。', true],
+  ['骑行路线最近都不用跟进。', true],
+  ['骑行路线不用再问了，今天别来找我。', false],
+  ['骑行路线回头再聊，今天什么事都别通知。', false],
+  ['我今天要赶骑行路线，想安静一天。', false],
+  ['骑行路线结束后别打扰我。', false],
+  ['期末论文我已经交了。', false],
+  ['我把期末论文交上去了。', false],
+  ['期末论文的提交回执收到了。', false],
+  ['期末论文已提交，骑行路线之后再聊。', false],
+] as const
+it.each(['其他交代', '陈述'])('骑行和作业交织，提交核对只读到%s，普通对话也漏读', async (voice) => {
+  const misses: string[] = [],
+    unwanted: string[] = []
+  for (const [text, expected] of cycling) {
+    const b = await saved(await duePaper())
+    b.facts.matters.find((m) => m.id === 'project')!.title = '骑行路线'
+    const s = memory(b)
+    await receive(s, say(text), before, down)
+    await resumeContacts(s, owner, last, async (_, input) =>
+      JSON.parse(input).约定
+        ? { parts: [{ quote: text, voice }] }
+        : { items: [{ id: 1, effect: '无变更' }] },
+    )
+    await resume(s, owner, last + 1, async () => noChange)
+    expect((await saved(s)).inbox, text).toEqual([])
+    const paper = (await wakeBatch(s, owner, due, noModel))?.text.includes('留出上传')
+    if (expected && !paper) misses.push(text)
+    if (!expected && paper) unwanted.push(text)
+  }
+  expect(misses).toEqual([])
+  // 保留已知误催供后续对照。
+  expect(unwanted).toEqual([
+    '骑行路线不用再问了，今天别来找我。',
+    '我今天要赶骑行路线，想安静一天。',
+    '我把期末论文交上去了。',
+    '期末论文的提交回执收到了。',
+  ])
+})
+
+it('本人确实先报已交又更正。重启后只在撤回入账后收到一次催交', async () => {
+  const s = await duePaper()
+  const turn = { owner, conversation: 'main', id: 'a', text: '学术写作 · 期末论文我已经交了。' }
+  const fix = { ...turn, id: 'b', text: '刚才说错了，学术写作 · 期末论文还没交。' }
+  const progress = (follow: object) => async () => ({ scope: 'current', date: false, follow })
+  expect(
+    (await receive(s, turn, before, progress({ kind: 'report', status: 'submitted' }))).outcome
+      .kind,
+  ).toBe('report')
+  await receive(s, fix, last, down)
+  const store = memory(JSON.parse(JSON.stringify(await saved(s))))
+  expect(await wakeBatch(store, owner, due, noModel)).toBeUndefined()
+  expect(
+    (await resume(store, owner, due, progress({ kind: 'retract', restore: false })))?.outcome.kind,
+  ).toBe('retract')
+  expect((await saved(store)).facts.progress).toEqual([])
+  expect((await wakeBatch(store, owner, due, noModel))?.text).toContain('留出上传')
+  expect(await wakeBatch(store, owner, due, noModel)).toBeUndefined()
+})
 
 it.each(['账号额度耗尽', '保留逐项核对', '不同会话', '服务未恢复', '晨报已过窗'])(
   '不为晨报抢占恢复机会 · %s',

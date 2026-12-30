@@ -80,6 +80,7 @@ import {
   type Reading,
 } from './turnReading'
 import {
+  missedReport,
   planReminders,
   readReminderBatch,
   readReminderDecision,
@@ -1685,9 +1686,15 @@ export async function handleIncoming(
     // 按最新存储中的本人操作筛选。原始判断仍用于分离整句里的其他交代。
     const superseded = book.inbox[index]!.superseded
     // 旧存档中可能已有模型判断，提交前也要核对。
+    let unrecorded = false
     const alerts = first.alerts
       ?.filter((c) => !superseded?.some((t) => sameContact(c, t)))
-      .map((c) => checkAlertReply(book, turn, c))
+      .map((c): ContactReview => {
+        const check = checkAlertReply(book, turn, c)
+        if (!missedReport(book, first, check)) return check
+        unrecorded = true
+        return { ...check, clarify: true }
+      })
     const withdrawals = stopped(alerts)
     const numbered =
       !!first.reminderPlan &&
@@ -1695,6 +1702,7 @@ export async function handleIncoming(
       !changed &&
       (outcome === unclear || (outcome.kind === 'none' && !answer) || outcome.kind === 'report')
     const notices = commitContacts(book, turn, now, alerts, numbered)
+    if (unrecorded) notices.unshift('这条消息里提到已交，我还没能确认并记下提交进度。')
     const asking = book.facts.reminderQuestions?.filter((q) => q.turn === id)
     const specific = asking?.length && (outcome === unclear || (outcome.kind === 'none' && !answer))
     const receipt: Receipt = {
