@@ -6,7 +6,7 @@ const indirect =
   /^〇?(?:我可?(?:并)?(?:没(?:有)?|不是)(?:说|让|要)|[^我〇\s]{1,8}(?:跟我说|告诉我|说|表示)|假如|如果)/
 
 // 保留引号内的逗号。前一句的“室友说”不能覆盖引号外本人随后的决定。
-function* clauses(text: string, titles: string[]) {
+export function* restrictionClauses(text: string, titles: string[]) {
   let start = 0
   for (const m of text.matchAll(/“[^”]*”|「[^」]*」|『[^』]*』|"[^"]*"|[，,。！？!?；;\n]/g)) {
     if (m[0].length !== 1) continue
@@ -29,7 +29,7 @@ export function disputedRestriction(
   const titles = names.filter(Boolean).sort((a, b) => b.length - a.length)
   const named = titles.some((t) => text.includes(t))
   if (!named && !focused) return
-  for (const quote of clauses(text, titles)) {
+  for (const quote of restrictionClauses(text, titles)) {
     if (named && !titles.some((t) => quote.includes(t))) continue
     let clause = quote.trim()
     for (const title of titles) clause = clause.replaceAll(title, '〇')

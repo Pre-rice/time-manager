@@ -212,9 +212,6 @@ type Waiting = { entry: Book['inbox'][number]; ids: Set<string> }
 
 // 说明给本人的范围与执行时的范围共用一次核对。多条在途消息中只要有一条暂缓就不能联系。
 export function submissionHolds(book: Book, { entry, ids }: Waiting) {
-  const scoped =
-    !entry.reminderPlan &&
-    (entry.turn.focus || entry.quoted || entry.signal || entry.turn.replyToTiming)
   const current = activeReminders(book, entry.at)
   // 本人直接重定后，永久停止的条目已不在活跃名单里，仍须核对是否同一版。
   const replaced = entry.superseded && activeReminders(book, entry.at, true)
@@ -223,7 +220,7 @@ export function submissionHolds(book: Book, { entry, ids }: Waiting) {
   const held = new Set<string>()
   for (const m of book.facts.matters) {
     if (!m.submission) continue
-    if (scoped) {
+    if (entry.selectedOption || entry.legacyContext) {
       if (!ids.size || ids.has(m.id)) held.add(m.id)
       continue
     }

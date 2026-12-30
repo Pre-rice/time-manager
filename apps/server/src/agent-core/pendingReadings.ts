@@ -75,6 +75,40 @@ export function readingOnly(book: Book, entry: Pending) {
   return stop && exclusive(book, entry, entry.turn.text, stop)
 }
 
+// 只有整句完整点名且只要求停止一项进度询问，才足以排除无关提醒。
+// 不能据此取消询问。相同话题、简称、转述和多项交代仍要等整句判断。
+export function questionOnly(book: Book, entry: Pending) {
+  const { turn } = entry
+  if (
+    !book.facts.checkIns?.length ||
+    turn.owner !== book.facts.owner ||
+    entry.signal ||
+    entry.quoted ||
+    turn.replyToTiming ||
+    turn.replyToAlert ||
+    turn.replyToInvitation ||
+    entry.reminderPlan?.question ||
+    /[？?]/.test(turn.text)
+  )
+    return
+  const ids = pendingScope(book, turn.text, turn.focus, true)
+  if (ids.size !== 1) return
+  const matches = book.facts.checkIns.filter((q) => ids.has(q.matterId))
+  const q = matches[0]
+  if (matches.length !== 1 || !q || q.needsTime || entry.at >= q.end) return
+  const item = book.facts.matters.find((m) => m.id === q.matterId)
+  const text = clauseBody(turn.text)
+  if (
+    !item ||
+    item.submission ||
+    item.title.length < 2 ||
+    !text.startsWith(item.title) ||
+    simpleControl.exec(text.slice(item.title.length))?.[1] !== '问'
+  )
+    return
+  return { id: q.id, matterId: q.matterId, title: item.title }
+}
+
 function stillReadingOnly(book: Book, entry: Pending) {
   return entry.readingOnly && readingOnly(book, entry) === entry.readingOnly
     ? entry.readingOnly
@@ -266,6 +300,8 @@ export function currentReplyScope(book: Book, entry: Pending) {
 // 空数组表示不影响任何既有提醒，缺少证据时仍需逐项复核。
 export function pendingSubmissionScope(book: Book, entry: Pending): string[] | undefined {
   if (stillReadingOnly(book, entry)) return []
+  if (entry.questionOnly && isDeepStrictEqual(entry.questionOnly, questionOnly(book, entry)))
+    return []
   const scope = currentReplyScope(book, entry)
   if (!scope) return
   const held = 'subject' in scope && !scope.invitation ? [scope.subject] : []

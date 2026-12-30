@@ -972,7 +972,7 @@ describe.skipIf(!local)('隔离库的约定、唤醒与回执', () => {
     expect(await restart(evening)).toEqual([])
     const { book } = await store.load(owner)
     expect(book.inbox).toEqual([
-      { turn, at: evening - 1, version: book.facts.version, requests: 1 },
+      { turn, at: evening - 1, version: book.facts.version, requests: 1, legacyContext: true },
     ])
     expect(await restart(evening + 1, 'resume')).toEqual([])
     expect(await store.pending()).toEqual([])

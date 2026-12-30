@@ -1,6 +1,7 @@
 import type { Book, Receipt, Turn } from './durable'
 import { missingContacts } from './submissionContact'
-import { pendingScope } from './turnReading'
+import { wholeQuestion, type Outcome } from './checkIn'
+import { simpleControl, mentionedMatters, pendingScope } from './turnReading'
 
 // 首轮与两次恢复共享额度。常见的复合交代需核对提醒、补缺、查阅和剩余对话。
 export const requestLimit = 12
@@ -156,7 +157,9 @@ export function independentTitle(book: Book, turn: Turn) {
     turn.conversation ||
     turn.replyToCheckIn ||
     turn.replyToSignal ||
-    turn.replyToTiming
+    turn.replyToTiming ||
+    turn.replyToInvitation ||
+    turn.replyToAlert !== undefined
   )
     return
   const item = book.facts.matters.find((m) => m.id === id)
@@ -165,8 +168,26 @@ export function independentTitle(book: Book, turn: Turn) {
     book.preparations?.some((p) => p.matterId === id && p.step.kind !== 'end')
   )
     return
-  if (pendingScope(book, turn.text, id).size !== 1) return
+  if (mentionedMatters(book, turn.text, id).size !== 1) return
   return item.title
+}
+
+// 只允许整句新增或取消一项询问。判断后还要核对操作、完整问句和停止条件。
+export function singleRequest(text: string, title: string, outcome?: Outcome) {
+  const question = wholeQuestion(text)
+  if (question)
+    return (
+      !outcome ||
+      (outcome.kind === 'add' &&
+        outcome.question.questionQuote === question &&
+        outcome.question.stop === 'none')
+    )
+  const body = text.trim().replace(/。$/, '')
+  const action = body.startsWith(title) ? body.slice(title.length) : body
+  return (
+    simpleControl.exec(action)?.[1] === '问' &&
+    (!outcome || (outcome.kind === 'stop' && outcome.basis === 'cancel'))
+  )
 }
 
 export function independent(book: Book, index: number) {
@@ -175,12 +196,15 @@ export function independent(book: Book, index: number) {
   if (!slot || slot.deferred || !index) return false
   const id = entry.turn.focus
   if (!id || slot.title !== independentTitle(book, entry.turn)) return false
+  if (slot.verify && !singleRequest(entry.turn.text, slot.title)) return false
   // 只保存收件时可核对的事项。当前是否能办随前文的完成而变化，不把一次等待锁死。
   return book.inbox.slice(0, index).every((prior) => {
     if (
       prior.signal ||
       prior.quoted ||
       prior.turn.replyToTiming ||
+      prior.turn.replyToInvitation ||
+      prior.turn.replyToAlert !== undefined ||
       prior.independent?.deferred ||
       prior.turn.focus === id
     )

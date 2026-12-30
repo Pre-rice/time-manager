@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from 'node:util'
 import { createBusinessTimeZone } from '@tm/shared'
+import { morningWaiting } from './morning'
 import { alertAt } from './actions'
 import { submissionRecord, submissionStop } from './submission'
 import { unresolvedSignals } from './attribution'
@@ -14,7 +15,7 @@ import {
   type Receipt,
   type Store,
 } from './durable'
-import { recoveryFor, completeTurn, requestLimit, restoredAt } from './responsibilities'
+import { recoveryFor, completeTurn, requestLimit, restoredAt, receiptFor } from './responsibilities'
 import { pausedTitles, pauseNotice, readingStop } from './pendingReadings'
 import { pendingDecision, type Decision } from './pendingDecision'
 import { preparationProgress, preparationStop } from './preparation'
@@ -326,6 +327,7 @@ function describe({ book, revision, contactEvidence }: Edition, now: number) {
               : p.reason,
           ),
         ),
+        settings?.morning?.awaiting.length && '晨报暂缓。核对原话后，可以单独决定是否继续。',
         items.length && '以下提交提醒和改期警示暂缓。',
         ...items.map(
           (s) =>
@@ -351,11 +353,37 @@ function describe({ book, revision, contactEvidence }: Edition, now: number) {
 // 旧入口仍沿用逐句接手。
 function reminderSettings({ book, revision }: Edition, now: number) {
   const { facts, inbox } = book
-  if (inbox.some((e) => !e.reminderPlan || e.at > now)) return
-  const targets = activeReminders(book, now, true)?.filter((t) =>
-    inbox.every((e) => e.targets?.some((o) => sameContact(o, t))),
-  )
-  if (!targets?.length) return
+  if (inbox.some((e) => e.at > now || e.turn.owner !== facts.owner)) return
+  const targets = inbox.some((e) => !e.reminderPlan)
+    ? []
+    : (activeReminders(book, now, true)?.filter((t) =>
+        inbox.every((e) => e.targets?.some((o) => sameContact(o, t))),
+      ) ?? [])
+  const m = book.morning
+  const unresolved = []
+  for (const id of m?.unresolved ?? []) {
+    const receipt = receiptFor(book, id)
+    if (!receipt || receipt.turn.owner !== facts.owner || receipt.at > now) return
+    unresolved.push({ id, text: receipt.turn.text, at: receipt.at })
+  }
+  const morning =
+    m &&
+    (inbox.length || m.unresolved?.length) &&
+    book.prefs.allowed &&
+    m.owner === facts.owner &&
+    m.timeZone === book.prefs.timeZone &&
+    now < m.until
+      ? {
+          rule: m.rule,
+          original: m.original,
+          calendar: m.calendar,
+          ...(m.daysAhead !== undefined && { daysAhead: m.daysAhead }),
+          paused: (m.pausedUntil ?? now) > now,
+          awaiting: morningWaiting(book, m),
+          unresolved,
+        }
+      : undefined
+  if (!targets.length && !morning) return
   const messages = inbox.map(({ turn, at }) => ({ id: turn.id, text: turn.text, at }))
   const relevant = waitingFor(book).map((w) => ({
     entry: w.entry,
@@ -383,7 +411,7 @@ function reminderSettings({ book, revision }: Edition, now: number) {
       .map(({ entry }) => entry.turn.id)
     return { ...target, status, awaiting }
   })
-  return { owner: facts.owner, revision, dayEnd, items, messages }
+  return { owner: facts.owner, revision, dayEnd, items, messages, ...(morning && { morning }) }
 }
 
 // 只接受可信的本人操作。仅更新选中的约定，保留原话和当时实际给出的回执。
@@ -393,10 +421,13 @@ export async function changeReminders(
   form: NonNullable<ReturnType<typeof reminderSettings>>,
   choices: ReminderChoice[],
   now: number,
+  morning?: '继续' | '今天暂停',
 ) {
   const edition = await read(store, owner, now)
   const current = reminderSettings(edition, now)
-  if (!current || !isDeepStrictEqual(form, current) || !choices.length) return false
+  if (!current || !isDeepStrictEqual(form, current) || (!choices.length && !morning)) return false
+  if (morning !== undefined && (!current.morning || !['继续', '今天暂停'].includes(morning)))
+    return false
   const selected = new Set(choices.map((c) => c.matterId))
   if (
     selected.size !== choices.length ||
@@ -408,6 +439,13 @@ export async function changeReminders(
   )
     return false
   const { book, revision } = edition
+  if (morning && book.morning) {
+    delete book.morning.unresolved
+    for (const entry of book.inbox) entry.morningRule = book.morning.rule
+    if (morning === '今天暂停') book.morning.pausedUntil = current.dayEnd
+    else delete book.morning.pausedUntil
+    if (!choices.length) return store.save(owner, revision, book)
+  }
   const { facts } = book
   facts.reminderQuestions = (facts.reminderQuestions ?? []).filter((q) => !selected.has(q.matterId))
   facts.stoppedSubmissions = (facts.stoppedSubmissions ?? []).filter(

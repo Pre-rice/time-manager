@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { deliveryBasis } from './contactAudit'
-import { morningAt, takeMorning, type Morning } from './morning'
+import { morningAt, takeMorning, reviewMorning, settleMorning, type Morning } from './morning'
 import { isDeepStrictEqual } from 'node:util'
 import { pruneProjectReturns, resumeProject, type ProjectReturn } from './projectReturn'
 import type { StepDraft } from './projectSuggestion'
@@ -9,6 +9,7 @@ import {
   completeTurn,
   independent,
   independentTitle,
+  singleRequest,
   ModelUnavailable,
   receiptFor,
   recoveriesPerDay,
@@ -64,6 +65,7 @@ import {
   currentReading,
   skipMandates,
   isChat,
+  mentionedMatters,
   pendingScope,
   offersStopReading,
   type Reading,
@@ -83,6 +85,7 @@ import {
 import { conditions, restrict, revisionOf, suspendForRevision } from './mandate'
 import {
   pendingReadings,
+  questionOnly,
   readingOnly,
   currentReplyScope,
   replyScope,
@@ -129,6 +132,10 @@ export type Turn = Exchange & {
 }
 type Recovery = { at: number; attempts: number; limitedUntil?: number; reclaimAt?: number }
 type Incoming = {
+  // 仅由收件端核对本人原样选项。话题和引用本身都不能赋予这个范围。
+  selectedOption?: true
+  legacyContext?: true
+  morningRule?: number
   impact?: PendingImpact
   replyScope?: ReplyScope
   reviewPreparations?: true
@@ -138,7 +145,7 @@ type Incoming = {
   requests?: number
   otherTopic?: string
   narrative?: { version: number; topic: string } | null
-  independent?: { position: number; title: string; deferred?: boolean }
+  independent?: { position: number; title: string; verify?: true; deferred?: boolean }
   recovery?: Recovery
   reviewRecovery?: Recovery
   outage?: { service: string; epoch: number; at: number; retryAfter?: number }
@@ -152,6 +159,7 @@ type Incoming = {
   contactsAtArrival?: number
   preparations?: { grant: string; matterId: string; confirmation?: string }[]
   preparationDayEnd?: number
+  questionOnly?: ReturnType<typeof questionOnly>
   readingOnly?: string
   signal?: string
   turn: Turn
@@ -754,12 +762,15 @@ async function enqueue(
     // 指定事项中的提醒可能还点名了别的作业。整句按序提交，不能只办理其中的进度询问。
     const title = !signal && !targets && independentTitle(book, turn)
     const entry: Incoming = {
+      ...(!byScope && (turn.focus || quoted || signal || timing) && { legacyContext: true }),
+      ...((quoted?.choice || (signal && direct) || (timing && direct)) && { selectedOption: true }),
       ...(together && { checkVoice: true }),
       ...(checkRepeat && { checkRepeat: true }),
       ...(readingAnswer && { readingAnswer: readingAnswer.hold }),
       ...(title && {
         independent: {
           title,
+          ...(protocol === 'roles' && { verify: true }),
           position: book.receipts.length + (book.ahead?.length ?? 0) + book.inbox.length,
         },
       }),
@@ -811,6 +822,8 @@ async function enqueue(
         const kept = unchangedReminders(book, turn.text, targets)
         if (kept) entry.unchanged = kept
       }
+      const question = questionOnly(book, entry)
+      if (question) entry.questionOnly = question
       const scope = replyScope(book, entry)
       if (scope && 'subject' in scope) entry.impact = scope
       else if (scope) entry.replyScope = scope
@@ -821,7 +834,6 @@ async function enqueue(
         (quoted || signal || turn.focus || timing)
       ) {
         entry.reviewPreparations = true
-        delete entry.independent
       }
       const check = roleSubject(book, entry)
       if (check !== true && check.duty === '提交提醒') entry.reminderPlan!.checkVoice = check
@@ -921,6 +933,7 @@ async function understandTurn(
   now: number,
   ask: Ask,
   reading?: Reading,
+  early = false,
 ): ReturnType<typeof interpret> {
   const text = first.reminderPlan
     ? (first.reminderPlan.rest ?? first.turn.text)
@@ -929,9 +942,10 @@ async function understandTurn(
   if (first.replyScope) return understandReply(before, first, ask)
   // 引用、页面指向和选择来源都不能排除另一个委托。先用完整原话核对，
   // 避免提醒分段误吃撤回。两个判断争用同一段原话时，不拼接出新的交代。
-  if (first.reviewPreparations) {
+  if (first.reviewPreparations || (early && first.independent?.verify)) {
     const jobs =
       before.preparations?.filter((j) => j.step.kind !== 'end' && j.step.kind !== 'paused') ?? []
+    if (early && jobs.some((job) => !samePreparation(first, job))) return invalidReply
     const focus = first.quoted?.matterId ?? first.turn.focus
     if (
       jobs.length &&
@@ -940,6 +954,8 @@ async function understandTurn(
       const controls = await openMandates(before, first.turn, ask, focus, undefined, true)
       if (!controls) return invalidReply
       if (controls.length) {
+        // 可能还要改变另一项委托。保留整句，等前文办完再处理。
+        if (early) return { answer: '', controls, outcome: { kind: 'none', reply: '' } }
         const rest = remainingStatement(text, controls)
         if (rest === undefined) return invalidReply
         const result = await understandRemainder(before, first, now, ask, rest, reading)
@@ -953,6 +969,15 @@ async function understandTurn(
       }
     }
   }
+  if (early)
+    return interpret(
+      before.facts,
+      before.prefs,
+      first.at,
+      statement(first.turn, first.quoted),
+      ask,
+      [],
+    )
   return understandRemainder(before, first, now, ask, text, reading)
 }
 
@@ -1489,26 +1514,34 @@ export async function handleIncoming(
   if (topics && topics[0]) first.narrative = { version: before.facts.version, topic: topics[0] }
   // 资料更新期间只复用完全相同的模型输入，指向、权限和最终动作仍从最新记录重新计算。
   const answers = new Map<string, unknown>()
-  const decision: Awaited<ReturnType<typeof understandTurn>> = early
-    ? await interpret(
-        before.facts,
-        before.prefs,
-        first.at,
-        statement(first.turn, first.quoted),
-        ask,
-        [],
-      )
-    : await understandTurn(
-        before,
-        first,
-        time(),
-        async (s, i) => {
+  const decision = await understandTurn(
+    before,
+    first,
+    time(),
+    early
+      ? ask
+      : async (s, i) => {
           const answer = await ask(s, i)
           answers.set(JSON.stringify([s, i]), answer)
           return answer
         },
-        draft,
-      )
+    draft,
+    early,
+  )
+  // 改期、补充上文和查阅都要等前文。只有单项新增或取消询问能提前办结。
+  const proposed = decision.outcome
+  const defer =
+    early &&
+    proposed.kind !== 'invalid' &&
+    (decision.matterId !== turn.focus ||
+      !!decision.controls?.length ||
+      (first.independent?.verify && !singleRequest(turn.text, first.independent.title, proposed)) ||
+      !!decision.answer ||
+      !(proposed.kind === 'add' || (proposed.kind === 'stop' && proposed.basis === 'cancel')))
+  const morning =
+    before.morning && !defer && proposed.kind !== 'invalid'
+      ? await reviewMorning(before, first, time(), ask)
+      : undefined
   const stale = () => new Error('期间记录已变化，消息仍待判断')
   for (let i = 0; i < 3; i++) {
     const { book, revision } = await read(store, owner, time())
@@ -1524,18 +1557,12 @@ export async function handleIncoming(
       if (
         !independent(book, index) ||
         !isDeepStrictEqual(first.recovery, pending.recovery) ||
+        (first.independent?.verify && !isDeepStrictEqual(book.preparations, before.preparations)) ||
         book.facts.version !== before.facts.version ||
         !isDeepStrictEqual(book.prefs, before.prefs)
       )
         return waiting()
-      // 新增与取消询问均只影响指定事项。改期、补充上文、查阅等交回有序对话处理。
-      const o = decision.outcome
-      if (
-        o.kind !== 'invalid' &&
-        (decision.matterId !== turn.focus ||
-          decision.answer ||
-          !(o.kind === 'add' || (o.kind === 'stop' && o.basis === 'cancel')))
-      ) {
+      if (defer) {
         pending.independent!.deferred = true
         if (await store.save(owner, revision, book)) return waiting()
         continue
@@ -1609,6 +1636,7 @@ export async function handleIncoming(
       return { ...first, outcome: { kind: 'invalid' as const, reply }, reply, matterId: undefined }
     }
 
+    const morningNotice = settleMorning(book, book.inbox[index]!, now, morning)
     const version = book.facts.version
     const answer = apply(book, outcome, first, now, decision.matterId)
     const changed = controls?.length ? applyControls(book, first, controls, now) : ''
@@ -1661,8 +1689,8 @@ export async function handleIncoming(
       ...(decision.matterId && { matterId: decision.matterId }),
       outcome: specific ? { kind: 'clarify', reply: notices.at(-1)! } : outcome,
       reply: (numbered && asking?.length && !specific
-        ? [decision.answer, answer, ...notices]
-        : [decision.answer, ...notices, changed, specific ? '' : answer]
+        ? [decision.answer, answer, morningNotice, ...notices]
+        : [decision.answer, ...notices, changed, specific ? '' : answer, morningNotice]
       )
         .filter(Boolean)
         .join('\n'),
@@ -1679,8 +1707,12 @@ export async function handleIncoming(
     delete receipt.preparations
     delete receipt.checkVoice
     delete receipt.checkRepeat
+    delete receipt.selectedOption
+    delete receipt.legacyContext
+    delete receipt.morningRule
     delete receipt.readingAnswer
     delete receipt.preparationDayEnd
+    delete receipt.questionOnly
     delete receipt.readingOnly
     delete receipt.replyScope
     delete receipt.impact
@@ -2035,14 +2067,24 @@ function reviewAt(book: Book) {
 
 export function waitingFor(book: Book) {
   return book.inbox.map((entry) => {
-    const ids = entry.signal
-      ? new Set(book.facts.signals?.find((s) => s.key === entry.signal)?.options.map((o) => o.id))
-      : pendingScope(book, entry.turn.text, entry.quoted?.matterId ?? entry.turn.focus)
+    const focus = entry.quoted?.matterId ?? entry.turn.focus
+    const ids =
+      entry.signal && (entry.selectedOption || entry.legacyContext)
+        ? new Set(book.facts.signals?.find((s) => s.key === entry.signal)?.options.map((o) => o.id))
+        : entry.quoted?.choice
+          ? new Set([entry.quoted.matterId])
+          : entry.legacyContext && focus
+            ? mentionedMatters(book, entry.turn.text, focus)
+            : pendingScope(book, entry.turn.text, focus)
     // 引用只能补足自报的对象。另一句点名的事项也要等。空集合代表范围不明。
-    if (entry.impact && ids.size) {
+    if (entry.impact || entry.replyScope) {
       const scope = currentReplyScope(book, entry)
-      if (scope && 'subject' in scope) ids.add(scope.subject)
-      else ids.clear()
+      if (!scope) ids.clear()
+      else {
+        if (scope.progress) ids.add(entry.progressAtArrival!.item.id)
+        if ('subject' in scope) ids.add(scope.subject)
+        else if (scope.reading) ids.add(scope.reading.matterId)
+      }
     }
     return { ids, at: entry.at, entry }
   })

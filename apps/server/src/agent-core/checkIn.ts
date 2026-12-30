@@ -134,9 +134,10 @@ ${canCancel ? '{"kind":"cancel"} 本人取消询问且不打算另约。' : ''}$
 {"kind":"none"} 无跟进变化，包括只提问、讨论、假设、转述、拟回复、说自己的打算或当场收回新请求。`
 
 // 只解析选中的时间原文，不借日期词判断用户是否在委托。不能让模型把「明晚」排到后天。
+const relativePrefix = /^(今|明|后)(?:天)?(早上?|上午|下午|晚上?)/
 export function relativeTime(quote: string) {
-  const match = /^(今|明|后)(?:天)?(早上?|上午|下午|晚上?)$/.exec(quote)
-  if (!match) return
+  const match = relativePrefix.exec(quote)
+  if (!match || match[0] !== quote) return
   const part = match[2]!.startsWith('晚')
     ? 'evening'
     : match[2] === '下午'
@@ -155,6 +156,12 @@ function directQuestion(text: string, time: string, quote?: string | null) {
     )?.[1]
   if (!question || /^(?:们|的)|[“”‘’「」"『』]|如果|要是|就别|不用|然后|顺便/.test(question)) return
   return !quote || quote === '我' + question ? question : undefined
+}
+
+// 提前办理时还要核对整句。模型只摘出半个问题不能代替原话。
+export function wholeQuestion(text: string) {
+  const time = relativePrefix.exec(text)?.[0]
+  return time && directQuestion(text, time)
 }
 
 // 问题只供本人阅读，不授予执行权限。既要能追溯到本人原话，也不能拼接、扩写或套用引语。

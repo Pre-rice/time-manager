@@ -24,7 +24,8 @@ export function offersStopReading(text: string, title: string) {
   return simpleControl.exec(clause.slice(title.length))?.[1]?.startsWith('查') === true
 }
 
-export function pendingScope(book: Book, text: string, focus?: string, requireComplete = false) {
+// 话题和点名只用于定位可能涉及的事项，不能证明整条消息的范围。
+export function mentionedMatters(book: Book, text: string, focus?: string) {
   const ids = new Set<string>()
   for (const m of book.facts.matters) if (m.title.trim() && text.includes(m.title)) ids.add(m.id)
   if (focus) ids.add(focus)
@@ -33,8 +34,14 @@ export function pendingScope(book: Book, text: string, focus?: string, requireCo
 
   const names = book.facts.matters.map(({ id, title }) => ({ id, lines: [title] }))
   for (const hint of matchingTerms(text, names)) if (hint.terms.length) ids.add(hint.id)
-  if (focus && !requireComplete) return ids
 
+  return ids
+}
+
+export function pendingScope(book: Book, text: string, focus?: string, requireComplete = false) {
+  const ids = mentionedMatters(book, text, focus)
+  if (!ids.size) return ids
+  if (focus && !requireComplete && simpleControl.test(text.trim())) return ids
   const titles = book.facts.matters.map(({ id, title }) => ({ id, title }))
   for (const task of book.school?.tasks ?? [])
     titles.push({ id: matterId(task), title: task.title })

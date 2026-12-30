@@ -1,5 +1,10 @@
 import { expect, it, vi } from 'vitest'
-import { receiveLegacy as receive, resume } from '../../src/agent-core/durable'
+import {
+  receiveLegacy as receive,
+  receiveByResponsibility as byRole,
+  resume,
+  wake,
+} from '../../src/agent-core/durable'
 import { memory, monday, evening } from './direct'
 import {
   independentChecks,
@@ -213,4 +218,122 @@ it('带会话的短答、进度报告和查阅均不可先写入', async () => {
     expect(book.facts.progress ?? []).toEqual([])
     expect(book.state.readings).toEqual([])
   }
+})
+
+const unchanged = (quote: string) => ({ items: [{ id: 1, change: '没有改变', quote, name: null }] })
+const readOnly = async (_: string, input: string) => {
+  const data = JSON.parse(input)
+  if (data.在办委托) return unchanged(data.本人这次说)
+  return data.本人这次说.includes('不用再问')
+    ? { date: false, scope: 'current', follow: { kind: 'cancel' } }
+    : request
+}
+
+it.each([
+  ['返乡车票', '明晚问一下我票买好了没', '票买好了没'],
+  ['婚礼录像', tape.text, '录像剪完了吗'],
+])('两套协议对照，前文未结也能跨重启按原话问一次%s', async (title, text, question) => {
+  for (const first of [undefined, '社团海报不用再问了。', stop.text]) {
+    for (const input of [receive, byRole]) {
+      const b = scene()
+      b.facts.matters.find((m) => m.id === tape.focus)!.title = title
+      const store = memory(b)
+      if (first) await input(store, { ...stop, text: first }, monday, async () => null)
+      const ask = vi.fn(readOnly)
+      const turn = { ...tape, text }
+      const result = await input(store, turn, monday + 2, ask)
+      expect(result.outcome.kind).toBe('add')
+      const book = await saved(store)
+      expect(book.inbox.map((e) => e.turn.text)).toEqual(first ? [first] : [])
+      expect(book.preparations![0]!.step.kind).toBe('read')
+      const restarted = memory(JSON.parse(JSON.stringify(book)))
+      expect(await input(restarted, turn, monday + 3, ask)).toEqual(result)
+      expect(ask).toHaveBeenCalledTimes(input === receive ? 1 : 2)
+      expect(await wake(restarted, turn.owner, evening)).toBe('「' + title + '」' + question + '？')
+      expect(await wake(restarted, turn.owner, evening + 1)).toBeUndefined()
+    }
+  }
+})
+
+it.each([
+  [stop.text, '明晚问我一次录像剪完了吗，先别查了。'],
+  [stop.text, '明晚问我一次录像剪完了吗，今天其他的都别提醒。'],
+  [stop.text, '朋友说，明晚问我一次录像剪完了吗。'],
+  ['那个也别问了。', tape.text],
+  ['婚礼录像不用再问了。', tape.text],
+])('前后句不能独立核对，保留整句，%s %s', async (first, text) => {
+  const store = memory(scene())
+  await byRole(store, { ...stop, text: first }, monday, async () => null)
+  const ask = vi.fn(readOnly)
+  expect((await byRole(store, { ...tape, text }, monday + 1, ask)).outcome.kind).toBe('queued')
+  expect(ask).not.toHaveBeenCalled()
+  expect((await saved(store)).inbox.map((e) => e.turn.text)).toEqual([first, text])
+  expect(await wake(store, stop.owner, evening)).toBeUndefined()
+})
+
+it.each(['指向不明', '换版', '摘短', '编造停止条件'])(
+  '提前判断期间%s，不能跳过整句核对',
+  async (error) => {
+    const store = memory(scene())
+    await byRole(store, stop, monday, async () => null)
+    const ask = vi.fn(async (_: string, input: string) => {
+      if (JSON.parse(input).在办委托) {
+        if (error === '指向不明') return { items: [{ id: 1, change: error, quote: tape.text }] }
+        if (error === '换版') {
+          const { book, revision } = await store.load(stop.owner)
+          book.preparations![0]!.confirmation = 'new'
+          expect(await store.save(stop.owner, revision, book)).toBe(true)
+        }
+        return unchanged(tape.text)
+      }
+      return {
+        ...request,
+        follow: {
+          ...request.follow,
+          ...(error === '摘短' && { questionQuote: '剪完了吗' }),
+          ...(error === '编造停止条件' && { stop: 'submitted' }),
+        },
+      }
+    })
+    expect((await byRole(store, tape, monday + 1, ask)).outcome.kind).toBe('queued')
+    expect(ask).toHaveBeenCalledTimes(error === '指向不明' ? 1 : 2)
+    const book = await saved(store)
+    expect(book.inbox.map((e) => e.turn.id)).toEqual(['stop', 'tape'])
+    expect(book.facts.checkIns).toEqual([])
+    expect(book.preparations![0]!.step.kind).toBe('read')
+  },
+)
+
+it('停查和停问均中断，先办第三句，接续时仍按原顺序入账', async () => {
+  const store = memory(scene())
+  await byRole(store, poster, monday, readOnly)
+  await byRole(store, stop, monday + 1, async () => null)
+  const cancel = { ...poster, id: 'cancel', text: '社团海报不用再问了。' }
+  expect((await byRole(store, cancel, monday + 2, async () => null)).outcome.kind).toBe('invalid')
+  expect((await byRole(store, tape, monday + 2, readOnly)).outcome.kind).toBe('add')
+  const restarted = memory(JSON.parse(JSON.stringify(await saved(store))))
+  for (const t of [2, 3])
+    await work(restarted, stop.owner, monday + t, async (s, i) =>
+      JSON.parse(i).本人这次说 === cancel.text ? readOnly(s, i) : null,
+    )
+  expect((await saved(restarted)).ahead?.map((a) => a.receipt.turn.id)).toEqual(['cancel', 'tape'])
+  await resume(restarted, stop.owner, monday + 4, async (_, input) =>
+    JSON.parse(input).核对分工
+      ? {
+          title: '冬令营',
+          quote: stop.text,
+          speaker: '本人',
+          actor: '助理',
+          who: '',
+          verb: '不用再查了',
+          time: '现在或以后',
+          action: '退出',
+        }
+      : stopped,
+  )
+  const b = await saved(restarted)
+  expect(b.receipts.map((r) => r.turn.id)).toEqual(['art', 'stop', 'cancel', 'tape'])
+  expect(b.preparations![0]!.step.kind).toBe('end')
+  expect(await wake(restarted, stop.owner, evening)).toBe('「婚礼录像」录像剪完了吗？')
+  expect(await wake(restarted, stop.owner, evening + 1)).toBeUndefined()
 })
