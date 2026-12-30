@@ -9,6 +9,7 @@ import {
   type State,
 } from './actions'
 import { contactBatches, deliveryBasis } from './contactAudit'
+import { stillCurrent } from './morning'
 import { sharedExcerpts } from './preparation'
 import { waitingFor, type Book, type Edition } from './durable'
 import { describeAlert, submissionContactAt } from './submission'
@@ -60,6 +61,7 @@ function eligibility(book: Book, now: number, unchanged: boolean) {
   const alerts = alertHistory(book, now)
   return ({ contact: c, position }: { contact: Contact; position: number }) => {
     const id = c.subjects[0]?.id
+    if (c.morning) return !quiet && stillCurrent(book, now, c) ? '交出' : '关闭'
     if (c.alert && alerts.replies.has(position)) return '关闭'
     if (id && (c.alert || (c.checkIn && !unchanged)) && alerts.conflicts(id)) return '关闭'
     if (unchanged && now === c.at && !quiet) return '交出'

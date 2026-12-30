@@ -35,6 +35,16 @@ export function reminderRevision(facts: Snapshot, course: Coverage | undefined) 
     .digest('hex')
 }
 
+// 只有本人在晨报选择的条件暂缓允许提前恢复。普通暂停和永久停联始终优先。
+export function submissionStop(facts: Snapshot, id: string) {
+  const stop = facts.stoppedSubmissions?.find((s) => s.matterId === id)
+  if (!stop?.morning || stop.until === undefined) return stop
+  const item = facts.matters.find((m) => m.id === id)
+  if ((item?.due ?? Infinity) <= stop.until) return
+  const reminder = item?.submission?.alert?.remindAt
+  return reminder !== undefined && reminder < stop.until ? { ...stop, until: reminder } : stop
+}
+
 // 停的是这份作业的提交提醒和改期警示。换一个消息来源不能绕开同一项约定。
 export function submissionContactAt(facts: Snapshot, id: string) {
   if (
@@ -42,7 +52,7 @@ export function submissionContactAt(facts: Snapshot, id: string) {
     facts.awaitingSubmissions?.includes(id)
   )
     return
-  const stop = facts.stoppedSubmissions?.find((s) => s.matterId === id)
+  const stop = submissionStop(facts, id)
   return stop ? stop.until : 0
 }
 

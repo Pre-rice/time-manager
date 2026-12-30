@@ -13,7 +13,7 @@ import {
   hasContext,
   reviewStatements,
 } from './intentReview'
-import { matterId, reminderRevision } from './submission'
+import { matterId, reminderRevision, submissionStop } from './submission'
 import { createBusinessTimeZone } from '@tm/shared'
 
 export type Target = { matterId: string; title: string; revision: number | string }
@@ -298,13 +298,13 @@ export function commitContacts(
         return c.staleReply ? '无法核实你回复的那条提醒是否适用当前约定。' : ''
       }
       if (c.decision === '照旧') {
-        if (
-          prior &&
-          facts.stoppedSubmissions?.some(
-            (s) => s.matterId === c.matterId && s.until !== undefined && s.until > now,
+        const stop = submissionStop(facts, c.matterId)
+        if (prior && stop?.until !== undefined && stop.until > now)
+          return (
+            '「' +
+            c.title +
+            (stop.morning ? '」保留你在晨报里选择的暂缓条件。' : '」仍按原约定今天暂停，明天继续。')
           )
-        )
-          return '「' + c.title + '」仍按原约定今天暂停，明天继续。'
         if (prior) return '「' + c.title + '」恢复原提醒。'
         return c.confirmedAt !== undefined ? '「' + c.title + '」的提醒约定不变。' : ''
       }

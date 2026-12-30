@@ -60,7 +60,7 @@ export type Snapshot = Calendar & {
   awaitingSubmissions?: string[]
   reminderQuestions?: { matterId: string; turn: string; title: string; revision: number | string }[]
   stoppedSubmissions?: ({ matterId: string; until?: number } & (
-    { turn: string } | { turn?: never; chosenAt: number }
+    { turn: string; morning?: never } | { turn?: never; chosenAt: number; morning?: string }
   ))[]
   wishes: string[]
   initiative?: Initiative[]
@@ -128,6 +128,7 @@ type InvitationBasis = {
 export type Contact = {
   at: number
   text: string
+  morning?: { day: string; rule: number; expires: number }
   // 同一次后台返回共用编号。历史存档缺少编号时不能按时间推断。
   batch?: string
   deliveryBasis?: string

@@ -8,6 +8,7 @@ import { sharedExcerpts } from './preparation'
 import { submissionContactAt } from './submission'
 import { activeReminders, pendingSubmissions, sameContact } from './submissionContact'
 import { submissionRows } from './submissionReview'
+import { currentMorning } from './morning'
 
 // 已读单独保存。按业务版本写入首次确认时间，不能推进业务版本或覆盖其他批次。
 export type ContactStore = {
@@ -19,7 +20,7 @@ export type ContactStore = {
 
 type Reference = { owner: string; batch: string; view: string }
 
-function describe(book: Book, now: number) {
+function describe(book: Book, now: number, revision: number) {
   const { facts } = book
   const zone = createBusinessTimeZone(book.prefs.timeZone)
   const time = (minute: number) => zone.format(new Date(minute * 60000)).slice(0, 16)
@@ -31,6 +32,7 @@ function describe(book: Book, now: number) {
   // 历史只说明当时的联系缘由。原文可能含已失效的催促、建议或不再允许打开的资料。
   return ({ contact: c, position }: { contact: Contact; position: number }) => {
     const subject = c.subjects[0]
+    if (c.morning) return { kind: '晨报', ...currentMorning(book, now, c, revision) }
     if (c.share) {
       const material = subject && sharedExcerpts(book, subject.id, position, now)
       return material
@@ -106,7 +108,7 @@ async function history(store: ContactStore, owner: string, now: number) {
   if (!Number.isSafeInteger(now)) throw new Error('无效的回看时间')
   check(book.state, book.facts, now)
   const { groups, untraceable } = contactBatches(book.state)
-  const render = describe(book, now)
+  const render = describe(book, now, revision)
   function show(batch: string) {
     const entries = groups.get(batch)!
     const at = entries[0]!.contact.at

@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from 'node:util'
 import { createBusinessTimeZone } from '@tm/shared'
 import { alertAt } from './actions'
-import { submissionRecord } from './submission'
+import { submissionRecord, submissionStop } from './submission'
 import { unresolvedSignals } from './attribution'
 import {
   read,
@@ -252,14 +252,13 @@ function describe({ book, revision, contactEvidence }: Edition, now: number) {
       return { id, at, text }
     })
     // 只合并已经逐句核过、仍在等待的判断。未读、明确停止、需要澄清和约定换版都不能越过。
+    const stop = submissionStop(facts, matterId)
     const allowed =
       blocked &&
       target &&
       holds.length > 1 &&
       !facts.reminderQuestions?.some((q) => q.matterId === matterId) &&
-      !facts.stoppedSubmissions?.some(
-        (s) => s.matterId === matterId && (s.until ?? Infinity) > now,
-      ) &&
+      (!stop || (stop.until ?? Infinity) <= now) &&
       holds.every((i) => {
         const p = pending[i]!
         const entry = book.inbox[i]!
@@ -367,10 +366,18 @@ function reminderSettings({ book, revision }: Edition, now: number) {
     zone.businessDayRange(zone.businessDate(new Date(now * 60000))).end.getTime() / 60000
   const items = targets.map((target) => {
     const pending = facts.reminderQuestions?.find((q) => sameContact(q, target))
-    const stopped = facts.stoppedSubmissions?.find(
-      (s) => s.matterId === target.matterId && (s.until ?? Infinity) > now,
-    )
-    const status = pending ? '待澄清' : !stopped ? '按约定' : stopped.until ? '今天暂停' : '已停止'
+    const stopped = submissionStop(facts, target.matterId)
+    const status = pending
+      ? '待澄清'
+      : !stopped || (stopped.until ?? Infinity) <= now
+        ? '按约定'
+        : !stopped.until
+          ? '已停止'
+          : stopped.morning
+            ? '暂缓至 ' +
+              zone.format(new Date(stopped.until * 60000)).slice(0, 16) +
+              '，时限提前时重新核对'
+            : '今天暂停'
     const awaiting = relevant
       .filter(({ held }) => held.has(target.matterId))
       .map(({ entry }) => entry.turn.id)

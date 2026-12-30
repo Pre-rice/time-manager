@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { deliveryBasis } from './contactAudit'
+import { morningAt, takeMorning, type Morning } from './morning'
 import { isDeepStrictEqual } from 'node:util'
 import { pruneProjectReturns, resumeProject, type ProjectReturn } from './projectReturn'
 import type { StepDraft } from './projectSuggestion'
@@ -181,6 +182,7 @@ export type Receipt = Incoming & {
   contactCount: number
 }
 export type Book = {
+  morning?: Morning
   // 本人重定某份作业的提醒时，已发到第几条联系。只约束旧消息的引用。
   alertResets?: Record<string, number>
   retryMinutes?: number[]
@@ -2014,7 +2016,8 @@ function hasReview(book: Book, at: number) {
 export function wakeAt(book: Book) {
   const core = reviewAt(book)
   const next = nextPreparation(book)
-  return next ? Math.min(core ?? Infinity, next.at) : core
+  const at = Math.min(core ?? Infinity, next?.at ?? Infinity, morningAt(book) ?? Infinity)
+  return at === Infinity ? null : at
 }
 
 function reviewAt(book: Book) {
@@ -2168,8 +2171,9 @@ async function runWake(
   )
   // 先履行已到点的承诺。准备有自己的恢复时刻，不推进或顺延原定的回顾。
   const canRead = mode === 'all'
+  const morning = (morningAt(book) ?? Infinity) <= now
   const work = canRead && nextPreparation(book)
-  if (work && work.at <= now && (reviewAt(book) ?? Infinity) > now) {
+  if (!morning && work && work.at <= now && (reviewAt(book) ?? Infinity) > now) {
     if (work.job.step.kind !== 'share') {
       await prepare(store, revision, book, work.job, now, clock, ask, readPublic)
       return
@@ -2185,7 +2189,7 @@ async function runWake(
   const check = nextCheck(book, book.school?.asOf ?? now)
   const signal = pendingSignal(book)
   const due = canRead && ((check && check.at <= now) || (!check && signal))
-  if (!due && book.state.next > now && book.facts.version === book.state.version) return
+  if (!morning && !due && book.state.next > now && book.facts.version === book.state.version) return
   schedule(book, now)
   async function verify() {
     if (!check && signal) {
@@ -2215,12 +2219,16 @@ async function runWake(
         }
       : book.facts
   const overview =
-    mode !== 'due' && enabled(book, now) && !waiting.length && !signal && !due
+    !morning && mode !== 'due' && enabled(book, now) && !waiting.length && !signal && !due
       ? overviewTurn(store, revision, book, now, ask)
       : undefined
   let claimed: number | undefined
   const turn =
-    ask && invitations && lastReceivedAt !== now && !suspendedService(book, ask.service, now)
+    !morning &&
+    ask &&
+    invitations &&
+    lastReceivedAt !== now &&
+    !suspendedService(book, ask.service, now)
       ? await deliberate(ready, facts, now, book.prefs.timeZone, {
           ...(overview && { overview: overview.decide }),
           invitationEvidence: contactEvidence,
@@ -2265,14 +2273,21 @@ async function runWake(
           overview ? { overview: overview.decide } : 'agreements',
         )
   if (!turn) return
-  if (mode === 'due' && !turn.state.pending) return
+  if (!morning && mode === 'due' && !turn.state.pending) return
   // 已经到点的约定不等来源响应。每次至多查一项，随后从最新事实重新回顾。
-  if (due && !turn.state.pending) return verify()
+  if (!morning && due && !turn.state.pending) return verify()
   const at = clock()
   if (!Number.isSafeInteger(at) || at < now) throw new Error('无效的执行时间')
   if (overview?.lost) return
   overview?.verify(turn.state, at)
   const { state } = deliver(book, turn.state, facts, at)
+  if (morning) {
+    const other = state.contacts.slice(book.state.contacts.length)
+    const report = takeMorning(book, at, other)
+    if (report) state.contacts = [...state.contacts, report]
+    // 晨报只消费自己的时段，保留同刻尚未判断的普通回顾。
+    if (!turn.state.pending) state.next = Math.min(state.next, book.state.next)
+  }
   const contacts = state.contacts.slice(book.state.contacts.length)
   if (mode === 'due' && !contacts.length) return
   for (const contact of contacts) if (contact.invitation) resumeProject(book, contact)

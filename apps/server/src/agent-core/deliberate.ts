@@ -107,6 +107,7 @@ function options(
 }
 
 function purpose(c: Contact) {
+  if (c.morning) return '约定晨报'
   if (c.basis?.kind === 'invitation') {
     if (c.basis.channel === 'conversation') return '对话中提及项目'
     return c.basis.channel === 'first' ? '约定的首个空档邀请' : '可选的主动邀请'

@@ -3,7 +3,7 @@ import { read, waitingFor, type Book, type Edition, type Store } from './durable
 import { activeReminders, alertHistory, pendingSubmissions, sameContact } from './submissionContact'
 import { submissionScope } from './evidence'
 import { listCoverage } from './schoolList'
-import { matterId, submissionContactAt, submissionRecord } from './submission'
+import { matterId, submissionContactAt, submissionRecord, submissionStop } from './submission'
 
 type Local = (minute: number) => string
 
@@ -15,8 +15,8 @@ function reminderHolds(book: Book, now: number) {
   const pending = new Set(pendingSubmissions(book, waitingFor(book)))
   for (const target of activeReminders(book, now) ?? []) {
     const id = target.matterId
-    if (facts.stoppedSubmissions?.some((s) => s.matterId === id && (s.until ?? Infinity) > now))
-      continue
+    const stop = submissionStop(facts, id)
+    if (stop && (stop.until ?? Infinity) > now) continue
     if (facts.reminderQuestions?.some((q) => sameContact(q, target))) holds.set(id, '待澄清')
     else if (pending.has(id)) holds.set(id, '消息待处理')
   }
