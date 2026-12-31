@@ -322,6 +322,7 @@ export async function interpret(
   proposal?: SharedReading['proposal'],
   checkVoice?: VoiceCheck,
   checkRepeat = false,
+  mentionedSubmission?: string,
 ): Promise<{ answer: string; outcome: Outcome; matterId?: string; controls?: Control[] }> {
   const { matters, checkIns = [] } = facts
   const zone = createBusinessTimeZone(prefs.timeZone)
@@ -332,7 +333,8 @@ export async function interpret(
       ? previous
       : undefined
   const { named, ids } = references(facts, turn)
-  const focus = ids.size === 0 ? last?.matterId : ids.size === 1 ? [...ids][0] : undefined
+  const focus =
+    ids.size === 1 ? [...ids][0] : !ids.size && !mentionedSubmission ? last?.matterId : undefined
   const target = turn.quoted
     ? undefined
     : timingContext(facts, named, turn.focus ?? focus, now, last?.timingTurn)
@@ -346,6 +348,11 @@ export async function interpret(
   const canCancel = !preparation || checkIns.some((q) => q.matterId === focus)
   const context = last && last.matterId === focus ? last : undefined
   const matter = matters.find((m) => m.id === focus)
+  // 简称只足以把进度问清楚。它不能让模型改约、撤回自报，或把同伴的动作记到本人名下。
+  const candidate =
+    !focus && !ids.size && mentionedSubmission
+      ? matters.find((m) => m.id === mentionedSubmission && m.submission)
+      : undefined
   const project =
     matter?.due === null && !matter.submission
       ? facts.invitations?.find((i) => i.matterId === matter.id && i.acceptance)
@@ -453,7 +460,7 @@ export async function interpret(
         .join('\n'),
       JSON.stringify({
         此刻: local(now),
-        当前事项: matter?.title ?? null,
+        当前事项: matter?.title ?? candidate?.title ?? null,
         本人约好的一步:
           project?.acceptance && project.acceptance.at <= now && project.until > now
             ? project.step
@@ -639,6 +646,8 @@ export async function interpret(
     }
   }
   if (!date && d?.kind === 'none') return { answer: '', outcome: none }
+  if (candidate && scope === 'current' && d?.kind === 'report' && d.status && !date)
+    return { answer: '', matterId: candidate.id, outcome: askProgress(candidate.title) }
   if (!matter || scope !== 'current') return { answer: '', outcome: d ? unclear : invalid }
   const answer = date ? answerDate(matter) : ''
   if (!d) return { answer, outcome: invalid }

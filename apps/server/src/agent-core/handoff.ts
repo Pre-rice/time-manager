@@ -503,7 +503,7 @@ export async function stopPreparation(
   return false
 }
 
-export { reviewSubmissions } from './submissionReview'
+export { confirmSubmissionProgress, reviewSubmissions } from './submissionReview'
 
 // 概览不带原话、来源细节和操作凭据。本人展开后再从最新版本获取完整选项。
 export async function inboxSummary(store: Store, owner: string, now: number) {

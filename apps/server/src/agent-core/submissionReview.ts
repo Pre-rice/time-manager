@@ -1,5 +1,16 @@
 import { createBusinessTimeZone } from '@tm/shared'
-import { read, waitingFor, type Book, type Edition, type Store } from './durable'
+import { isDeepStrictEqual } from 'node:util'
+import {
+  applyConfirmed,
+  read,
+  schedule,
+  waitingFor,
+  type Book,
+  type Edition,
+  type Store,
+} from './durable'
+import { report } from './checkIn'
+import { namedSubmission } from './sharedReading'
 import { activeReminders, alertHistory, pendingSubmissions, sameContact } from './submissionContact'
 import { submissionScope } from './evidence'
 import { listCoverage } from './schoolList'
@@ -232,13 +243,115 @@ function describeCoverage(scan: ReturnType<typeof listCoverage>, time: Local) {
   return lines
 }
 
+// 仅在本人回看时提供。原话可以帮助本人回忆，不能代替现在的确认，也不进晨报。
+function progressChoices(
+  book: Book,
+  revision: number,
+  rows: ReturnType<typeof submissionRows>,
+  now: number,
+) {
+  if (book.inbox.length || book.ahead?.length || book.state.pending) return []
+  const latest = new Map<string, Book['receipts'][number]>()
+  for (const r of book.receipts) {
+    if (r.matterId) latest.delete(r.matterId)
+    if (r.mentionedSubmission) latest.set(r.mentionedSubmission, r)
+  }
+  return rows.flatMap(({ matterId, title, platform, expired, reported }) => {
+    const r = latest.get(matterId)
+    if (
+      !r ||
+      r.at > now ||
+      r.turn.owner !== book.facts.owner ||
+      expired ||
+      platform === '已提交' ||
+      r.alerts?.some(
+        (a) =>
+          a.matterId === matterId &&
+          (a.decision === '停止' || a.decision === '今天暂停' || a.restatement),
+      ) ||
+      reported?.status === 'submitted' ||
+      (reported && reported.at > r.at) ||
+      book.facts.checkIns?.some((q) => q.matterId === matterId) ||
+      (r.outcome.kind !== 'none' && r.outcome.kind !== 'clarify') ||
+      namedSubmission(book, r.turn.text) !== matterId ||
+      !book.facts.matters.some(
+        (m) => m.id === matterId && m.submission && !m.done && m.title === title,
+      )
+    )
+      return []
+    return [
+      {
+        owner: book.facts.owner,
+        revision,
+        matterId,
+        title,
+        at: r.at,
+        message: r.turn.id,
+        text: r.turn.text,
+        options: reported ? (['已提交'] as const) : (['做完了，还没提交', '已提交'] as const),
+      },
+    ]
+  })
+}
+
+// 这是本人此刻的新自报。旧回执、平台核实时间和提醒约定分别保留。
+export async function confirmSubmissionProgress(
+  store: Store,
+  owner: string,
+  shown: ReturnType<typeof progressChoices>[number],
+  choice: (typeof shown.options)[number],
+  id: string,
+  now: number,
+) {
+  const { book, revision } = await read(store, owner, now)
+  if (
+    !shown ||
+    shown.owner !== owner ||
+    shown.revision !== revision ||
+    !id.trim() ||
+    book.receipts.some((r) => r.turn.id === id)
+  )
+    return false
+  const rows = submissionRows(book, now, localTime(createBusinessTimeZone(book.prefs.timeZone)))
+  const current = progressChoices(book, revision, rows, now).find(
+    (c) => c.matterId === shown.matterId,
+  )
+  if (
+    !current ||
+    !isDeepStrictEqual(current, shown) ||
+    !current.options.some((option) => option === choice)
+  )
+    return false
+  const { matterId, title } = current
+  const entry = {
+    turn: { owner, id, text: choice, focus: matterId },
+    at: now,
+    version: book.facts.version,
+  }
+  const outcome = report(title, choice === '已提交' ? 'submitted' : 'finished')
+  const reply = applyConfirmed(book, entry, now, outcome, matterId)
+  book.receipts.push({
+    ...entry,
+    matterId,
+    outcome,
+    reply,
+    contactCount: book.state.contacts.length,
+  })
+  schedule(book, now, true)
+  return store.save(owner, revision, book)
+}
+
+function localTime(zone: ReturnType<typeof createBusinessTimeZone>) {
+  return (minute: number) => zone.format(new Date(minute * 60000)).slice(0, 16)
+}
+
 // 本人自报、平台状态和清单范围分别说明。只读同一版存档。
 export async function reviewSubmissions(store: Store, owner: string, now: number) {
-  const { book, contactEvidence } = await read(store, owner, now, 'submissions')
+  const { book, revision, contactEvidence } = await read(store, owner, now, 'submissions')
   const zone = createBusinessTimeZone(book.prefs.timeZone)
   const dayEnd =
     zone.businessDayRange(zone.businessDate(new Date(now * 60000))).end.getTime() / 60000
-  const time = (minute: number) => zone.format(new Date(minute * 60000)).slice(0, 16)
+  const time = localTime(zone)
   const rows = submissionRows(book, now, time, contactEvidence)
   const scan = listCoverage(book)
   const scope = submissionScope(book, now)
@@ -384,6 +497,7 @@ export async function reviewSubmissions(store: Store, owner: string, now: number
     .join('\n')
   return {
     text,
+    progress: progressChoices(book, revision, rows, now),
     rows,
     today,
     betweenDeadlines,

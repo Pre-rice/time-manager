@@ -5,6 +5,7 @@ import type { Invitation } from './commitments'
 import { verifyTiming, type Timing } from './timing'
 import { boundary } from './openMandates'
 import { candidates } from './references'
+import { namedMatter } from './role'
 import { deniesSubmission, indirectReport } from './checkIn'
 import { possibleChange } from './turnReading'
 import type { ReminderPart, ReminderPlan } from './reminderDecisions'
@@ -29,6 +30,14 @@ export function otherCourseNames(book: Book, text: string, title: string) {
     for (const term of [task.course, task.title])
       if (term && text.includes(term) && !title.includes(term)) names.add(term)
   return [...names].sort()
+}
+
+export function namedSubmission(book: Book, text: string) {
+  const id = namedMatter(book, text)
+  const item = id && book.facts.matters.find((m) => m.id === id)
+  return item && item.submission && !otherCourseNames(book, text, item.title).length
+    ? item.id
+    : undefined
 }
 
 // 进度追问可以补足自报的对象，不能靠紧邻关系猜测本人要撤回哪一项提醒。

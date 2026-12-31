@@ -49,7 +49,7 @@ import { applicableTimings, type Timing, type TimingChange } from './timing'
 import { endOfDay } from './duration'
 import { canDeferContact } from './submission'
 import { roleSubject, type VoiceCheck } from './role'
-import { otherCourseNames, sharedSubject } from './sharedReading'
+import { namedSubmission, otherCourseNames, sharedSubject } from './sharedReading'
 import { review, settle } from './review'
 import { enabled, overviewTurn, type Overview } from './overview'
 import { answerRestriction, openMandates, remainingStatement, type Control } from './openMandates'
@@ -143,6 +143,8 @@ export type Turn = Exchange & {
 }
 type Recovery = { at: number; attempts: number; limitedUntil?: number; reclaimAt?: number }
 type Incoming = {
+  // 原话唯一点名的作业，只供核对进度和本人回看。不能代替明确的页面指向。
+  mentionedSubmission?: string
   // 仅由收件端核对本人原样选项。话题和引用本身都不能赋予这个范围。
   selectedOption?: true
   legacyContext?: true
@@ -835,6 +837,8 @@ async function enqueue(store: Store, turn: Turn, now: number, protocol: Protocol
       if (subject) entry.reminderPlan.shared = { subject: structuredClone(subject) }
     }
     if (protocol === 'roles') {
+      const named = namedSubmission(book, turn.text)
+      if (named) entry.mentionedSubmission = named
       // 允许维持已约的那一项，不替代原句的两遍判断，也不解除此前的待澄清。
       if (
         targets &&
@@ -1189,6 +1193,9 @@ async function understandRemainder(
     shared?.proposal,
     first.checkVoice,
     first.checkRepeat,
+    first.mentionedSubmission && namedSubmission(before, request.text) === first.mentionedSubmission
+      ? first.mentionedSubmission
+      : undefined,
   )
   return controls?.length ? { ...parsed, controls } : parsed
 }
@@ -1732,19 +1739,26 @@ export async function handleIncoming(
     if (unrecorded) notices.unshift('这条消息里提到已交，我还没能确认并记下提交进度。')
     const asking = book.facts.reminderQuestions?.filter((q) => q.turn === id)
     const specific = asking?.length && (outcome === unclear || (outcome.kind === 'none' && !answer))
+    const progress =
+      outcome.kind === 'clarify' && outcome.progress && decision.matterId
+        ? first.progressAtArrival?.item.id === decision.matterId
+          ? first.progressAtArrival
+          : first.mentionedSubmission === decision.matterId && first.version === version
+            ? progressSubject(book.facts, turn, { matterId: decision.matterId })
+            : undefined
+        : undefined
     const receipt: Receipt = {
       ...book.inbox[index]!,
-      ...(outcome.kind === 'clarify' &&
-        outcome.progress &&
-        first.progressAtArrival &&
-        decision.matterId === first.progressAtArrival.item.id && {
-          progressQuestion: {
-            at: now,
-            subject: first.progressAtArrival,
-            ...(!first.progressAtArrival.reports.length &&
-              first.reminderPlan?.shared && { options: progressOptions }),
-          },
-        }),
+      ...(progress && {
+        progressQuestion: {
+          at: now,
+          subject: progress,
+          ...(!progress.reports.length &&
+            (first.reminderPlan?.shared || first.mentionedSubmission === progress.item.id) && {
+              options: progressOptions,
+            }),
+        },
+      }),
       ...(alerts && { alerts }),
       ...(numbered &&
         asking?.length && {

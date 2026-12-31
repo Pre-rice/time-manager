@@ -8,6 +8,14 @@ export type VoiceCheck = true | { matterId: string; title: string; duty: Duty; a
 type Duty = '提交提醒' | '资料查阅' | '项目邀请'
 type Effect = '照旧' | '停止' | '只停转达' | '重申' | '其他变更'
 
+// 题名与展示用的「课程 · 题名」指向同一份作业。同名时保留歧义，包括已停联的作业。
+export function namedMatter(book: Book, text: string) {
+  const named = (title: string) => !!title && text.includes(title)
+  const matches = new Set(book.facts.matters.filter((m) => named(m.title)).map((m) => m.id))
+  for (const task of book.school?.tasks ?? []) if (named(task.title)) matches.add(matterId(task))
+  return matches.size === 1 ? [...matches][0] : undefined
+}
+
 // 指定上下文中只接纳已核实的提交提醒回复，且原话须独立点名同一项。
 export function roleSubject(book: Book, entry: Book['inbox'][number]): VoiceCheck {
   const { turn, reminderPlan: plan } = entry
@@ -21,11 +29,8 @@ export function roleSubject(book: Book, entry: Book['inbox'][number]): VoiceChec
     turn.replyToCheckIn
   )
     return true
-  const named = (title: string) => !!title && turn.text.includes(title)
-  const matches = new Set(book.facts.matters.filter((m) => named(m.title)).map((m) => m.id))
-  for (const task of book.school?.tasks ?? []) if (named(task.title)) matches.add(matterId(task))
-  if (matches.size !== 1) return true
-  const [id] = matches
+  const id = namedMatter(book, turn.text)
+  if (!id) return true
   const reminder = entry.targets?.findIndex((t) => t.matterId === id) ?? -1
   if (turn.replyToAlert && (id !== turn.focus || reminder < 0)) return true
   const prep = entry.preparations?.some((p) => p.matterId === id)
@@ -35,9 +40,9 @@ export function roleSubject(book: Book, entry: Book['inbox'][number]): VoiceChec
     reminder >= 0
       ? plan?.names?.[reminder]?.task
       : book.facts.matters.find((m) => m.id === id)?.title
-  if (!title || !named(title)) return true
+  if (!title || !turn.text.includes(title)) return true
   return {
-    matterId: id!,
+    matterId: id,
     title,
     duty: prep ? '资料查阅' : invite ? '项目邀请' : '提交提醒',
     ...(turn.replyToAlert && { alertReply: true as const }),
