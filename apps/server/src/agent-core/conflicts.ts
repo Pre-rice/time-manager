@@ -16,13 +16,21 @@ export type Conflict = {
   text: string
 }
 
-export function conflicts(facts: Snapshot, capacity: Capacity, time: (t: number) => string) {
+export function conflicts(
+  facts: Snapshot,
+  capacity: Capacity,
+  time: (t: number) => string,
+  separate?: ReadonlySet<string>,
+) {
   const { plan, jobs, free, unplaceable } = capacity
   const result: Conflict[] = []
   const item = (id: string) => facts.matters.find((m) => m.id === id)!
   function add(group: Job[], text: string) {
     const matters = [...new Set(group.map((j) => j.matterId))]
-    const evidence = matters.map((id) => describeSubmission(item(id), time)).filter(Boolean)
+    const evidence = matters
+      .filter((id) => !separate?.has(id))
+      .map((id) => describeSubmission(item(id), time))
+      .filter(Boolean)
     result.push({
       kind: 'conflict',
       matters,

@@ -363,6 +363,7 @@ export function project(book: Book, now: number) {
         s.alert = {
           timeZone: book.prefs.timeZone,
           advice: text,
+          reopened: !!(course.warn && baseline?.reopened),
           key,
           ...(previous && { previous }),
           ...(remindAt !== undefined && { remindAt }),

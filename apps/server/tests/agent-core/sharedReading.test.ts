@@ -128,7 +128,7 @@ it.each([
   const due = at(4, 16)
   const message = await wake(store, owner, due)
   expect(message).toContain('生态学')
-  expect(message).toContain('留出上传')
+  expect(message).toContain('查阅 eLearning 时')
   expect(await wake(store, owner, due)).toBeUndefined()
   expect(b.facts.progress ?? []).toEqual([])
   expect(r.outcome.kind).toBe('clarify')
@@ -222,7 +222,7 @@ it.each([
   const restarted = memory(JSON.parse(JSON.stringify(savedBook)))
   const message = await wake(restarted, owner, at(4, 16))
   if (status === 'submitted') expect(message).toBeUndefined()
-  else expect(message).toContain('留出上传')
+  else expect(message).toContain('查阅 eLearning 时')
 })
 
 it.each(['换会话', '同一作业改期', '点名另一课', '夹带停联', '没有引用', '旧回执'])(
@@ -270,7 +270,7 @@ it.each(['还没提交。', '做完了还没交。'])('明确否认提交，误�
   const { r, b, store } = await asSubmitted(text)
   expect(r.outcome.kind).toBe('none')
   expect(b.facts.progress ?? []).toEqual([])
-  expect(await wake(store, owner, at(4, 16))).toContain('留出上传')
+  expect(await wake(store, owner, at(4, 16))).toContain('查阅 eLearning 时')
 })
 
 it.each(['交了。', '做完了，还没提交。'])(
@@ -297,7 +297,7 @@ it.each(['交了。', '做完了，还没提交。'])(
     expect(await reschedule(s)).toEqual([2])
     const message = await wake(s, owner, at(3, 16))
     if (submitted) expect(message).toBeUndefined()
-    else expect(message).toContain('留出上传')
+    else expect(message).toContain('查阅 eLearning 时')
   },
 )
 
@@ -447,7 +447,7 @@ it.each(['另一课', '同一课', '换会话', '点名其他课', '要求恢复
     expect(await wake(store, owner, now + 4)).toContain('动物学')
     const message = await wake(store, owner, at(4, 16))
     expect(message).toContain('生态学')
-    expect(message).toContain('留出上传')
+    expect(message).toContain('查阅 eLearning 时')
     expect(await wake(store, owner, at(4, 16))).toBeUndefined()
   },
 )

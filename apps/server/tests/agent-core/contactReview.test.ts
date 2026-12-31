@@ -16,7 +16,7 @@ import {
   type ReminderPlan,
 } from '../../src/agent-core/reminderDecisions'
 import { matterId } from '../../src/agent-core/submission'
-import { contactExperiments, cycling, cyclingBook, due } from './contactReview'
+import { contactExperiments, cycling, cyclingBook, due, paperReminder } from './contactReview'
 import { evening, memory } from './direct'
 import { feed, sample, task } from './evidence'
 import { experiment, local } from './experiment'
@@ -104,7 +104,7 @@ it.skipIf(!local).each(['陈述', '其他交代'])(
       await db.seed(await cyclingBook())
       const s = db.queuedStore
       const batch = await wakeBatch(s, owner, due, down)
-      expect(batch?.text).toContain('留出上传')
+      expect(await paperReminder(s, batch)).toBe(true)
       await receive(s, say(text), due + 1, down)
       const send = async (now: number) => {
         await transfer(
@@ -172,7 +172,7 @@ it.each(['办理前', '办理后'])('本人在%s明确继续，疑点不再生�
   ).toBe(true)
   if (when === '办理前') await resume(s, owner, today + 3, missed)
   expect((await inboxStatus(s, owner, today + 4)).questions).toEqual([])
-  expect((await wakeBatch(s, owner, due, down))?.text).toContain('留出上传')
+  expect(await paperReminder(s, await wakeBatch(s, owner, due, down))).toBe(true)
 })
 
 it.each([report, cycling[4][0]])('随后明确自报再撤回，只结清进度疑点 · %s', async (text) => {

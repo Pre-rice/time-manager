@@ -22,13 +22,41 @@ const run = (store: Store, lookup: Lookup, now = monday) =>
   wake(store, owner, now, undefined, () => now, lookup)
 const load = async (store: Store) => (await store.load(owner)).book
 
+it.each(['只列关门', '同时关闭', '重新开放'])(
+  '提前提醒保留实际限制和平台变化 · %s',
+  async (scene) => {
+    const s = memory(blank())
+    await feed(s, { ...coverage, read: null, reminder: { original: '提前一小时提醒', lead: 60 } })
+    await feed(s, task)
+    if (scene === '重新开放') await feed(s, { ...sample, submitted: true })
+    const lock = monday + 30
+    await feed(
+      s,
+      {
+        ...sample,
+        revision: 2,
+        due: scene === '只列关门' ? null : lock,
+        lock,
+        checked: monday + 1,
+      },
+      monday + 1,
+    )
+    const text = await wake(s, owner, monday + 1)
+    expect(text).toContain('2026-12-14 15:01 查阅 eLearning 时，提交状态为「未提交」')
+    if (scene === '只列关门')
+      expect(text).toContain('提交入口于 2026-12-14 15:30 关闭。未列应交时间')
+    else expect(text).toContain('应交时间为 2026-12-14 15:30，入口同时关闭')
+    expect(text?.includes('此前平台曾显示已提交')).toBe(scene === '重新开放')
+  },
+)
+
 it('最后一次催交落库后重启，待处理为空仍可核对时限，改期后不展示旧催交正文', async () => {
   const s = memory(blank())
   await feed(s, { ...coverage, read: null, reminder: { original: '提前一小时提醒', lead: 60 } })
   await feed(s, task)
   await feed(s, sample)
   const time = sample.due - 60
-  expect(await wake(s, owner, time)).toContain('留出上传')
+  expect(await wake(s, owner, time)).toContain('查阅 eLearning 时')
   const store = memory(JSON.parse(JSON.stringify(await load(s))))
   const before = await store.load(owner)
   const status = await inboxStatus(store, owner, time + 1)
@@ -56,7 +84,7 @@ it('最后一次催交落库后重启，待处理为空仍可核对时限，改�
       evidence: { checked: time + 2, due: time + 100 },
     },
   ])
-  expect(JSON.stringify(rows)).not.toContain('留出上传')
+  expect(JSON.stringify(rows)).not.toContain('查阅 eLearning 时')
   expect((await inboxStatus(store, owner, time + 40)).submissions[0]!.expired).toBe(true)
 })
 
@@ -152,7 +180,7 @@ it('没有改期、没有考核冲突、用时未知，仍在约好的时间醒�
       )
     const messages = await advance(store, owner, monday, at(4, 18))
     expect(messages.map(([at]) => at)).toEqual(reported ? [] : [at(3, 16)])
-    if (!reported) expect(messages[0]![1]).toContain('留出上传')
+    if (!reported) expect(messages[0]![1]).toContain('查阅 eLearning 时')
     expect((await load(store)).school!.attempts).toHaveLength(0)
   }
 })
@@ -169,7 +197,7 @@ it('现在指出日期差异，失去提交机会之前还有一次独立提醒�
   expect(await store.due(start - 61)).toEqual([])
   expect(await store.due(start - 60)).toEqual([owner])
   const message = await wake(store, owner, start - 60)
-  expect(message).toContain('留出上传')
+  expect(message).toContain('查阅 eLearning 时')
   expect(message).not.toContain('两个日期不同')
   expect(await store.due(start)).toEqual([])
 })

@@ -103,7 +103,7 @@ it('已交、未能判断的撤回和过期，不再展示旧催促', async () =
   expect(await confirmContact(contacts, owner, current.reference, now)).toBeUndefined()
   const page = await openContacts(contacts, owner, now)
   expect(page.batches[0]!.parts[1]!.text).toContain('暂缓')
-  expect(JSON.stringify(page)).not.toContain('留出上传')
+  expect(JSON.stringify(page)).not.toContain('查阅 eLearning 时')
   expect(await store.load(owner)).toEqual(before)
 })
 

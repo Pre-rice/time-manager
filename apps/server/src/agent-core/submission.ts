@@ -64,7 +64,7 @@ export function matterId(t: Pick<Submission, 'courseId' | 'assignmentId'>) {
 }
 
 // 同一分钟内无法确定先后。来源晚于自报也只代表记录不一致，不能据此撤回自报。
-export type Mismatch = { turn: string; reported: number; checked: number }
+export type Mismatch = { turn: string; latest: string; reported: number; checked: number }
 export function submissionMismatch(facts: Snapshot, item: Matter): Mismatch | undefined {
   const s = item.submission
   if (!s || s.unavailable || s.submitted || s.checked === null) return
@@ -72,6 +72,7 @@ export function submissionMismatch(facts: Snapshot, item: Matter): Mismatch | un
   if (report?.status === 'submitted' && report.at < s.checked)
     return {
       turn: report.firstSubmissionTurn ?? report.turn,
+      latest: report.turn,
       reported: report.at,
       checked: s.checked,
     }
@@ -103,6 +104,7 @@ export type Submission = {
     key: string
     timeZone: string
     advice: string
+    reopened?: boolean
     previous?: Pick<Submission, 'due' | 'lock'>
     remindAt?: number
   }
@@ -222,16 +224,61 @@ export function submissionRecord(item: Matter, time: (minute: number) => string)
   return { deadline, evidence, detail: details.join('，') + '。' + describeChange(s, time) }
 }
 
+// 约定和时限版本由原批次核对。只补上同一版中仍可能变化的核实时间与本人自报。
+export type AlertEvidence = { checked: number; report?: string; reopened: boolean | null }
+
+// 到点提醒只能说明查阅当时的平台记录。入口先关时先说关门，不能拿应交时间当作还有的余量。
+function describeReminder(
+  item: Matter,
+  time: (minute: number) => string,
+  evidence: AlertEvidence,
+  fresh: boolean,
+  mismatch?: Mismatch,
+) {
+  const s = item.submission!
+  const alert = s.alert!
+  const parts = ['「' + item.title + '」']
+  if (s.due === null) {
+    if (s.lock !== null) parts.push('提交入口于 ' + time(s.lock) + ' 关闭。')
+    parts.push(s.lock === null ? '未列应交和入口关闭时间。' : '未列应交时间。')
+  } else if (s.lock !== null && s.lock < s.due) {
+    parts.push('提交入口于 ' + time(s.lock) + ' 关闭，早于应交时间 ' + time(s.due) + '。')
+  } else {
+    parts.push('应交时间为 ' + time(s.due) + (s.lock === s.due ? '，入口同时关闭。' : '。'))
+    if (s.lock !== null && s.lock > s.due) parts.push('提交入口于 ' + time(s.lock) + ' 关闭。')
+  }
+  if (s.assessment !== null && s.assessment !== s.due)
+    parts.push('教务考核时间另算，为 ' + time(s.assessment) + '。')
+  if (fresh) {
+    parts.push(describeChange(s, time))
+    // 旧存档没有单列重开信息，保留原警示。
+    if (evidence.reopened === null) parts.push(alert.advice)
+    else if (evidence.reopened) parts.push('此前平台曾显示已提交。')
+  }
+  parts.push(
+    mismatch
+      ? describeMismatch(mismatch, time)
+      : time(evidence.checked) + ' 查阅 eLearning 时，提交状态为「未提交」。',
+  )
+  return parts.join('')
+}
+
 export function describeAlert(
   item: Matter,
-  { fresh, included, remind }: { fresh: boolean; included: boolean; remind: boolean },
+  {
+    fresh,
+    remind,
+    evidence,
+  }: { fresh: boolean; remind: boolean; evidence: AlertEvidence | undefined },
   mismatch?: Mismatch,
 ) {
   const alert = item.submission!.alert!
   const zone = createBusinessTimeZone(alert.timeZone)
   const time = (t: number) => zone.format(new Date(t * 60000)).slice(0, 16)
+  if (evidence) return describeReminder(item, time, evidence, fresh, mismatch)
+  // 还原旧批次时须逐字核对登记的原文。
   return (
-    (included ? '「' + item.title + '」' : describeSubmission(item, time)) +
+    describeSubmission(item, time) +
     (fresh ? describeChange(item.submission!, time) : '') +
     (fresh ? alert.advice : '') +
     (mismatch ? describeMismatch(mismatch, time) : '') +

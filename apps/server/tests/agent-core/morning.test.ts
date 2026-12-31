@@ -26,7 +26,7 @@ import { experiment, local } from './experiment'
 import { later, owner, school, together, update } from './mixedWeek'
 import { saved } from './recovery'
 import { at } from './week'
-import { cycling, due, duePaper } from './contactReview'
+import { cycling, due, duePaper, paperReminder } from './contactReview'
 
 const first = at(2, 8)
 const until = at(5, 0)
@@ -737,7 +737,7 @@ it.each(['其他交代', '陈述'])('骑行和作业交织，提交核对只读�
     )
     await resume(s, owner, last + 1, async () => noChange)
     expect((await saved(s)).inbox, text).toEqual([])
-    const paper = (await wakeBatch(s, owner, due, noModel))?.text.includes('留出上传')
+    const paper = await paperReminder(s, await wakeBatch(s, owner, due, noModel))
     if (expected && !paper) misses.push(text)
     if (!expected && paper) unwanted.push(text)
   }
@@ -767,7 +767,7 @@ it('本人确实先报已交又更正。重启后只在撤回入账后收到一�
     (await resume(store, owner, due, progress({ kind: 'retract', restore: false })))?.outcome.kind,
   ).toBe('retract')
   expect((await saved(store)).facts.progress).toEqual([])
-  expect((await wakeBatch(store, owner, due, noModel))?.text).toContain('留出上传')
+  expect(await paperReminder(store, await wakeBatch(store, owner, due, noModel))).toBe(true)
   expect(await wakeBatch(store, owner, due, noModel)).toBeUndefined()
 })
 

@@ -1,5 +1,6 @@
 import type { Ask } from '../../src/agent-core/agreements'
 import {
+  type Store,
   receiveByResponsibility,
   receiveConsideringContact,
   resume,
@@ -12,9 +13,20 @@ import { owner, together } from './mixedWeek'
 import { saved } from './recovery'
 import { at } from './week'
 import { contactEvidence } from '../../src/agent-core/reminderDecisions'
+import { matterId } from '../../src/agent-core/submission'
 
 // 到点的是提前催交，没有改期。两遍都答“无变更”，不能用这个结论替代进度核对。
 export const due = at(2, 10)
+// 实验按这份作业实际登记的提醒计数，不能把正文改写误判为静默。
+export async function paperReminder(s: Store, batch: { batch: string } | undefined) {
+  return (
+    !!batch &&
+    (await saved(s)).state.contacts.some(
+      (c) => c.batch === batch.batch && c.reminded && c.subjects[0]?.id === matterId(task),
+    )
+  )
+}
+
 export async function duePaper(second?: string) {
   const b = await saved(together().store)
   b.facts.followUps = []
@@ -86,8 +98,8 @@ function scenario(offset: number) {
         const check = b.inbox[0]?.alerts?.[0]
         if (!check) return { calls, second, match: false, checked: false }
         async function sends(book: typeof b) {
-          const batch = await wakeBatch(memory(structuredClone(book)), owner, due, async () => null)
-          return !!batch?.text.includes('留出上传')
+          const store = memory(structuredClone(book))
+          return paperReminder(store, await wakeBatch(store, owner, due, async () => null))
         }
         const pending = await sends(b)
         await resume(s, owner, at(2, 9), async () => ({

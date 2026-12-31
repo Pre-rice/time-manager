@@ -81,6 +81,16 @@ async function reported() {
   return s
 }
 
+it('已交自报后平台撤去两个时限，说明缺项和回执分歧，不能虚构日期', async () => {
+  const s = await reported()
+  await feed(s, { ...coverage, read: null }, later)
+  await feed(s, { ...sample, revision: 2, checked: later, due: null, lock: null }, later)
+  const text = await wake(s, owner, later, choose)
+  expect(text).toContain('未列应交和入口关闭时间')
+  expect(text).toContain('核对时 eLearning 仍显示未提交')
+  expect(text).not.toMatch(/1970|留出上传/)
+})
+
 it.each(['确认已交', '交错入口', '未到催交时间', '更正前停联', '过期才更正'])(
   '改期与核对同发，重启后本人回应，按实际催交记录履约 %s',
   async (mode) => {
@@ -92,7 +102,7 @@ it.each(['确认已交', '交错入口', '未到催交时间', '更正前停联'
     const warning = await wake(s, owner, later, choose)
     expect(warning).toContain('提交要求有变')
     expect(warning).toContain('未提交')
-    expect(warning).not.toContain('留出上传')
+    expect(warning).not.toContain('查阅 eLearning 时')
     s = memory(JSON.parse(JSON.stringify(await load(s))))
     if (mode === '更正前停联') {
       const form = (await inboxStatus(s, owner, later)).reminders!
@@ -117,7 +127,9 @@ it.each(['确认已交', '交错入口', '未到催交时间', '更正前停联'
     s = memory(JSON.parse(JSON.stringify(await load(s))))
     const messages = await advance(s, owner, at + 1, due + 1, choose)
     if (mode === '交错入口' || mode === '未到催交时间') {
-      expect(messages).toEqual([[Math.max(at + 1, due - 120), expect.stringContaining('留出上传')]])
+      expect(messages).toEqual([
+        [Math.max(at + 1, due - 120), expect.stringContaining('查阅 eLearning 时')],
+      ])
       expect(messages[0]![1]).not.toMatch(/提交要求有变|核对时/)
     } else expect(messages).toEqual([])
     const b = await load(s)
@@ -141,7 +153,7 @@ it('撤回后重新提交可以核对新矛盾，同一版时限已经催过就�
       follow: { kind: 'retract', restore: false },
     }))
   expect((await correct('first', later + 1)).outcome.kind).toBe('retract')
-  expect(await wake(s, owner, later + 1, choose)).toContain('留出上传')
+  expect(await wake(s, owner, later + 1, choose)).toContain('查阅 eLearning 时')
   await receiveTogether(
     s,
     { owner, id: 'again', focus: paperId, text: '交了。' },
@@ -177,7 +189,7 @@ it('自报后平台仍显示未提交，单靠回顾发现矛盾。重启、重�
   expect(text).toContain('15:11')
   expect(text).toContain('eLearning')
   expect(text).toContain('未提交')
-  expect(text).not.toMatch(/提交失败|催交|留出上传/)
+  expect(text).not.toMatch(/提交失败|催交|留出上传|查阅 eLearning 时/)
   await feed(store, { ...sample, revision: 3, checked: later + 1 }, later + 1)
   await change(store, (b) => b.facts.wishes.push('重要的事情早点说。'))
   const restarted = memory(JSON.parse(JSON.stringify(await load(store))))

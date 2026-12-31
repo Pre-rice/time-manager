@@ -183,7 +183,7 @@ it('撤销群消息关联不取消平台提醒。即使模型臆造选项也不�
     kind: 'withdraw',
   }))
   expect(await wake(store, owner, at(1, 20), noModel)).toBeUndefined()
-  expect(await wake(store, owner, sample.due - 60, noModel)).toContain('留出上传')
+  expect(await wake(store, owner, sample.due - 60, noModel)).toContain('查阅 eLearning 时')
 })
 
 it('来源判断在途时换版，旧输出不能落地。另一条已授权读取不会被消息文字扩大', async () => {

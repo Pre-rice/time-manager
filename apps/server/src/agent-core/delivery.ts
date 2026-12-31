@@ -12,7 +12,7 @@ import { contactBatches, deliveryBasis } from './contactAudit'
 import { morningDelivery } from './morning'
 import { sharedExcerpts } from './preparation'
 import { waitingFor, type Book, type Edition } from './durable'
-import { describeAlert, submissionContactAt } from './submission'
+import { describeAlert, submissionContactAt, submissionMismatch } from './submission'
 import { alertHistory, pendingSubmissions } from './submissionContact'
 
 export type Address = { owner: string; batch: string }
@@ -89,22 +89,46 @@ function eligibility(book: Book, now: number, unchanged: boolean) {
       return facts.checkIns?.some((q) => q.matterId === id) ? '关闭' : '交出'
     }
     const match = alerts.match(id, position)
+    if (!match?.current) return '关闭'
+    const { item } = match
+    // 同一状态重新查新不改写原批次，接收记录仍须按登记时的原文对账。
+    const evidence = c.alertEvidence
     if (
-      !match?.current ||
-      facts.progress?.some((p) => p.matterId === id && p.status === 'submitted')
+      evidence &&
+      (!Number.isSafeInteger(evidence.checked) ||
+        evidence.checked > c.at ||
+        evidence.checked > item.submission!.checked!)
     )
       return '关闭'
-    const { item } = match
+    // 已交自报仍阻止催交。只有同一条自报与较新的平台记录仍冲突，才恢复原改期警示。
+    const mismatch = c.mismatch ? submissionMismatch(facts, item) : undefined
+    if (c.mismatch || facts.progress?.some((p) => p.matterId === id && p.status === 'submitted')) {
+      if (
+        !c.rescheduled ||
+        c.reminded !== false ||
+        !mismatch ||
+        !evidence ||
+        mismatch.turn !== c.mismatch ||
+        mismatch.latest !== evidence.report ||
+        mismatch.reported >= evidence.checked
+      )
+        return '关闭'
+      mismatch.checked = evidence.checked
+    }
     // 只恢复仍可完整独立表述的原文，不能让依赖同批排期说明的半句单独送出。
     const prior = book.state.contacts
       .slice(0, position - 1)
       .findLast((p) => p.alert && p.subjects[0]?.id === id)
     if (
-      describeAlert(item, {
-        fresh: prior?.alert !== c.alert,
-        included: false,
-        remind: !!c.reminded,
-      }) !== c.text
+      describeAlert(
+        item,
+        {
+          fresh: prior?.alert !== c.alert,
+          remind: !!c.reminded,
+          evidence,
+        },
+        mismatch,
+      ) !== c.text
     )
       return '关闭'
     // 永久停联已从 activeReminders 排除。未判断完的交代和有期限的暂停不能结清其余分项。

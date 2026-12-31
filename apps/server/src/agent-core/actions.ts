@@ -30,6 +30,7 @@ import {
   describeAlert,
   submissionContactAt,
   submissionMismatch,
+  type AlertEvidence,
   type Mismatch,
 } from './submission'
 import { checkInText, verifiedTopic, type CheckIn } from './checkIn'
@@ -146,6 +147,7 @@ export type Contact = {
   checkInEnd?: number
   alert?: string
   reminded?: boolean
+  alertEvidence?: AlertEvidence
   rescheduled?: true
   share?: { grant: string; confirmation?: string }
   signal?: { key: string; conversation: string; phase: SignalAction['phase'] }
@@ -334,6 +336,7 @@ export function startNotice(
   now: number,
   plan: ReturnType<typeof assess>['plan'],
   time: (minute: number) => string,
+  separate?: ReadonlySet<string>,
 ) {
   if (plan.kind !== 'feasible') return
   const blocks = facts.matters.flatMap((m) =>
@@ -361,7 +364,7 @@ export function startNotice(
 
   const matters = [...new Set([...involved, ...first].map((b) => b.matter.id))]
   const evidence = facts.matters
-    .filter((m) => matters.includes(m.id))
+    .filter((m) => matters.includes(m.id) && !separate?.has(m.id))
     .map((m) => describeSubmission(m, time))
     .filter(Boolean)
   const partial = involved.some(({ matter }) =>
@@ -640,6 +643,7 @@ export function blocked(
         if (
           !current ||
           current.turn !== action.mismatch.turn ||
+          current.latest !== action.mismatch.latest ||
           current.checked !== action.mismatch.checked ||
           current.reported !== action.mismatch.reported ||
           current.checked > now
@@ -725,9 +729,11 @@ function lastAlert(state: State, item: Matter) {
 }
 
 function reminderAt(facts: Snapshot, item: Matter) {
-  return facts.progress?.some((p) => p.matterId === item.id && p.status === 'submitted')
-    ? undefined
-    : item.submission?.alert?.remindAt
+  const s = item.submission
+  if (!s || s.unavailable || s.submitted || s.checked === null || s.alert?.remindAt === undefined)
+    return
+  if (facts.progress?.some((p) => p.matterId === item.id && p.status === 'submitted')) return
+  return s.alert.remindAt
 }
 
 export function alertAt(state: State, facts: Snapshot, item: Matter) {
@@ -744,7 +750,7 @@ export function alertAt(state: State, facts: Snapshot, item: Matter) {
     (prior?.alert === alert.key && prior.at >= at && prior.reminded !== false)
   )
     return
-  return Math.max(at, allowedAt)
+  return Math.max(at, allowedAt, item.submission!.checked!)
 }
 
 function renderPart(
@@ -766,22 +772,28 @@ function renderPart(
   if (action.kind === 'submission') {
     const item = facts.matters.find((m) => m.id === action.matterId)!
     const fresh = lastAlert(state, item)?.alert !== action.key
-    const included = [state.pending!.action, ...(state.pending!.rest ?? [])].some(
-      (p) =>
-        (p.kind === 'conflict' || (p.kind === 'contact' && p.startBy !== undefined)) &&
-        p.matters.includes(item.id),
-    )
-    const remind = (reminderAt(facts, item) ?? Infinity) <= now
+    const { checked, alert } = item.submission!
+    const remind =
+      checked !== null && checked <= now && (reminderAt(facts, item) ?? Infinity) <= now
     const record = unseenMismatch(state, facts, item)
     const mismatch = record && record.checked <= now ? record : undefined
+    const evidence =
+      checked !== null && (remind || mismatch)
+        ? {
+            checked,
+            reopened: alert!.reopened ?? null,
+            ...(mismatch && { report: mismatch.latest }),
+          }
+        : undefined
     return {
       at: now,
       alert: action.key,
       reminded: remind,
-      ...(fresh && item.submission!.alert?.previous && { rescheduled: true }),
+      ...(evidence && { alertEvidence: evidence }),
+      ...(fresh && alert?.previous && { rescheduled: true }),
       subjects: subjects(facts, [item.id]),
       ...(mismatch && { mismatch: mismatch.turn }),
-      text: describeAlert(item, { fresh, included, remind }, mismatch),
+      text: describeAlert(item, { fresh, remind, evidence }, mismatch),
     }
   }
   if (action.kind === 'checkIn') {
@@ -923,6 +935,8 @@ export function settle(
     ? planningCapacity(facts, now)
     : undefined
   let proofs: Conflict[] | undefined
+  // 排期可能下一分钟就失效。分项交接时，仍有效的提交提醒必须能独立说明时限。
+  const separate = new Set(batch.flatMap((p) => (p.kind === 'submission' ? [p.matterId] : [])))
   // 有 rest（包括空数组）表示已一次选完本轮内容。单选策略仍需回到剩余选项。
   const verified: Part[] = []
   for (const part of batch) {
@@ -937,16 +951,30 @@ export function settle(
       updated.reason = '执行前复核未通过'
       return { state: updated, result: reason }
     }
-    if (part.kind === 'conflict') {
+    if (
+      part.kind === 'conflict' ||
+      (part.kind === 'contact' &&
+        part.startBy !== undefined &&
+        facts.startWarning &&
+        part.matters.some((id) => separate.has(id)))
+    ) {
       // 执行时空档可能已经缩短。按最新试排重写选择，不照发旧文本。
       const zone = createBusinessTimeZone(facts.startWarning!.timeZone)
-      proofs ??= conflicts(facts, capacity!, (t) => zone.format(new Date(t * 60000)).slice(0, 16))
-      const current = proofs.find(
-        (p) => p.keys.length === part.keys.length && p.keys.every((key, n) => key === part.keys[n]),
-      )
-      if (!current || blocked(state, facts, current, now)) {
+      const time = (t: number) => zone.format(new Date(t * 60000)).slice(0, 16)
+      let current: Part | undefined
+      if (part.kind === 'conflict') {
+        proofs ??= conflicts(facts, capacity!, time, separate)
+        current = proofs.find(
+          (p) =>
+            p.keys.length === part.keys.length && p.keys.every((key, n) => key === part.keys[n]),
+        )
+      } else {
+        current = startNotice(facts, now, capacity!.plan, time, separate)
+        if (current?.matters.some((id) => !part.matters.includes(id))) current = undefined
+      }
+      if (!current || blocked(state, facts, current, now, channel)) {
         updated.next = now
-        updated.reason = '重新核对排期冲突'
+        updated.reason = part.kind === 'conflict' ? '重新核对排期冲突' : '重新核对排期提醒'
         return { state: updated, result: updated.reason }
       }
       verified.push(current)
