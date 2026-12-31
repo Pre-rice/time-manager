@@ -52,11 +52,13 @@ import { materialSteps, projectReplies, projectSteps, retainedSteps } from './pr
 import { invitationContext, submissionTiming } from './invitationContext'
 import { progressCases } from './projectProgress'
 import { nextExperiments } from './nextReminder'
+import { contactExperiments } from './contactReview'
 
 const openGroup =
   (group: number) => (ask: Parameters<typeof openConversation>[0], record: (row: object) => void) =>
     openConversation(ask, record, group)
 const scenarios = {
+  ...contactExperiments,
   ...nextExperiments,
   projectBefore: progressCases(false),
   projectAfter: progressCases(true),
@@ -296,6 +298,7 @@ export async function compare(
     Object.hasOwn(pairedDays, experiment) ||
     Object.hasOwn(roleExperiments, experiment) ||
     Object.hasOwn(nextExperiments, experiment) ||
+    Object.hasOwn(contactExperiments, experiment) ||
     Object.hasOwn(outages, experiment) ||
     Object.hasOwn(reminderExperiments, experiment) ||
     experiment === 'reminderClarification' ||

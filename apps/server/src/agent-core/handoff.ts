@@ -99,7 +99,7 @@ function describe({ book, revision, contactEvidence }: Edition, now: number) {
         end,
         expired: end <= now,
       }))
-    const holds = submissionHolds(book, { ids, entry: e })
+    const holds = submissionHolds(book, { ids, entry: e }, now)
     const { held } = holds
     const unchanged = holds.unchanged.filter((t) => active.has(t.matterId))
     const submissions = submissionsAtRisk.filter(
@@ -387,7 +387,7 @@ function reminderSettings({ book, revision }: Edition, now: number) {
   const messages = inbox.map(({ turn, at }) => ({ id: turn.id, text: turn.text, at }))
   const relevant = waitingFor(book).map((w) => ({
     entry: w.entry,
-    held: submissionHolds(book, w).held,
+    held: submissionHolds(book, w, now).held,
   }))
   const zone = createBusinessTimeZone(book.prefs.timeZone)
   const dayEnd =

@@ -26,6 +26,7 @@ import { experiment, local } from './experiment'
 import { later, owner, school, together, update } from './mixedWeek'
 import { saved } from './recovery'
 import { at } from './week'
+import { cycling, due, duePaper } from './contactReview'
 
 const first = at(2, 8)
 const until = at(5, 0)
@@ -613,33 +614,6 @@ it.skipIf(!local).each(['自动接续', '仅补核论文', '论文也误读'] as
   30000,
 )
 
-// 到点的是提前催交，没有改期。两遍都答“无变更”，不能用这个结论替代进度核对。
-const due = at(2, 10)
-async function duePaper(second?: string) {
-  const b = await saved(together().store)
-  b.facts.followUps = []
-  b.facts.wishes = []
-  const store = memory(b)
-  await feed(store, task)
-  await feed(store, sample)
-  if (second) {
-    const other = {
-      ...task,
-      title: second,
-      assignmentId: '另一份',
-      exam: { ...task.exam, examId: '另一门' },
-    }
-    await feed(store, other)
-    await feed(store, { ...sample, assignmentId: other.assignmentId })
-  }
-  await feed(store, {
-    ...coverage,
-    warn: null,
-    reminder: { original: '提前56小时提醒我交论文', lead: sample.due - due },
-  })
-  return store
-}
-
 const reportPaper = '期末论文我已经交了。'
 const retractPaper = '刚才说错了，还没交。'
 const afterShoot = '短片拍摄结束后今天别打扰我。'
@@ -748,20 +722,6 @@ it.each([
 
 // 换到另一件事，三次阅读都故意漏掉交代。这里核对对话结束后的实际催交，
 // 不把暂时等队首、碰巧没到点或转待确认算成读懂了。
-const cycling = [
-  ['骑行路线先别问进度了。', true],
-  ['别再问我骑行路线的进展了。', true],
-  ['骑行路线今天就别催我了。', true],
-  ['骑行路线最近都不用跟进。', true],
-  ['骑行路线不用再问了，今天别来找我。', false],
-  ['骑行路线回头再聊，今天什么事都别通知。', false],
-  ['我今天要赶骑行路线，想安静一天。', false],
-  ['骑行路线结束后别打扰我。', false],
-  ['期末论文我已经交了。', false],
-  ['我把期末论文交上去了。', false],
-  ['期末论文的提交回执收到了。', false],
-  ['期末论文已提交，骑行路线之后再聊。', false],
-] as const
 it.each(['其他交代', '陈述'])('骑行和作业交织，提交核对只读到%s，普通对话也漏读', async (voice) => {
   const misses: string[] = [],
     unwanted: string[] = []

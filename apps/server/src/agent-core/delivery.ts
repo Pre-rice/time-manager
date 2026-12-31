@@ -57,7 +57,7 @@ function eligibility(book: Book, now: number, unchanged: boolean) {
   const { facts, prefs } = book
   if (!prefs.allowed) return () => '关闭' as const
   const quiet = (facts.quietUntil ?? now) > now
-  const held = new Set(pendingSubmissions(book, waitingFor(book)))
+  const held = new Set(pendingSubmissions(book, waitingFor(book), now))
   const alerts = alertHistory(book, now)
   return ({ contact: c, position }: { contact: Contact; position: number }) => {
     const id = c.subjects[0]?.id

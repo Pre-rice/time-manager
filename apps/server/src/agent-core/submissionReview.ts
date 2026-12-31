@@ -12,7 +12,7 @@ function reminderHolds(book: Book, now: number) {
   const { facts } = book
   const holds = new Map<string, '待澄清' | '消息待处理'>()
   if (!book.prefs.allowed || (!book.inbox.length && !facts.reminderQuestions?.length)) return holds
-  const pending = new Set(pendingSubmissions(book, waitingFor(book)))
+  const pending = new Set(pendingSubmissions(book, waitingFor(book), now))
   for (const target of activeReminders(book, now) ?? []) {
     const id = target.matterId
     const stop = submissionStop(facts, id)

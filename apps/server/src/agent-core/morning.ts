@@ -542,7 +542,7 @@ function render(book: Book, m: Morning, now: number, other: Contact[]) {
     const end = minute(zone.businessDayRange(shiftBusinessDate(day, m.daysAhead)).end)
     const deadlines: string[] = []
     // 清单里可能还有未单独约过催交的作业。不能因放行日历就把待核实的事项写进晨报。
-    const held = new Set(pendingSubmissions(book, waitingFor(book)))
+    const held = new Set(pendingSubmissions(book, waitingFor(book), now))
     const unknown = book.inbox.some(
       (e) => !e.selectedOption && pendingSubmissionScope(book, e) === undefined,
     )

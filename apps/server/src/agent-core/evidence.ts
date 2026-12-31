@@ -1,6 +1,12 @@
 import { parseAssignments } from '@tm/shared/elearning'
 import { z } from 'zod'
-import { matterId, withSubmission, reminderRevision, type Submission } from './submission'
+import {
+  canDeferContact,
+  matterId,
+  withSubmission,
+  reminderRevision,
+  type Submission,
+} from './submission'
 export { matterId } from './submission'
 import type { Book } from './durable'
 import { refreshSignals } from './attribution'
@@ -369,6 +375,7 @@ export function project(book: Book, now: number) {
   if (facts.reminderQuestions?.length)
     facts.reminderQuestions = facts.reminderQuestions.filter((q) => {
       const item = facts.matters.find((m) => m.id === q.matterId)
+      if (q.until !== undefined && !canDeferContact(item, q.until)) return false
       const course = school.courses.find((c) => c.courseId === item?.submission?.courseId)
       return item?.title === q.title && reminderRevision(facts, course) === q.revision
     })

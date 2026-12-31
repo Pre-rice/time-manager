@@ -13,12 +13,13 @@ import {
   hasContext,
   reviewStatements,
 } from './intentReview'
-import { matterId, reminderRevision, submissionStop } from './submission'
+import { canDeferContact, matterId, reminderRevision, submissionStop } from './submission'
 import { createBusinessTimeZone } from '@tm/shared'
 
 export type Target = { matterId: string; title: string; revision: number | string }
 export type ReminderChoice = { matterId: string; decision: '继续' | '今天暂停' | '停止' }
 export type ContactReview = Target & {
+  concern?: { kind: '可能已交' | '整体静默'; quote: string; until: number; only: boolean }
   confirmedAt?: number
   decision: '照旧' | '停止' | '等待' | '今天暂停'
   until?: number
@@ -211,7 +212,7 @@ function stillUnchanged(book: Book, entry: Book['inbox'][number], current?: Targ
 type Waiting = { entry: Book['inbox'][number]; ids: Set<string> }
 
 // 说明给本人的范围与执行时的范围共用一次核对。多条在途消息中只要有一条暂缓就不能联系。
-export function submissionHolds(book: Book, { entry, ids }: Waiting) {
+export function submissionHolds(book: Book, { entry, ids }: Waiting, now: number) {
   const current = activeReminders(book, entry.at)
   // 本人直接重定后，永久停止的条目已不在活跃名单里，仍须核对是否同一版。
   const replaced = entry.superseded && activeReminders(book, entry.at, true)
@@ -237,14 +238,21 @@ export function submissionHolds(book: Book, { entry, ids }: Waiting) {
       entry.superseded?.some((t) => t.matterId === m.id && replaced?.some((c) => sameContact(c, t)))
     )
       continue
-    const verified = entry.alerts?.find((c) => c.matterId === m.id && c.decision === '照旧')
+    const verified = entry.alerts?.find(
+      (c) =>
+        c.matterId === m.id &&
+        (c.decision === '照旧' ||
+          (c.concern?.only &&
+            !c.clarify &&
+            (c.concern.until <= now || !canDeferContact(m, c.concern.until)))),
+    )
     if (!verified || !current?.some((t) => sameContact(t, verified))) held.add(m.id)
   }
   return { held, unchanged }
 }
 
-export function pendingSubmissions(book: Book, waiting: Waiting[]) {
-  return [...new Set(waiting.flatMap((w) => [...submissionHolds(book, w).held]))]
+export function pendingSubmissions(book: Book, waiting: Waiting[], now: number) {
+  return [...new Set(waiting.flatMap((w) => [...submissionHolds(book, w, now).held]))]
 }
 
 export function changesReminder(c: ContactReview) {
@@ -280,6 +288,18 @@ export function commitContacts(
         return '「' + c.title + '」的暂停时段已过，未改动之后的提醒。'
       const { facts } = book
       const prior = facts.reminderQuestions?.find((q) => sameContact(q, c))
+      // 单次复核的疑点不能把更早的待确认改成到点自动解除。
+      if (
+        prior &&
+        c.clarify &&
+        c.until !== undefined &&
+        !(
+          prior.until !== undefined &&
+          prior.concern === '可能已交' &&
+          c.concern?.kind === '整体静默'
+        )
+      )
+        return '「' + c.title + '」仍待你确认。'
       if (prior) {
         facts.reminderQuestions = facts.reminderQuestions!.filter((q) => q !== prior)
         facts.version++
@@ -288,10 +308,19 @@ export function commitContacts(
         const { matterId, title, revision } = c
         facts.reminderQuestions = [
           ...(facts.reminderQuestions ?? []),
-          { matterId, title, revision, turn: turn.id },
+          {
+            matterId,
+            title,
+            revision,
+            turn: turn.id,
+            ...(c.until !== undefined && c.concern && { until: c.until, concern: c.concern.kind }),
+          },
         ]
         facts.version++
-        asking.push('「' + title + '」')
+        const doubt = c.concern?.kind === '可能已交' ? '还没确认是否已交' : '可能希望暂时安静'
+        const when =
+          c.until !== undefined ? '（' + doubt + '，最晚暂缓到今天结束，时限提前会重新核对）' : ''
+        asking.push('「' + title + '」' + when)
         return c.staleReply ? '无法核实你回复的那条提醒是否适用当前约定。' : ''
       }
       if (c.decision === '照旧') {

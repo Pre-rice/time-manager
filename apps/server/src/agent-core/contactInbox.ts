@@ -26,7 +26,7 @@ function describe(book: Book, now: number, revision: number) {
   const time = (minute: number) => zone.format(new Date(minute * 60000)).slice(0, 16)
   const rows = new Map(submissionRows(book, now, time).map((r) => [r.matterId, r]))
   const targets = activeReminders(book, now, true)
-  const held = new Set(pendingSubmissions(book, waitingFor(book)))
+  const held = new Set(pendingSubmissions(book, waitingFor(book), now))
   const titles = new Map(facts.matters.map((m) => [m.id, m.title]))
 
   // 历史只说明当时的联系缘由。原文可能含已失效的催促、建议或不再允许打开的资料。

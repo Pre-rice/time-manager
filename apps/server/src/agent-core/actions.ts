@@ -58,7 +58,14 @@ export type Snapshot = Calendar & {
   quietUntil?: number
   awaiting?: string[]
   awaitingSubmissions?: string[]
-  reminderQuestions?: { matterId: string; turn: string; title: string; revision: number | string }[]
+  reminderQuestions?: {
+    matterId: string
+    turn: string
+    title: string
+    revision: number | string
+    until?: number
+    concern?: '可能已交' | '整体静默'
+  }[]
   stoppedSubmissions?: ({ matterId: string; until?: number } & (
     { turn: string; morning?: never } | { turn?: never; chosenAt: number; morning?: string }
   ))[]

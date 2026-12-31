@@ -45,15 +45,18 @@ export function submissionStop(facts: Snapshot, id: string) {
   return reminder !== undefined && reminder < stop.until ? { ...stop, until: reminder } : stop
 }
 
+// 仅用于第二遍单独提出的疑点。应交和入口关闭取较早者，不能用一次猜测耗尽履约机会。
+export function canDeferContact(item: Matter | undefined, until: number) {
+  return !!item?.submission && !item.submission.unavailable && item.due !== null && item.due > until
+}
+
 // 停的是这份作业的提交提醒和改期警示。换一个消息来源不能绕开同一项约定。
 export function submissionContactAt(facts: Snapshot, id: string) {
-  if (
-    facts.reminderQuestions?.some((q) => q.matterId === id) ||
-    facts.awaitingSubmissions?.includes(id)
-  )
-    return
+  const question = facts.reminderQuestions?.find((q) => q.matterId === id)
+  if ((question && question.until === undefined) || facts.awaitingSubmissions?.includes(id)) return
   const stop = submissionStop(facts, id)
-  return stop ? stop.until : 0
+  if (stop && stop.until === undefined) return
+  return Math.max(stop?.until ?? 0, question?.until ?? 0)
 }
 
 export function matterId(t: Pick<Submission, 'courseId' | 'assignmentId'>) {
