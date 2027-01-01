@@ -10,7 +10,7 @@ import {
 } from '../../src/agent-core/handoff'
 import { setMorning } from '../../src/agent-core/morning'
 import { matterId } from '../../src/agent-core/submission'
-import { ModelUnavailable } from '../../src/agent-core/responsibilities'
+import { ModelUnavailable, recoveriesPerMinute } from '../../src/agent-core/responsibilities'
 import type { Ask } from '../../src/agent-core/agreements'
 import { serviceReady, work, workAt } from '../../src/agent-core/worker'
 import { memory, monday } from './direct'
@@ -399,6 +399,75 @@ it('整句确认只办当前这一条，下一条仍能挡住别的提醒，旧�
   ])
 })
 
+it
+  .skipIf(!local)
+  .each(['原样', '旧存档', '换约定', '分段损坏', '分类被改', '复核分歧', '静默漏读'])(
+  '关门前一分钟恢复，只够一次判断 · %s',
+  async (mode) => {
+    const silent = mode === '静默漏读'
+    const text = silent ? messages.代交.slice(0, -1) + '今天想安静一天。' : messages.闲聊
+    const lock = at(2, 12)
+    const last = lock - 1
+    let ready = false
+    const ask = Object.assign(
+      vi.fn(async (_: string, input: string) => {
+        const d = JSON.parse(input)
+        if (d.约定)
+          return {
+            parts: [{ quote: text, voice: silent ? '其他交代' : '陈述' }],
+            ...(silent && {
+              role: {
+                title: task.title,
+                quote: text,
+                speaker: '本人',
+                actor: '他人',
+                who: '组长',
+                verb: '刚才帮我们这组交上去了今天想安静一天',
+                time: '已发生',
+                action: '其他',
+              },
+            }),
+          }
+        if (!ready) return offline()
+        expect(Object.keys(d)).toEqual(['原话', '提醒清单'])
+        return {
+          items: [
+            { id: 1, effect: '无变更' },
+            { id: 2, effect: mode === '复核分歧' ? '停止' : '无变更' },
+          ],
+        }
+      }),
+      { service: 'flash' },
+    )
+    const { s, through, clock, received, restart } = await playback(ask)
+    await through(at(2, 10))
+    await receiveByResponsibility(s, { owner, id: 'one', text, conversation: 'main' }, clock(), ask)
+    await through(at(2, 11))
+    await feed(s, { ...sample, ...other, checked: clock(), revision: 2, lock }, clock())
+    await through(last)
+    expect(received.filter((x) => x.startsWith('「计算方法'))).toEqual([])
+    const { book, revision } = await s.load(owner)
+    const entry = book.inbox[0]!
+    expect(entry.alerts).toBeUndefined()
+    expect(entry.reminderDraft).toBeDefined()
+    if (mode === '旧存档') delete entry.reminderDraft
+    if (mode === '换约定') entry.targets![0]!.revision = 'new'
+    if (mode === '分段损坏') entry.reminderDraft!.parts[0]!.quote = '别的原话'
+    if (mode === '分类被改') entry.reminderDraft!.parts[0]!.voice = '询问'
+    book.retryMinutes = Array(recoveriesPerMinute - 1).fill(last)
+    expect(await s.save(owner, revision, book)).toBe(true)
+    await restart(last, 'ready')
+    ready = true
+    await through(last)
+    expect(ask).toHaveBeenCalledTimes(3)
+    expect((await saved(s)).retryMinutes).toHaveLength(recoveriesPerMinute)
+    expect(!!JSON.parse(ask.mock.calls[2]![1]).提醒清单).toBe(
+      ['原样', '复核分歧', '静默漏读'].includes(mode),
+    )
+    expect(received.filter((x) => x.startsWith('「计算方法'))).toHaveLength(Number(mode === '原样'))
+  },
+)
+
 const faults = (Object.keys(messages) as Scene[]).flatMap((scene) =>
   ['提醒复核', '对话或晨报'].flatMap((cut) => {
     const report = scene === '代交' || scene === '回执'
@@ -446,6 +515,7 @@ it.skipIf(!local).each(faults)(
     expect(ask).toHaveBeenCalledTimes(initial)
     const settled = scene === '停联' && cut === '对话或晨报'
     expect(blocked?.outage?.epoch).toBe(settled ? undefined : 1)
+    expect(!!blocked?.reminderDraft).toBe(cut === '提醒复核')
     if (confirmed) {
       const choice = view.progress[0]!
       expect(choice).toMatchObject({
@@ -502,10 +572,11 @@ it.skipIf(!local).each(faults)(
     expect(b.ahead).toBeUndefined()
     expect(b.receipts.map((r) => r.turn.id)).toEqual(confirmed ? ['down', 'answer'] : ['down'])
     expect(b.receipts[0]?.turn.text).toBe(messages[scene])
+    expect(b.receipts[0]?.reminderDraft).toBeUndefined()
     expect(ask).toHaveBeenCalledTimes(
       whole || settled
         ? initial
-        : initial + (cut === '提醒复核' ? 2 : 0) + (scene === '停联' ? 1 : 2),
+        : initial + (cut === '提醒复核' ? 1 : 0) + (scene === '停联' ? 1 : 2),
     )
     if (confirmed) {
       expect(b.receipts[0]?.progressQuestion).toBeUndefined()

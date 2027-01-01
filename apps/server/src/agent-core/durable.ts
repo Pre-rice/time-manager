@@ -86,6 +86,7 @@ import {
   planReminders,
   readReminderBatch,
   readReminderDecision,
+  type ReminderDraft,
   type ReminderPlan,
 } from './reminderDecisions'
 import {
@@ -169,6 +170,7 @@ type Incoming = {
   adjacentReport?: string
   targets?: Target[]
   reminderPlan?: ReminderPlan
+  reminderDraft?: ReminderDraft
   superseded?: (ReminderChoice & Target & { at: number })[]
   unchanged?: (Target & { quote: string })[]
   alerts?: ContactReview[]
@@ -1256,10 +1258,15 @@ function metered(
   mode: Attempt | 'reviewRecovery' | 'contacts' | { morning: number },
   claim?: Incoming['recovery'],
   peers: Incoming[] = [],
-): (system: string | [string, string], input: string, batch?: Incoming[]) => Promise<unknown> {
+): (
+  system: string | [string, string],
+  input: string,
+  context?: Incoming[] | ReminderDraft,
+) => Promise<unknown> {
   let disconnected = false
   const key = mode === 'recovery' || mode === 'reviewRecovery' ? mode : undefined
-  return async (system, input, batch) => {
+  return async (system, input, context) => {
+    const batch = Array.isArray(context) ? context : undefined
     if (disconnected) return null
     const count = typeof system === 'string' ? 1 : 2
     for (let n = 0; n < 3; n++) {
@@ -1365,6 +1372,9 @@ function metered(
             continue
           }
           current.outage = outage
+          // 第一遍没有任何执行权。只有本次复核确实中断，才随故障一起留给下次独立复核。
+          if (context && !Array.isArray(context) && missingContacts(current)?.length)
+            current.reminderDraft = context
           for (const peer of peers) {
             const member = latest.book.inbox.find((e) => e.turn.id === peer.turn.id)
             if (member && isDeepStrictEqual(member.reviewRecovery, claim) && !member.alerts) {
@@ -1409,13 +1419,19 @@ async function reviewIncoming(
   before: Book,
   entry: Incoming,
   time: () => number,
-  ask: Ask,
+  ask: ReturnType<typeof metered>,
 ): Promise<{ book: Book; draft?: Reading }> {
   const missing = missingContacts(entry)
   if (!missing?.length) return { book: before }
   const { turn } = entry
   const review = entry.reminderPlan
-    ? await readReminderDecision(turn.text, entry.targets!, entry.reminderPlan, ask)
+    ? await readReminderDecision(
+        turn.text,
+        entry.targets!,
+        entry.reminderPlan,
+        ask,
+        entry.reminderDraft,
+      )
     : await reviewContacts(before, turn, missing, entry.at, ask)
   // 判断中断时本人可能已经接手。重新读取，不能用请求前的快照答复仍在等待。
   if (!review) return { book: (await read(store, turn.owner, time())).book }
@@ -1443,6 +1459,7 @@ async function reviewIncoming(
     if (!current.alerts && 'otherTopic' in review && review.otherTopic)
       current.otherTopic = review.otherTopic
     current.alerts = checks.map((c) => checkAlertReply(book, turn, c))
+    delete current.reminderDraft
     if (!missingContacts(current)?.length) delete current.reviewRecovery
     schedule(book, time(), true)
     if (await store.save(turn.owner, revision, book))
@@ -1562,7 +1579,7 @@ export async function handleIncoming(
   const time = processingTime(start, clock)
   const request = metered(store, turn, time, ask, mode, entry.recovery)
   ask = request
-  let { book: before, draft } = await reviewIncoming(store, queued, entry, time, ask)
+  let { book: before, draft } = await reviewIncoming(store, queued, entry, time, request)
   const head = before.inbox[0]
   if (
     draft &&
@@ -1571,7 +1588,7 @@ export async function handleIncoming(
     head.alerts?.every((c) => c.decision === '等待')
   ) {
     // 仅补问未列出的对象。补问的分类不代表整份判断，不能据此跳过处理。
-    before = (await reviewIncoming(store, before, head, time, ask)).book
+    before = (await reviewIncoming(store, before, head, time, request)).book
     draft = undefined
   }
   const completed = existing(before, turn)

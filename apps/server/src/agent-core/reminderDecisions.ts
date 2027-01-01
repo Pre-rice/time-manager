@@ -1,5 +1,5 @@
+import { createHash } from 'node:crypto'
 import { z } from 'zod'
-import type { Ask } from './agreements'
 import type { Book, Turn } from './durable'
 import { reminderPrompt, sameContact, type ContactReview, type Target } from './submissionContact'
 import { matterId } from './submission'
@@ -18,7 +18,7 @@ import {
   possibleSubmissionReport,
 } from './checkIn'
 import { simpleControl } from './turnReading'
-import { conflicts, roleInstruction, type VoiceCheck } from './role'
+import { conflicts, quotedRole, roleInstruction, type VoiceCheck } from './role'
 import { combined, matchCurrent, sharedPrompt, type SharedReading } from './sharedReading'
 
 const ids = z.array(z.number().int().positive())
@@ -40,6 +40,11 @@ const part = z.union([
 const answer = z.strictObject({ parts: z.array(part).min(1) })
 const withRole = answer.extend({ role: z.unknown().optional() })
 export type ReminderPart = z.infer<typeof part>
+export type ReminderDraft = {
+  key: string
+  parts: ReminderPart[]
+  role?: ReturnType<typeof quotedRole>
+}
 const decision = z.enum(['无变更', '维持', '停止', '今天暂停', '澄清'])
 type Decision = z.infer<typeof decision>
 
@@ -601,7 +606,8 @@ export async function readReminderDecision(
   text: string,
   targets: Target[],
   plan: ReminderPlan,
-  ask: Ask,
+  ask: (system: string, input: string, draft?: ReminderDraft) => Promise<unknown>,
+  saved?: ReminderDraft,
 ): Promise<(ReturnType<typeof finish> & { shared?: SharedReading }) | undefined> {
   const titles = numbered(targets)
   const question = plan.question && {
@@ -636,25 +642,51 @@ export async function readReminderDecision(
         正在回复的提醒所指作业: plan.focus,
       }),
   }
-  const read = async (system: string, data: object) => {
-    const value = await ask(
-      system + context + (shared?.instruction ?? ''),
-      JSON.stringify({ ...data, ...input }),
-    )
+  const request = (system: string, data: object) =>
+    [system + context + (shared?.instruction ?? ''), JSON.stringify({ ...data, ...input })] as const
+  const decode = (value: unknown) => {
     return shared ? combined.safeParse(value).data : { reminders: value, current: undefined }
   }
   const pass = firstPass(plan)
-  const first = await read(pass.system, {
+  const start = request(pass.system, {
     本人原话: text,
     约定: titles,
     核对分工的事项: pass.title,
   })
-  const reading = parse(text, targets, plan, first?.reminders)
+  // 只复用同一份收件的第一遍分段。标题相同也须核对编号顺序、对象和约定版本。
+  // 涉及另一项委托的共用阅读仍整组重做。第二遍始终独立读原文。
+  function checkpoint(reading: ReturnType<typeof parse>): ReminderDraft | undefined {
+    if (shared || !reading) return
+    const role = pass.title ? quotedRole(reading.role, text, pass.title) : undefined
+    if (pass.title && !role) return
+    // 先按同一份结构解析再核对摘要，避免 jsonb 调整字段顺序。
+    const fields = { parts: reading.parts, ...(role && { role }) }
+    const key = createHash('sha256')
+      .update(JSON.stringify([start, targets.map((t) => [t.matterId, t.revision]), fields]))
+      .digest('hex')
+    return { key, ...fields }
+  }
+  const cached =
+    saved &&
+    parse(text, targets, plan, {
+      parts: saved.parts,
+      ...(saved.role && { role: saved.role }),
+    })
+  const prior = checkpoint(cached)
+  const reuse = prior && prior.key === saved?.key
+  const first = reuse ? undefined : decode(await ask(...start))
+  const reading = reuse ? cached : parse(text, targets, plan, first?.reminders)
   if (!reading) return
-  const second = await read(checkInstruction(targets.length, plan), {
-    原话: text,
-    提醒清单: titles,
-  })
+  const draft = reuse ? prior : checkpoint(reading)
+  const second = decode(
+    await ask(
+      ...request(checkInstruction(targets.length, plan), {
+        原话: text,
+        提醒清单: titles,
+      }),
+      draft,
+    ),
+  )
   if (!shared) return reconcile(targets, plan, reading, second?.reminders)
   if (!first?.current || !second?.current) return
   const result = matchCurrent(plan, reading.parts, reading.rest, first.current, second.current)

@@ -109,6 +109,7 @@ function companions(book: Book, first: Book['inbox'][number], now: number) {
   const peers: Book['inbox'] = []
   if (
     !first.reminderPlan ||
+    first.reminderDraft ||
     first.reminderPlan.question ||
     first.reminderPlan.focus !== undefined ||
     retryAt(book, 2) > now ||
@@ -131,6 +132,7 @@ function companions(book: Book, first: Book['inbox'][number], now: number) {
       !plan.restored ||
       plan.at > now ||
       e.reviewRecovery ||
+      e.reminderDraft ||
       e.alerts ||
       e.turn.owner !== first.turn.owner ||
       e.turn.conversation !== first.turn.conversation ||

@@ -233,6 +233,7 @@ export function completeTurn(book: Book, index: number, receipt: Receipt) {
   book.inbox.splice(index, 1)
   delete receipt.independent
   delete receipt.reviewRecovery
+  delete receipt.reminderDraft
   delete receipt.outage
   if (receipt.recovery) delete receipt.recovery.reclaimAt
   recordReceipt(book, receipt, index ? pending.independent!.position : book.receipts.length)

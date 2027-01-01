@@ -17,7 +17,8 @@ import { answer } from './sharedReading'
 
 it.each([
   ['daysMixed', 5, 7],
-  ['daysInterrupted', 7, 9],
+  // 第二遍中断时，单独核对提醒能接着复核。共用阅读仍需重新取得两份完整判断。
+  ['daysInterrupted', 7, 8],
   ['daysRestarted', 5, 7],
 ] as const)('连续三天核对后台返回、办理顺序和等待范围 %s', async (group, joint, separate) => {
   const rows: object[] = []
