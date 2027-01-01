@@ -221,8 +221,11 @@ export function receiptFor(book: Book, id: string) {
   )
 }
 
-// 回执可以立即交给本人，但只有前文齐全时才成为下一轮可见的话题。
-// 位置代表收件顺序，同一分钟收下多条也不依赖完成先后或系统时间。
+// 收件和本人直接操作共用同一条时间线。同一分钟内也按写入顺序排列。
+export function nextPosition(book: Book) {
+  return book.receipts.length + (book.ahead?.length ?? 0) + book.inbox.length
+}
+
 export function completeTurn(book: Book, index: number, receipt: Receipt) {
   const pending = book.inbox[index]!
   // 旧存档可能只在待办消息上有停服期限。
@@ -232,8 +235,12 @@ export function completeTurn(book: Book, index: number, receipt: Receipt) {
   delete receipt.reviewRecovery
   delete receipt.outage
   if (receipt.recovery) delete receipt.recovery.reclaimAt
-  if (index > 0) {
-    const position = pending.independent!.position
+  recordReceipt(book, receipt, index ? pending.independent!.position : book.receipts.length)
+}
+
+// 回执可以立即交给本人，但只有前文齐全时才成为下一轮可见的话题。
+export function recordReceipt(book: Book, receipt: Receipt, position = nextPosition(book)) {
+  if (position > book.receipts.length) {
     book.ahead ??= []
     book.ahead.push({ position, receipt })
     book.ahead.sort((a, b) => a.position - b.position)
@@ -243,4 +250,27 @@ export function completeTurn(book: Book, index: number, receipt: Receipt) {
   while (book.ahead?.[0]?.position === book.receipts.length)
     book.receipts.push(book.ahead.shift()!.receipt)
   if (!book.ahead?.length) delete book.ahead
+}
+
+export function confirmHead(
+  book: Book,
+  now: number,
+  reply: string,
+  extra: Pick<Receipt, 'matterId' | 'alerts' | 'controls'>,
+  outcome: Receipt['outcome'] = { kind: 'none', reply: '' },
+) {
+  const entry = book.inbox[0]!
+  completeTurn(book, 0, {
+    turn: entry.turn,
+    at: entry.at,
+    version: entry.version,
+    ...(entry.requests !== undefined && { requests: entry.requests }),
+    ...(entry.recovery && { recovery: entry.recovery }),
+    ...(entry.superseded && { superseded: entry.superseded }),
+    ...extra,
+    reply,
+    outcome,
+    contactCount: book.state.contacts.length,
+    confirmedAt: now,
+  })
 }

@@ -18,6 +18,7 @@ import {
   completeTurn,
   independent,
   independentTitle,
+  nextPosition,
   singleRequest,
   ModelUnavailable,
   receiptFor,
@@ -797,7 +798,7 @@ async function enqueue(store: Store, turn: Turn, now: number, protocol: Protocol
         independent: {
           title,
           ...(protocol === 'roles' && { verify: true }),
-          position: book.receipts.length + (book.ahead?.length ?? 0) + book.inbox.length,
+          position: nextPosition(book),
         },
       }),
       ...(progress && { progressAtArrival: structuredClone(progress) }),
@@ -880,6 +881,18 @@ const invalidReply = {
   outcome: { kind: 'invalid', reply: '还没核对清楚这次答复，相关约定暂缓。' } as const,
 }
 
+// 只有队首可以处理进度。提前入账的本人确认一定排在它之后，即使二者在同一分钟。
+function newerProgress(book: Book, matterId?: string) {
+  return (
+    matterId &&
+    book.ahead?.some(
+      ({ receipt }) => receipt.matterId === matterId && receipt.outcome.kind === 'report',
+    )
+  )
+}
+
+const keptProgress = { kind: 'none', reply: '已保留你后来确认的进度。' } as const
+
 async function understandReply(
   before: Book,
   first: Incoming,
@@ -919,6 +932,7 @@ async function understandReply(
     return { ...checked, matterId: scope.reading!.matterId, outcome: { kind: 'none', reply: '' } }
   // 已经不能写到原作业的自报，无须再花一次判断。独立核实的停查仍然生效。
   const matterId = first.progressAtArrival!.item.id
+  if (newerProgress(before, matterId)) return { ...checked, matterId, outcome: keptProgress }
   if (
     !isDeepStrictEqual(
       first.progressAtArrival,
@@ -1021,6 +1035,8 @@ async function understandRemainder(
   const turn = { ...first.turn, text }
   const shared = first.reminderPlan?.shared
   if (first.quoted && (first.quoted.choice || shared?.disputedProgress)) {
+    if (newerProgress(before, first.quoted.matterId))
+      return { answer: '', matterId: first.quoted.matterId, outcome: keptProgress }
     if (
       !first.progressAtArrival ||
       !isDeepStrictEqual(first.progressAtArrival, progressSubject(before.facts, turn, first.quoted))
@@ -1615,6 +1631,12 @@ export async function handleIncoming(
     if (mode === 'recovery' && entry.recovery?.attempts !== book.inbox[index]!.recovery?.attempts)
       throw stale()
     if (!isDeepStrictEqual(first.alerts, book.inbox[index]!.alerts)) throw stale()
+    const replacedProgress =
+      !early &&
+      newerProgress(book, decision.matterId) &&
+      (proposed.kind === 'retract' ||
+        (proposed.kind === 'clarify' && proposed.progress) ||
+        ('basis' in proposed && (proposed.basis === 'finished' || proposed.basis === 'submitted')))
     if (early) {
       const pending = book.inbox[index]!
       if (
@@ -1630,7 +1652,16 @@ export async function handleIncoming(
         if (await store.save(owner, revision, book)) return waiting()
         continue
       }
-    } else if (book.facts.version !== before.facts.version) {
+    } else if (
+      book.facts.version !== before.facts.version &&
+      !(
+        replacedProgress &&
+        !decision.controls?.length &&
+        !decision.answer &&
+        book.facts.version === before.facts.version + 1 &&
+        !newerProgress(before, decision.matterId)
+      )
+    ) {
       const outcome = decision.outcome
       // 处理闲谈时也可能收到改期。没有要执行的交代，仍须用最新记录重算，
       // 只有判断输入和结果完全一致才复用答复。
@@ -1667,7 +1698,9 @@ export async function handleIncoming(
       if (!isDeepStrictEqual(latest, decision)) throw stale()
     }
     const now = time()
-    const outcome = applicable(book, first, now, decision.outcome, decision.matterId)
+    const outcome = replacedProgress
+      ? keptProgress
+      : applicable(book, first, now, decision.outcome, decision.matterId)
     // 结构损坏和模型不可用一样，不能当成「本人没有改口」。保留队首和上轮话题，显式恢复。
     if (outcome.kind === 'invalid') {
       const paused = book.facts.checkIns?.some((q) => q.awaiting && !q.needsTime)
@@ -1712,7 +1745,7 @@ export async function handleIncoming(
       ?.filter((c) => !superseded?.some((t) => sameContact(c, t)))
       .map((c): ContactReview => {
         const check = checkAlertReply(book, turn, c)
-        if (missedReport(book, first, check)) {
+        if (!newerProgress(book, check.matterId) && missedReport(book, first, check)) {
           unrecorded = true
           return { ...check, clarify: true }
         }

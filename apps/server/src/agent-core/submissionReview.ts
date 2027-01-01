@@ -10,6 +10,8 @@ import {
   type Store,
 } from './durable'
 import { report } from './checkIn'
+import { confirmHead, receiptFor, recordReceipt } from './responsibilities'
+import { disputedRestriction, unexplainedRestriction } from './restriction'
 import { namedSubmission } from './sharedReading'
 import { activeReminders, alertHistory, pendingSubmissions, sameContact } from './submissionContact'
 import { submissionScope } from './evidence'
@@ -243,6 +245,36 @@ function describeCoverage(scan: ReturnType<typeof listCoverage>, time: Local) {
   return lines
 }
 
+// 本人可另行确认整句的范围。只开放停服中的队首，不能顺手结清引用、其他委托或已有改约。
+function canConfirmStatement(book: Book, entry: Book['inbox'][number]) {
+  const plan = entry.reminderPlan
+  const subject = plan?.checkVoice
+  return (
+    entry === book.inbox[0] &&
+    entry.outage &&
+    subject &&
+    subject !== true &&
+    subject.matterId === entry.mentionedSubmission &&
+    plan.focus === undefined &&
+    !plan.question &&
+    !plan.otherTitles?.length &&
+    !entry.preparations?.length &&
+    !entry.superseded?.length &&
+    !entry.alerts?.some(
+      (a) =>
+        a.restatement ||
+        a.confirmedAt !== undefined ||
+        a.decision === '停止' ||
+        a.decision === '今天暂停' ||
+        (a.clarify && a.matterId !== subject.matterId),
+    ) &&
+    !disputedRestriction(entry.turn.text, [subject.title], '陈述', true, '提醒') &&
+    !unexplainedRestriction(entry.turn.text, [])
+  )
+}
+
+const statement = '这句话只说这份作业的进度，其他约定不变' as const
+
 // 仅在本人回看时提供。原话可以帮助本人回忆，不能代替现在的确认，也不进晨报。
 function progressChoices(
   book: Book,
@@ -250,12 +282,16 @@ function progressChoices(
   rows: ReturnType<typeof submissionRows>,
   now: number,
 ) {
-  if (book.inbox.length || book.ahead?.length || book.state.pending) return []
-  const latest = new Map<string, Book['receipts'][number]>()
+  if (book.state.pending || book.inbox.some((e) => e.at > now || e.turn.owner !== book.facts.owner))
+    return []
+  const latest = new Map<string, Book['inbox'][number] | Book['receipts'][number]>()
   for (const r of book.receipts) {
     if (r.matterId) latest.delete(r.matterId)
     if (r.mentionedSubmission) latest.set(r.mentionedSubmission, r)
   }
+  // 尚未办完的原话也可以帮助本人定位作业。已经提前办结的事项等前文齐全再看。
+  for (const e of book.inbox) if (e.mentionedSubmission) latest.set(e.mentionedSubmission, e)
+  for (const { receipt } of book.ahead ?? []) if (receipt.matterId) latest.delete(receipt.matterId)
   return rows.flatMap(({ matterId, title, platform, expired, reported }) => {
     const r = latest.get(matterId)
     if (
@@ -272,7 +308,7 @@ function progressChoices(
       reported?.status === 'submitted' ||
       (reported && reported.at > r.at) ||
       book.facts.checkIns?.some((q) => q.matterId === matterId) ||
-      (r.outcome.kind !== 'none' && r.outcome.kind !== 'clarify') ||
+      ('outcome' in r && r.outcome.kind !== 'none' && r.outcome.kind !== 'clarify') ||
       namedSubmission(book, r.turn.text) !== matterId ||
       !book.facts.matters.some(
         (m) => m.id === matterId && m.submission && !m.done && m.title === title,
@@ -288,6 +324,8 @@ function progressChoices(
         at: r.at,
         message: r.turn.id,
         text: r.turn.text,
+        ...(!('outcome' in r) && { pending: true }),
+        ...(canConfirmStatement(book, r) && { statement }),
         options: reported ? (['已提交'] as const) : (['做完了，还没提交', '已提交'] as const),
       },
     ]
@@ -302,6 +340,7 @@ export async function confirmSubmissionProgress(
   choice: (typeof shown.options)[number],
   id: string,
   now: number,
+  scope: '只更新进度' | typeof statement = '只更新进度',
 ) {
   const { book, revision } = await read(store, owner, now)
   if (
@@ -309,7 +348,8 @@ export async function confirmSubmissionProgress(
     shown.owner !== owner ||
     shown.revision !== revision ||
     !id.trim() ||
-    book.receipts.some((r) => r.turn.id === id)
+    receiptFor(book, id) ||
+    book.inbox.some((e) => e.turn.id === id)
   )
     return false
   const rows = submissionRows(book, now, localTime(createBusinessTimeZone(book.prefs.timeZone)))
@@ -323,6 +363,10 @@ export async function confirmSubmissionProgress(
   )
     return false
   const { matterId, title } = current
+  if (scope !== '只更新进度') {
+    if (scope !== statement || current.statement !== scope) return false
+    confirmHead(book, now, '已按你的确认处理这句话，其他约定不变。', { matterId })
+  }
   const entry = {
     turn: { owner, id, text: choice, focus: matterId },
     at: now,
@@ -330,8 +374,9 @@ export async function confirmSubmissionProgress(
   }
   const outcome = report(title, choice === '已提交' ? 'submitted' : 'finished')
   const reply = applyConfirmed(book, entry, now, outcome, matterId)
-  book.receipts.push({
+  recordReceipt(book, {
     ...entry,
+    confirmedAt: now,
     matterId,
     outcome,
     reply,

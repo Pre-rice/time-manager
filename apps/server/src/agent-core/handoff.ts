@@ -12,10 +12,9 @@ import {
   schedule,
   type Book,
   type Edition,
-  type Receipt,
   type Store,
 } from './durable'
-import { recoveryFor, completeTurn, requestLimit, restoredAt, receiptFor } from './responsibilities'
+import { recoveryFor, confirmHead, requestLimit, restoredAt, receiptFor } from './responsibilities'
 import { pausedTitles, pauseNotice, readingStop } from './pendingReadings'
 import { pendingDecision, type Decision } from './pendingDecision'
 import { preparationProgress, preparationStop } from './preparation'
@@ -561,29 +560,6 @@ export async function retrySignal(
   return store.save(owner, revision, book)
 }
 
-function finish(
-  book: Book,
-  entry: Pending,
-  now: number,
-  reply: string,
-  extra: Pick<Receipt, 'matterId' | 'alerts' | 'controls'>,
-  outcome: Receipt['outcome'] = { kind: 'none', reply: '' },
-) {
-  completeTurn(book, 0, {
-    turn: entry.turn,
-    at: entry.at,
-    version: entry.version,
-    ...(entry.requests !== undefined && { requests: entry.requests }),
-    ...(entry.recovery && { recovery: entry.recovery }),
-    ...(entry.superseded && { superseded: entry.superseded }),
-    ...extra,
-    reply,
-    outcome,
-    contactCount: book.state.contacts.length,
-    confirmedAt: now,
-  })
-}
-
 // 本人明确确认原话只处理所列提交提醒。逐项给出决定，遗漏、重复、换版一律不生效。
 export async function confirmReminders(
   store: Store,
@@ -610,7 +586,7 @@ export async function confirmReminders(
     ...(entry.superseded?.length ? ['已保留你后来选定的提醒设置。'] : []),
     ...commitContacts(book, entry.turn, now, alerts),
   ].join('\n')
-  finish(book, entry, now, reply, { alerts })
+  confirmHead(book, now, reply, { alerts })
   schedule(book, now, true)
   return store.save(owner, revision, book)
 }
@@ -642,14 +618,14 @@ export async function takeOver(store: Store, owner: string, choice: Choice, now:
     ]
       .filter(Boolean)
       .join('\n')
-    finish(book, entry, now, reply, { matterId, alerts: [...alerts, ...changes] }, outcome)
+    confirmHead(book, now, reply, { matterId, alerts: [...alerts, ...changes] }, outcome)
   } else {
     const { matterId, grant, confirmation, title } = selected
     const controls = [
       { matterId, grant, confirmation, title, action: '停止准备' as const, quote: entry.turn.text },
     ]
     const reply = applyControls(book, entry, controls, now)
-    finish(book, entry, now, reply, { matterId, controls })
+    confirmHead(book, now, reply, { matterId, controls })
   }
   schedule(book, now, true)
   return store.save(owner, revision, book)
